@@ -26,10 +26,13 @@ const (
 	auditActionCommunityFAQUpdate      = "community.faq.update"
 	auditActionCommunityFAQDelete      = "community.faq.delete"
 	auditActionCommunitySettingsUpdate = "community.settings.update"
+	auditActionCommunityBackendKeySet  = "community.backend.key.update"
+	auditActionCommunityBackendSync    = "community.backend.sync"
 
 	auditTargetCommunityVoucher  = "community_voucher"
 	auditTargetCommunityFAQ      = "community_faq"
 	auditTargetCommunitySettings = "community_settings"
+	auditTargetCommunityBackend  = "community_backend"
 
 	communityTestRatePerMin = 10
 	communityTestBurst      = 4
@@ -302,9 +305,20 @@ func (s *Server) listCommunityVouchers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *Server) allowLocalVoucherMutation(w http.ResponseWriter, r *http.Request) bool {
+	if s.opts.Settings != nil && !s.opts.Settings.Community().Backend.AllowLocalVouchers {
+		writeErr(w, http.StatusForbidden, "forbidden", "Rabattcodes und Kampagnen werden ausschließlich über das Zenit-Hosting-Backend verwaltet.", nil)
+		return false
+	}
+	return true
+}
+
 func (s *Server) createCommunityVoucher(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireCommunity(w, r)
 	if svc == nil {
+		return
+	}
+	if !s.allowLocalVoucherMutation(w, r) {
 		return
 	}
 	var in domain.CommunityVoucher
@@ -332,6 +346,9 @@ func (s *Server) createCommunityVoucher(w http.ResponseWriter, r *http.Request) 
 func (s *Server) updateCommunityVoucher(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireCommunity(w, r)
 	if svc == nil {
+		return
+	}
+	if !s.allowLocalVoucherMutation(w, r) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -363,6 +380,9 @@ func (s *Server) updateCommunityVoucher(w http.ResponseWriter, r *http.Request) 
 func (s *Server) deleteCommunityVoucher(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireCommunity(w, r)
 	if svc == nil {
+		return
+	}
+	if !s.allowLocalVoucherMutation(w, r) {
 		return
 	}
 	id, err := pathID(r, "id")
@@ -722,4 +742,86 @@ func (s *Server) communityDiscordReactTest(w http.ResponseWriter, r *http.Reques
 		"ok":      true,
 		"applied": applied,
 	})
+}
+
+func (s *Server) communityBackendStatus(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireCommunity(w, r)
+	if svc == nil {
+		return
+	}
+	status, err := svc.BackendStatus(r.Context())
+	if err != nil {
+		s.communityFail(w, r, err)
+		return
+	}
+	if s.vault != nil {
+		if hasKey, kerr := s.vault.HasCommunityBackendKey(r.Context()); kerr == nil {
+			status.HasAPIKey = hasKey
+		}
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) putCommunityBackendKey(w http.ResponseWriter, r *http.Request) {
+	if s.requireCommunity(w, r) == nil {
+		return
+	}
+	if s.vault == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	var in struct {
+		APIKey string `json:"apiKey"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	key := strings.TrimSpace(in.APIKey)
+	if utf8.RuneCountInString(key) > 512 || hasControlChar(key) {
+		s.fail(w, r, communityInvalid("apiKey", "Der API-Key ist ungültig oder zu lang."))
+		return
+	}
+	if err := s.vault.PutCommunityBackendKey(r.Context(), key); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionCommunityBackendKeySet, auditTargetCommunityBackend, "api_key",
+		map[string]any{"configured": key != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hasApiKey": key != ""})
+}
+
+func (s *Server) testCommunityBackend(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireCommunity(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowCommunityTest(w, r) {
+		return
+	}
+	res, err := svc.TestBackendConnection(r.Context())
+	if err != nil {
+		s.communityFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) syncCommunityBackend(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireCommunity(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowCommunityTest(w, r) {
+		return
+	}
+	res, err := svc.SyncBackendCampaigns(r.Context())
+	if err != nil {
+		s.log.Warn("community backend sync failed", "err", err)
+		writeJSON(w, http.StatusBadGateway, res)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionCommunityBackendSync, auditTargetCommunityBackend, "campaigns",
+		map[string]any{"campaignsSynced": res.CampaignsSynced, "utmCampaignsSynced": res.UTMCampaignsSynced})
+	writeJSON(w, http.StatusOK, res)
 }

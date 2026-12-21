@@ -170,7 +170,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 			}
 			return bc.BotToken, bc.ReviewChannelID, bc.DefaultEmbedColor, nil
 		},
-		Logger: log,
+		BackendAPIKey:     vault.LoadCommunityBackendKey,
+		UpsertUTMCampaign: st.UpsertCampaignBySlug,
+		Logger:            log,
 	})
 
 	var registry *publish.Registry
@@ -325,7 +327,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		},
 		Store:     st,
 		Insights:  insightsSvc,
-		Planner:   &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc},
+		Planner:   &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
 		Media:     &autopilotMedia{media: mediaSvc},
 		Scheduler: &autopilotScheduler{rv: rv, sched: sched},
 		Logger:    log,
@@ -349,6 +351,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
 	g.go_("autopilot", func() error { return ignoreCanceled(autopilotSvc.Run(ctx)) })
 	g.go_("discord-notify", func() error { draftNotifier.run(ctx); return nil })
+	g.go_("community-backend-sync", func() error { return ignoreCanceled(communitySvc.RunBackendSync(ctx)) })
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {
 			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})
@@ -566,9 +569,10 @@ func visionConfigResolver(cfgSvc *settings.Service, vault *web.Vault, googleOAut
 }
 
 type autopilotPlanner struct {
-	st   *store.Store
-	pipe *pipeline.Service
-	cfg  *settings.Service
+	st        *store.Store
+	pipe      *pipeline.Service
+	cfg       *settings.Service
+	community *community.Service
 }
 
 func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.PlanRequest) (autopilot.PlanResult, error) {
@@ -619,13 +623,51 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 			}
 		}
 	}
+	var matchedCampaignID *uuid.UUID
+	if p.community != nil {
+		if activeVouchers, verr := p.community.ListVouchers(ctx, true); verr == nil {
+			now := time.Now().UTC()
+			var campLines []string
+			for _, v := range activeVouchers {
+				if !v.IsAvailableAt(now) {
+					continue
+				}
+				line := v.Title
+				if d := strings.TrimSpace(v.DiscountLabel); d != "" {
+					line += " (" + d + ")"
+				}
+				if pf := strings.TrimSpace(v.ProductFocus); pf != "" {
+					line += " – Fokus: " + pf
+				}
+				if len(v.KeyPoints) > 0 {
+					line += " – Eckdaten: " + strings.Join(v.KeyPoints, ", ")
+				}
+				campLines = append(campLines, line+" [slug: "+v.Slug+"]")
+				if matchedCampaignID == nil && p.st != nil {
+					utmSlug := strings.TrimSpace(v.UTMCampaign)
+					if utmSlug == "" {
+						utmSlug = v.Slug
+					}
+					if camp, cerr := p.st.GetCampaignBySlug(ctx, utmSlug); cerr == nil {
+						id := camp.ID
+						matchedCampaignID = &id
+					}
+				}
+			}
+			if len(campLines) > 0 {
+				notes += " Aktive Backend-Kampagnen: " + strings.Join(campLines, " | ") +
+					". Verwende ausschließlich diese vom Backend freigegebenen Aktions-Eckdaten – erfinde keine eigenen Rabatte oder Gutscheincodes."
+			}
+		}
+	}
 	idea := &domain.Idea{
-		Title:     title,
-		Angle:     angle,
-		Notes:     notes,
-		Status:    domain.IdeaNew,
-		Origin:    domain.OriginManual,
-		CreatedBy: req.Actor,
+		Title:      title,
+		Angle:      angle,
+		Notes:      notes,
+		CampaignID: matchedCampaignID,
+		Status:     domain.IdeaNew,
+		Origin:     domain.OriginManual,
+		CreatedBy:  req.Actor,
 	}
 	if err := p.st.CreateIdea(ctx, idea); err != nil {
 		return autopilot.PlanResult{}, err

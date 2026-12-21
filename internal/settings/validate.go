@@ -364,6 +364,15 @@ func validateCommunity(data []byte, verr *ValidationError) {
 	if c.Support.SupportURL != "" && !isValidHTTPURL(c.Support.SupportURL) {
 		verr.add("support.supportUrl", "Muss eine gültige http- oder https-URL sein.")
 	}
+	if c.Backend.BaseURL != "" && !isValidHTTPURL(c.Backend.BaseURL) {
+		verr.add("backend.baseUrl", "Muss eine gültige http- oder https-URL sein.")
+	}
+	if c.Backend.SyncIntervalMinutes < 0 || c.Backend.SyncIntervalMinutes > 1440 {
+		verr.add("backend.syncIntervalMinutes", "Muss zwischen 0 und 1440 Minuten liegen.")
+	}
+	if c.Backend.TimeoutSeconds < 0 || c.Backend.TimeoutSeconds > 60 {
+		verr.add("backend.timeoutSeconds", "Muss zwischen 0 und 60 Sekunden liegen.")
+	}
 }
 
 func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {

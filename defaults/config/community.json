@@ -36,5 +36,14 @@
     "supportUrl": "https://zenit-hosting.de/support",
     "includeLiveContext": true,
     "includeBrandProducts": true
+  },
+  "backend": {
+    "enabled": true,
+    "baseUrl": "",
+    "syncIntervalMinutes": 15,
+    "syncUtmCampaigns": true,
+    "allowLocalVouchers": false,
+    "timeoutSeconds": 10,
+    "allowPrivate": false
   }
 }

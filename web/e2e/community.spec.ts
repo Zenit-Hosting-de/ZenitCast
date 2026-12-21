@@ -34,9 +34,9 @@ test('Community & Interaktion: ADMIN navigates all 5 tabs, manages vouchers/clai
 
   await checkPage(page, 'Community & Interaktion - Übersicht & Einstellungen');
 
-  // Tab 2: Gutscheine — create voucher and inspect claims
-  await page.getByRole('tab', { name: 'Gutscheine' }).click();
-  const vouchersPanel = page.getByRole('tabpanel', { name: 'Gutscheine' });
+  // Tab 2: Kampagnen & Gutscheine — create voucher and inspect claims
+  await page.getByRole('tab', { name: 'Kampagnen & Gutscheine' }).click();
+  const vouchersPanel = page.getByRole('tabpanel', { name: 'Kampagnen & Gutscheine' });
   await expect(vouchersPanel.getByText('Winter-Aktion 2026')).toBeVisible();
   await vouchersPanel.getByRole('button', { name: 'Neuer Gutschein' }).click();
   await vouchersPanel.getByLabel('Titel').fill('Frühling Spezial 2026');

@@ -62,6 +62,15 @@ const sampleSettingsDoc = {
     includeLiveContext: true,
     includeBrandProducts: true,
   },
+  backend: {
+    enabled: true,
+    baseUrl: '',
+    syncIntervalMinutes: 15,
+    syncUtmCampaigns: true,
+    allowLocalVouchers: true,
+    timeoutSeconds: 10,
+    allowPrivate: false,
+  },
 };
 
 const sampleSettingsResponse = {
@@ -252,6 +261,32 @@ function createApiMock(overrides: Partial<ApiMock> = {}): ApiMock {
       message: '9 Befehle registriert',
     }),
     instagramStatus: vi.fn().mockResolvedValue({ configured: false, connected: false }),
+    communityBackendStatus: vi.fn().mockResolvedValue({
+      enabled: true,
+      configured: false,
+      hasApiKey: false,
+      baseUrl: '',
+      allowLocalVouchers: true,
+      syncUtmCampaigns: true,
+      syncIntervalMinutes: 15,
+      allowPrivate: false,
+      campaignsSynced: 0,
+      utmCampaignsSynced: 0,
+    }),
+    saveCommunityBackendKey: vi.fn().mockResolvedValue({ ok: true, hasApiKey: true }),
+    testCommunityBackend: vi.fn().mockResolvedValue({
+      ok: true,
+      campaignsFound: 2,
+      latencyMs: 38,
+      message: 'Verbindung erfolgreich',
+    }),
+    syncCommunityBackend: vi.fn().mockResolvedValue({
+      ok: true,
+      campaignsSynced: 2,
+      utmCampaignsSynced: 2,
+      syncedAt: NOW,
+      message: '2 Kampagnen synchronisiert',
+    }),
     ...overrides,
   };
 }
@@ -359,7 +394,7 @@ describe('CommunityPage', () => {
 
     // Verify all 5 tabs are present.
     expect(text).toContain('Übersicht & Einstellungen');
-    expect(text).toContain('Gutscheine');
+    expect(text).toContain('Kampagnen & Gutscheine');
     expect(text).toContain('Hilfe & FAQ');
     expect(text).toContain('Instagram & DM-Vorlagen');
     expect(text).toContain('Live-Aktivitätslog');
@@ -410,7 +445,7 @@ describe('CommunityPage', () => {
   it('creates, edits, deletes a voucher and loads voucher claims', async () => {
     const { fixture, el, api, dialog } = await setup();
 
-    clickTab(el, 'Gutscheine');
+    clickTab(el, 'Kampagnen & Gutscheine');
     await settle(fixture);
     expect(el.textContent).toContain('Winter-Aktion 10 %');
 
@@ -547,7 +582,7 @@ describe('CommunityPage', () => {
   it('generates deduplicated unique_pool voucher codes and renders live DM preview', async () => {
     const { fixture, el } = await setup();
 
-    clickTab(el, 'Gutscheine');
+    clickTab(el, 'Kampagnen & Gutscheine');
     await settle(fixture);
     findButton(el, 'Neuer Gutschein').click();
     await settle(fixture);
@@ -576,5 +611,54 @@ describe('CommunityPage', () => {
     expect(preview.textContent).toContain('Alex');
     expect(preview.textContent).toContain('ZENIT-DEMO-2026');
     expect(preview.textContent).toContain('10 % Rabatt');
+  });
+
+  it('renders read-only backend mode when allowLocalVouchers is false and supports key save & sync', async () => {
+    const readOnlyDoc = {
+      ...sampleSettingsDoc,
+      backend: {
+        ...sampleSettingsDoc.backend,
+        baseUrl: 'https://backend.zenit-hosting.de/api/zenitcast',
+        allowLocalVouchers: false,
+      },
+    };
+    const { fixture, el, api } = await setup({
+      apiOverrides: {
+        communitySettings: vi.fn().mockResolvedValue({ version: 4, data: readOnlyDoc }),
+        communityBackendStatus: vi.fn().mockResolvedValue({
+          enabled: true,
+          configured: true,
+          hasApiKey: false,
+          baseUrl: 'https://backend.zenit-hosting.de/api/zenitcast',
+          allowLocalVouchers: false,
+          syncUtmCampaigns: true,
+          syncIntervalMinutes: 15,
+          allowPrivate: false,
+          campaignsSynced: 2,
+          utmCampaignsSynced: 2,
+        }),
+      },
+    });
+
+    expect(el.textContent).toContain('Zenit-Hosting Backend (Rabatte & Kampagnen)');
+    setField(el, '#cm-be-key', 'zk-test-secret-key');
+    await settle(fixture);
+    findButton(el, 'API-Key speichern').click();
+    await settle(fixture);
+    expect(api['saveCommunityBackendKey']).toHaveBeenCalledWith('zk-test-secret-key');
+
+    clickTab(el, 'Kampagnen & Gutscheine');
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Schreibgeschützt — verwaltet vom Backend');
+    expect(
+      [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Neuer Gutschein')),
+    ).toBe(false);
+    expect(el.querySelector('button[aria-label^="Gutschein bearbeiten"]')).toBeNull();
+    expect(el.querySelector('button[aria-label^="Gutschein löschen"]')).toBeNull();
+
+    findButton(el, 'Jetzt synchronisieren').click();
+    await settle(fixture);
+    expect(api['syncCommunityBackend']).toHaveBeenCalledTimes(1);
   });
 });

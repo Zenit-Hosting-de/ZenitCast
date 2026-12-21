@@ -50,6 +50,9 @@ type Store interface {
 	ListVouchers(ctx context.Context, activeOnly bool) ([]domain.CommunityVoucher, error)
 	UpdateVoucher(ctx context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error)
 	DeleteVoucher(ctx context.Context, id uuid.UUID) error
+	UpsertExternalVoucher(ctx context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error)
+	DeactivateMissingExternalVouchers(ctx context.Context, keepSlugs []string) error
+	RecordExternalVoucherClaim(ctx context.Context, voucherID uuid.UUID, slug, platform, externalUserID, username string, dmSent, dmFallback bool) (domain.CommunityVoucherClaim, error)
 	ClaimVoucher(ctx context.Context, in store.ClaimVoucherInput) (domain.CommunityVoucher, domain.CommunityVoucherClaim, error)
 	UpdateVoucherClaimDM(ctx context.Context, claimID uuid.UUID, dmSent, dmFallback bool) error
 	ListVoucherClaims(ctx context.Context, voucherID uuid.UUID, limit int) ([]domain.CommunityVoucherClaim, error)
@@ -78,27 +81,39 @@ type DiscordBotConfigProvider func(ctx context.Context) (token, reviewChannelID,
 
 // Options configures a community Service instance.
 type Options struct {
-	Store      Store
-	Settings   SettingsProvider
-	BotConfig  DiscordBotConfigProvider
-	HTTPClient *http.Client // optional
-	Logger     *slog.Logger
-	Now        func() time.Time
+	Store             Store
+	Settings          SettingsProvider
+	BotConfig         DiscordBotConfigProvider
+	BackendAPIKey     func(ctx context.Context) (string, error)
+	UpsertUTMCampaign func(ctx context.Context, c *domain.Campaign) error
+	BackendHTTPClient func(timeout time.Duration, allowPrivate bool) *http.Client
+	HTTPClient        *http.Client // optional
+	Logger            *slog.Logger
+	Now               func() time.Time
 }
 
 // Service implements interactive community workflows (FAQ help, voucher claims
 // with DM delivery and ephemeral fallback, tariffs, support escalation) and
 // exposes admin operations for the HTTP API.
 type Service struct {
-	store     Store
-	settings  SettingsProvider
-	botConfig DiscordBotConfigProvider
-	pubHTTP   *publish.HTTP
-	log       *slog.Logger
-	now       func() time.Time
+	store             Store
+	settings          SettingsProvider
+	botConfig         DiscordBotConfigProvider
+	backendAPIKey     func(ctx context.Context) (string, error)
+	upsertUTMCampaign func(ctx context.Context, c *domain.Campaign) error
+	backendHTTPClient func(timeout time.Duration, allowPrivate bool) *http.Client
+	pubHTTP           *publish.HTTP
+	log               *slog.Logger
+	now               func() time.Time
 
 	cooldownMu sync.Mutex
 	cooldowns  map[string]time.Time
+
+	syncMu              sync.Mutex
+	lastSyncAt          *time.Time
+	lastSyncErr         string
+	lastCampaignsSynced int
+	lastUTMSynced       int
 }
 
 var _ discordbot.CommunityProvider = (*Service)(nil)
@@ -125,13 +140,16 @@ func NewService(opts Options) *Service {
 		pubHTTP = publish.NewHTTP(ho)
 	}
 	return &Service{
-		store:     opts.Store,
-		settings:  opts.Settings,
-		botConfig: opts.BotConfig,
-		pubHTTP:   pubHTTP,
-		log:       logger.With("component", "community"),
-		now:       nowFn,
-		cooldowns: make(map[string]time.Time),
+		store:             opts.Store,
+		settings:          opts.Settings,
+		botConfig:         opts.BotConfig,
+		backendAPIKey:     opts.BackendAPIKey,
+		upsertUTMCampaign: opts.UpsertUTMCampaign,
+		backendHTTPClient: opts.BackendHTTPClient,
+		pubHTTP:           pubHTTP,
+		log:               logger.With("component", "community"),
+		now:               nowFn,
+		cooldowns:         make(map[string]time.Time),
 	}
 }
 
@@ -505,17 +523,65 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 		return ephemeralText("Aktuell ist leider kein aktiver Gutschein verfügbar."), nil
 	}
 
-	voucher, claim, err := s.store.ClaimVoucher(ctx, store.ClaimVoucherInput{
-		Slug:           targetSlug,
-		Platform:       domain.PlatformDiscord,
-		ExternalUserID: strings.TrimSpace(actor.UserID),
-		Username:       strings.TrimSpace(actor.Username),
-		Now:            start,
-	})
+	var (
+		voucher domain.CommunityVoucher
+		claim   domain.CommunityVoucherClaim
+		apiKey  string
+		err     error
+	)
+	existing, lookupErr := s.store.GetVoucherBySlug(ctx, targetSlug)
+	useExternal := cfg.Backend.Enabled && (!cfg.Backend.AllowLocalVouchers || (lookupErr == nil && existing.CodeMode == domain.VoucherModeExternal))
+
+	if useExternal {
+		baseURL := strings.TrimSpace(cfg.Backend.BaseURL)
+		if baseURL == "" {
+			s.recordInteraction(ctx, start, actor, "voucher", "claim", targetSlug, "disabled", "backend_not_configured")
+			return ephemeralText("Gutscheine werden direkt über das Zenit-Hosting-Backend bereitgestellt. Bitte konfiguriere zuerst die Backend-Anbindung im Community-Hub."), nil
+		}
+		if s.backendAPIKey != nil {
+			apiKey, _ = s.backendAPIKey(ctx)
+		}
+		client := s.newBackendClient(cfg.Backend)
+		issued, ierr := IssueBackendVoucher(ctx, client, baseURL, apiKey, ExternalIssueRequest{
+			CampaignSlug:   targetSlug,
+			Platform:       domain.PlatformDiscord,
+			ExternalUserID: strings.TrimSpace(actor.UserID),
+			Username:       strings.TrimSpace(actor.Username),
+		})
+		if ierr != nil {
+			err = ierr
+		} else {
+			voucher = existing
+			if voucher.Slug == "" {
+				voucher.Slug = targetSlug
+			}
+			if strings.TrimSpace(issued.Title) != "" {
+				voucher.Title = strings.TrimSpace(issued.Title)
+			}
+			if voucher.Title == "" {
+				voucher.Title = targetSlug
+			}
+			if strings.TrimSpace(issued.DiscountLabel) != "" {
+				voucher.DiscountLabel = strings.TrimSpace(issued.DiscountLabel)
+			}
+			if strings.TrimSpace(issued.RedeemURL) != "" {
+				voucher.RedeemURL = strings.TrimSpace(issued.RedeemURL)
+			}
+			claim.CodeIssued = issued.Code
+		}
+	} else {
+		voucher, claim, err = s.store.ClaimVoucher(ctx, store.ClaimVoucherInput{
+			Slug:           targetSlug,
+			Platform:       domain.PlatformDiscord,
+			ExternalUserID: strings.TrimSpace(actor.UserID),
+			Username:       strings.TrimSpace(actor.Username),
+			Now:            start,
+		})
+	}
 	if err != nil {
 		msg, outcome := mapVoucherClaimError(err)
 		if outcome == "error" {
-			s.log.Warn("community: failed to claim voucher", "slug", targetSlug, "err", err.Error())
+			s.log.Warn("community: failed to claim voucher", "slug", targetSlug, "err", redactSecrets(err.Error(), apiKey, botToken))
 		}
 		s.recordInteraction(ctx, start, actor, "voucher", "claim", targetSlug, outcome, outcome)
 		if errors.Is(err, store.ErrVoucherUserLimit) {
@@ -544,6 +610,20 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 			}, nil
 		}
 		return ephemeralText(msg), nil
+	}
+
+	recordDM := func(dmSent, dmFallback bool) {
+		if useExternal {
+			if voucher.ID != uuid.Nil {
+				if _, rerr := s.store.RecordExternalVoucherClaim(ctx, voucher.ID, voucher.Slug, domain.PlatformDiscord, strings.TrimSpace(actor.UserID), strings.TrimSpace(actor.Username), dmSent, dmFallback); rerr != nil {
+					s.log.Warn("community: failed to record external voucher claim", "slug", voucher.Slug, "err", redactSecrets(rerr.Error(), apiKey, claim.CodeIssued))
+				}
+			}
+			return
+		}
+		if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, dmSent, dmFallback); uerr != nil {
+			s.log.Warn("community: failed to update voucher claim DM status", "claim_id", claim.ID.String(), "err", uerr.Error())
+		}
 	}
 
 	userLabel := displayActorName(actor)
@@ -588,9 +668,7 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 		payload := buildDMPayload(voucher.Title, rendered, embedColor, footer, dmButtons)
 		_, dmErr := client.SendDirectMessage(ctx, actor.UserID, payload)
 		if dmErr == nil {
-			if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, true, false); uerr != nil {
-				s.log.Warn("community: failed to update voucher claim DM status", "claim_id", claim.ID.String(), "err", uerr.Error())
-			}
+			recordDM(true, false)
 			s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_sent", "dm_sent")
 			confirmButtons := make([]discordbot.CommunityButton, 0, 2)
 			if isValidHTTPURL(redeemURL) {
@@ -619,17 +697,15 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 		if discord.IsDMBlockedError(dmErr) {
 			reason = "dm_blocked"
 		}
-		// Never log raw voucher code or bot token.
+		// Never log raw voucher code, API key, or bot token.
 		s.log.Warn("community: voucher DM delivery failed",
 			"slug", voucher.Slug,
 			"claim_id", claim.ID.String(),
 			"reason", reason,
-			"err", redactSecrets(dmErr.Error(), botToken, claim.CodeIssued),
+			"err", redactSecrets(dmErr.Error(), botToken, apiKey, claim.CodeIssued),
 		)
 		if cfg.Discord.DMFallbackEphemeral {
-			if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, false, true); uerr != nil {
-				s.log.Warn("community: failed to update voucher claim fallback status", "claim_id", claim.ID.String(), "err", uerr.Error())
-			}
+			recordDM(false, true)
 			s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_fallback", reason)
 			note := "Deine Privatnachrichten sind geschlossen – deshalb siehst du deinen Gutschein hier nur privat für dich:"
 			if reason != "dm_blocked" {
@@ -644,17 +720,13 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 				Ephemeral:   true,
 			}, nil
 		}
-		if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, false, false); uerr != nil {
-			s.log.Warn("community: failed to update voucher claim DM status", "claim_id", claim.ID.String(), "err", uerr.Error())
-		}
+		recordDM(false, false)
 		s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_failed", reason)
 		return ephemeralText("Dein Gutschein wurde reserviert, aber ich konnte dir keine Privatnachricht senden. Bitte aktiviere Direktnachrichten von Servermitgliedern und versuche es erneut."), nil
 	}
 
 	if cfg.Discord.DMFallbackEphemeral {
-		if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, false, true); uerr != nil {
-			s.log.Warn("community: failed to update voucher claim fallback status", "claim_id", claim.ID.String(), "err", uerr.Error())
-		}
+		recordDM(false, true)
 		s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_fallback", "no_bot_token")
 		return discordbot.CommunityReply{
 			Title:       voucher.Title,
@@ -665,9 +737,7 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 			Ephemeral:   true,
 		}, nil
 	}
-	if uerr := s.store.UpdateVoucherClaimDM(ctx, claim.ID, false, false); uerr != nil {
-		s.log.Warn("community: failed to update voucher claim DM status", "claim_id", claim.ID.String(), "err", uerr.Error())
-	}
+	recordDM(false, false)
 	s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_failed", "no_bot_token")
 	return ephemeralText("Privatnachrichten sind derzeit nicht verfügbar. Bitte wende dich an den Support."), nil
 }
@@ -1176,6 +1246,247 @@ func (s *Service) DefaultDiscordPostOptions(_ context.Context) discord.PostOptio
 		VoucherSlug:        strings.TrimSpace(cfg.Discord.DefaultVoucherSlug),
 		ShowHelpButton:     cfg.Discord.ShowHelpButtonDefault,
 		ShowFeedbackButton: cfg.Discord.ShowFeedbackButtonDefault && cfg.Support.Enabled,
+	}
+}
+
+func (s *Service) newBackendClient(bc settings.CommunityBackendConfig) *http.Client {
+	timeout := time.Duration(bc.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = defaultBackendTimeout
+	}
+	if s.backendHTTPClient != nil {
+		return s.backendHTTPClient(timeout, bc.AllowPrivate)
+	}
+	return defaultBackendHTTPClient(timeout, bc.AllowPrivate)
+}
+
+// BackendStatus returns the current configuration and last sync status of the
+// external Zenit-Hosting backend integration without revealing the API key.
+func (s *Service) BackendStatus(ctx context.Context) (domain.CommunityBackendStatus, error) {
+	cfg := s.communityConfig()
+	bc := cfg.Backend
+	hasKey := false
+	if s.backendAPIKey != nil {
+		if k, err := s.backendAPIKey(ctx); err == nil && strings.TrimSpace(k) != "" {
+			hasKey = true
+		}
+	}
+	s.syncMu.Lock()
+	var lastAt *time.Time
+	if s.lastSyncAt != nil {
+		t := *s.lastSyncAt
+		lastAt = &t
+	}
+	lastErr := s.lastSyncErr
+	camps := s.lastCampaignsSynced
+	utms := s.lastUTMSynced
+	s.syncMu.Unlock()
+
+	baseURL := strings.TrimSpace(bc.BaseURL)
+	return domain.CommunityBackendStatus{
+		Enabled:             bc.Enabled,
+		Configured:          bc.Enabled && baseURL != "",
+		BaseURL:             baseURL,
+		HasAPIKey:           hasKey,
+		AllowLocalVouchers:  bc.AllowLocalVouchers,
+		SyncIntervalMinutes: bc.SyncIntervalMinutes,
+		SyncUTMCampaigns:    bc.SyncUTMCampaigns,
+		AllowPrivate:        bc.AllowPrivate,
+		LastSyncAt:          lastAt,
+		LastError:           lastErr,
+		CampaignsSynced:     camps,
+		UTMCampaignsSynced:  utms,
+	}, nil
+}
+
+// TestBackendConnection verifies connectivity to GET <baseUrl>/campaigns.
+func (s *Service) TestBackendConnection(ctx context.Context) (domain.CommunityBackendTestResult, error) {
+	cfg := s.communityConfig()
+	bc := cfg.Backend
+	baseURL := strings.TrimSpace(bc.BaseURL)
+	if baseURL == "" {
+		return domain.CommunityBackendTestResult{
+			OK:      false,
+			Message: "Bitte trage zuerst eine Backend-Basis-URL ein.",
+		}, nil
+	}
+	var apiKey string
+	if s.backendAPIKey != nil {
+		var err error
+		apiKey, err = s.backendAPIKey(ctx)
+		if err != nil {
+			return domain.CommunityBackendTestResult{OK: false, Message: "Backend API-Key konnte nicht geladen werden."}, nil
+		}
+	}
+	started := s.currentTime()
+	list, err := FetchBackendCampaigns(ctx, s.newBackendClient(bc), baseURL, apiKey)
+	latency := int(s.currentTime().Sub(started).Milliseconds())
+	if latency < 0 {
+		latency = 0
+	}
+	if err != nil {
+		return domain.CommunityBackendTestResult{
+			OK:        false,
+			LatencyMs: latency,
+			Message:   redactSecrets(err.Error(), apiKey),
+		}, nil
+	}
+	return domain.CommunityBackendTestResult{
+		OK:             true,
+		CampaignsFound: len(list),
+		LatencyMs:      latency,
+		Message:        fmt.Sprintf("Verbindung erfolgreich (%d Kampagne(n) gefunden).", len(list)),
+	}, nil
+}
+
+// SyncBackendCampaigns pulls campaign metadata/Eckdaten from the external
+// Zenit-Hosting backend, stores them as read-only external vouchers, deactivates
+// removed backend campaigns, and optionally mirrors UTM campaigns.
+func (s *Service) SyncBackendCampaigns(ctx context.Context) (domain.CommunityBackendSyncResult, error) {
+	now := s.currentTime()
+	cfg := s.communityConfig()
+	bc := cfg.Backend
+	baseURL := strings.TrimSpace(bc.BaseURL)
+	if !bc.Enabled || baseURL == "" {
+		return domain.CommunityBackendSyncResult{
+			OK:       false,
+			SyncedAt: now,
+			Message:  "Backend-Anbindung ist nicht aktiviert oder keine Basis-URL gesetzt.",
+		}, errors.New("backend sync not configured")
+	}
+	if s.store == nil {
+		return domain.CommunityBackendSyncResult{OK: false, SyncedAt: now}, errors.New("store not configured")
+	}
+	var apiKey string
+	if s.backendAPIKey != nil {
+		var err error
+		apiKey, err = s.backendAPIKey(ctx)
+		if err != nil {
+			s.setSyncState(now, "API-Key konnte nicht entschlüsselt werden.", 0, 0)
+			return domain.CommunityBackendSyncResult{OK: false, SyncedAt: now, Message: "API-Key konnte nicht entschlüsselt werden."}, err
+		}
+	}
+
+	campaigns, err := FetchBackendCampaigns(ctx, s.newBackendClient(bc), baseURL, apiKey)
+	if err != nil {
+		msg := redactSecrets(err.Error(), apiKey)
+		s.setSyncState(now, msg, 0, 0)
+		return domain.CommunityBackendSyncResult{OK: false, SyncedAt: now, Message: msg}, errors.New(msg)
+	}
+
+	keepSlugs := make([]string, 0, len(campaigns))
+	syncedCount := 0
+	utmCount := 0
+	for _, ec := range campaigns {
+		slug := strings.ToLower(strings.TrimSpace(ec.Slug))
+		title := strings.TrimSpace(ec.Title)
+		if slug == "" || title == "" {
+			continue
+		}
+		if redeem := strings.TrimSpace(ec.RedeemURL); redeem != "" && !isValidHTTPURL(redeem) {
+			ec.RedeemURL = ""
+		}
+		keyPoints := make([]string, 0, len(ec.KeyPoints))
+		for _, kp := range ec.KeyPoints {
+			if t := strings.TrimSpace(kp); t != "" {
+				keyPoints = append(keyPoints, truncateRunes(t, 240))
+			}
+		}
+		v := domain.CommunityVoucher{
+			Slug:           slug,
+			Title:          truncateRunes(title, 200),
+			Description:    truncateRunes(strings.TrimSpace(ec.Description), 2000),
+			CodeMode:       domain.VoucherModeExternal,
+			DiscountLabel:  truncateRunes(strings.TrimSpace(ec.DiscountLabel), 120),
+			RedeemURL:      strings.TrimSpace(ec.RedeemURL),
+			StartsAt:       ec.StartsAt,
+			EndsAt:         ec.EndsAt,
+			Active:         ec.Active,
+			ExternalSource: "backend",
+			ProductFocus:   truncateRunes(strings.TrimSpace(ec.ProductFocus), 160),
+			KeyPoints:      keyPoints,
+			UTMCampaign:    strings.ToLower(strings.TrimSpace(ec.UTMCampaign)),
+		}
+		if _, uerr := s.store.UpsertExternalVoucher(ctx, v); uerr != nil {
+			s.log.Warn("community: failed to upsert external campaign", "slug", slug, "err", uerr.Error())
+			continue
+		}
+		keepSlugs = append(keepSlugs, slug)
+		syncedCount++
+
+		if bc.SyncUTMCampaigns && s.upsertUTMCampaign != nil {
+			utmSlug := v.UTMCampaign
+			if utmSlug == "" {
+				utmSlug = slug
+			}
+			utmCamp := &domain.Campaign{
+				Slug:        utmSlug,
+				Name:        v.Title,
+				Description: v.Description,
+				StartsAt:    v.StartsAt,
+				EndsAt:      v.EndsAt,
+				Active:      v.Active,
+			}
+			if cerr := s.upsertUTMCampaign(ctx, utmCamp); cerr != nil {
+				s.log.Warn("community: failed to mirror UTM campaign", "slug", utmSlug, "err", cerr.Error())
+			} else {
+				utmCount++
+			}
+		}
+	}
+
+	if derr := s.store.DeactivateMissingExternalVouchers(ctx, keepSlugs); derr != nil {
+		s.log.Warn("community: failed to deactivate missing external campaigns", "err", derr.Error())
+	}
+
+	s.setSyncState(now, "", syncedCount, utmCount)
+	return domain.CommunityBackendSyncResult{
+		OK:                 true,
+		SyncedAt:           now,
+		CampaignsSynced:    syncedCount,
+		UTMCampaignsSynced: utmCount,
+		Message:            fmt.Sprintf("%d Kampagne(n) vom Backend synchronisiert.", syncedCount),
+	}, nil
+}
+
+func (s *Service) setSyncState(at time.Time, errMsg string, campaigns, utms int) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	t := at
+	s.lastSyncAt = &t
+	s.lastSyncErr = errMsg
+	if errMsg == "" {
+		s.lastCampaignsSynced = campaigns
+		s.lastUTMSynced = utms
+	}
+}
+
+// RunBackendSync periodically syncs campaign metadata from the external backend
+// until ctx is canceled.
+func (s *Service) RunBackendSync(ctx context.Context) error {
+	tick := func() {
+		cfg := s.communityConfig()
+		if !cfg.Backend.Enabled || strings.TrimSpace(cfg.Backend.BaseURL) == "" {
+			return
+		}
+		if _, err := s.SyncBackendCampaigns(ctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("community: scheduled backend campaign sync failed", "err", err.Error())
+		}
+	}
+	tick()
+	for {
+		interval := time.Duration(s.communityConfig().Backend.SyncIntervalMinutes) * time.Minute
+		if interval <= 0 {
+			interval = 15 * time.Minute
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+			tick()
+		}
 	}
 }
 

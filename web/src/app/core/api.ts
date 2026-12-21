@@ -19,6 +19,9 @@ import {
   CampaignInput,
   CampaignReport,
   CommunityActivityFilter,
+  CommunityBackendStatus,
+  CommunityBackendSyncResult,
+  CommunityBackendTestResult,
   CommunityConfig,
   CommunityDiscordDMTestResult,
   CommunityDiscordReactTestResult,
@@ -762,6 +765,18 @@ export class Api {
   }
   communityDiscordDMTest(userId: string, message: string): Promise<CommunityDiscordDMTestResult> {
     return this.http.post('/community/discord/dm-test', { userId, message });
+  }
+  communityBackendStatus(signal?: AbortSignal): Promise<CommunityBackendStatus> {
+    return this.http.get('/community/backend/status', { signal });
+  }
+  saveCommunityBackendKey(apiKey: string): Promise<{ ok: boolean; hasApiKey: boolean }> {
+    return this.http.put('/community/backend/key', { apiKey });
+  }
+  testCommunityBackend(): Promise<CommunityBackendTestResult> {
+    return this.http.post('/community/backend/test', {});
+  }
+  syncCommunityBackend(): Promise<CommunityBackendSyncResult> {
+    return this.http.post('/community/backend/sync', {});
   }
   communityDiscordReactTest(
     channelId: string,

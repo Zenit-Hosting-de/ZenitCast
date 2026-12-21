@@ -34,11 +34,13 @@ const (
 	ScopeMediaStorage      = "media.storage"             // name = "s3", value = JSON S3 credentials
 	ScopeGoogleOAuthClient = "media.google.oauth.client" // name = "default", value = JSON provider.GoogleOAuthClient
 	ScopeGoogleOAuthToken  = "media.google.oauth.token"  // name = "default", value = JSON provider.GoogleOAuthToken
+	ScopeCommunityBackend  = "community.backend"         // name = "api_key", value = external backend API key
 )
 
 const (
 	mediaStorageSecretName   = "s3"
 	googleOAuthSecretName    = "default"
+	communityBackendKeyName  = "api_key"
 	googleOAuthRefreshMargin = 2 * time.Minute
 )
 
@@ -331,6 +333,40 @@ func (v *Vault) MediaProviderKey(ctx context.Context, providerID string) (string
 // without decrypting it.
 func (v *Vault) HasMediaProviderKey(ctx context.Context, providerID string) (bool, error) {
 	_, err := v.st.GetSecret(ctx, ScopeMediaProviderKey, providerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// --- community backend API key -----------------------------------------------
+
+// PutCommunityBackendKey encrypts and stores the external Zenit-Hosting backend
+// API key; an empty key removes it.
+func (v *Vault) PutCommunityBackendKey(ctx context.Context, key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return v.DeleteSecret(ctx, ScopeCommunityBackend, communityBackendKeyName)
+	}
+	return v.PutSecret(ctx, ScopeCommunityBackend, communityBackendKeyName, []byte(trimmed))
+}
+
+// LoadCommunityBackendKey returns the decrypted external backend API key ("" if absent).
+func (v *Vault) LoadCommunityBackendKey(ctx context.Context) (string, error) {
+	raw, err := v.GetSecret(ctx, ScopeCommunityBackend, communityBackendKeyName)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+// HasCommunityBackendKey reports whether an external backend API key is stored
+// without decrypting it.
+func (v *Vault) HasCommunityBackendKey(ctx context.Context) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeCommunityBackend, communityBackendKeyName)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}

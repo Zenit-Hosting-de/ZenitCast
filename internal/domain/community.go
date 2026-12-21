@@ -10,6 +10,7 @@ import (
 const (
 	VoucherModeShared     = "shared"
 	VoucherModeUniquePool = "unique_pool"
+	VoucherModeExternal   = "external"
 )
 
 // CommunityVoucher defines a redeemable voucher campaign exposed to community
@@ -31,14 +32,21 @@ type CommunityVoucher struct {
 	StartsAt        *time.Time `json:"startsAt,omitempty"`
 	EndsAt          *time.Time `json:"endsAt,omitempty"`
 	Active          bool       `json:"active"`
+	ExternalSource  string     `json:"externalSource,omitempty"`
+	ProductFocus    string     `json:"productFocus,omitempty"`
+	KeyPoints       []string   `json:"keyPoints,omitempty"`
+	UTMCampaign     string     `json:"utmCampaign,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
 // Remaining returns the number of remaining voucher claims.
 // For unique_pool mode it returns len(CodePool).
-// For shared mode with MaxClaims <= 0 it returns -1 (unlimited).
+// For external mode or shared mode with MaxClaims <= 0 it returns -1 (unlimited / backend-enforced).
 func (v CommunityVoucher) Remaining() int {
+	if v.CodeMode == VoucherModeExternal {
+		return -1
+	}
 	if v.CodeMode == VoucherModeUniquePool {
 		return len(v.CodePool)
 	}
@@ -119,4 +127,38 @@ type CommunityOverview struct {
 	Interactions24h int                       `json:"interactions24h"`
 	DMSuccessRate   float64                   `json:"dmSuccessRate"`
 	RecentActivity  []CommunityInteractionLog `json:"recentActivity"`
+}
+
+// CommunityBackendStatus exposes non-secret status information for the
+// external Zenit-Hosting backend integration.
+type CommunityBackendStatus struct {
+	Enabled             bool       `json:"enabled"`
+	Configured          bool       `json:"configured"`
+	BaseURL             string     `json:"baseUrl"`
+	HasAPIKey           bool       `json:"hasApiKey"`
+	AllowLocalVouchers  bool       `json:"allowLocalVouchers"`
+	SyncIntervalMinutes int        `json:"syncIntervalMinutes"`
+	SyncUTMCampaigns    bool       `json:"syncUtmCampaigns"`
+	AllowPrivate        bool       `json:"allowPrivate"`
+	LastSyncAt          *time.Time `json:"lastSyncAt,omitempty"`
+	LastError           string     `json:"lastError,omitempty"`
+	CampaignsSynced     int        `json:"campaignsSynced"`
+	UTMCampaignsSynced  int        `json:"utmCampaignsSynced"`
+}
+
+// CommunityBackendSyncResult describes the outcome of a backend campaign sync.
+type CommunityBackendSyncResult struct {
+	OK                 bool      `json:"ok"`
+	SyncedAt           time.Time `json:"syncedAt"`
+	CampaignsSynced    int       `json:"campaignsSynced"`
+	UTMCampaignsSynced int       `json:"utmCampaignsSynced"`
+	Message            string    `json:"message,omitempty"`
+}
+
+// CommunityBackendTestResult describes the outcome of a backend connectivity check.
+type CommunityBackendTestResult struct {
+	OK             bool   `json:"ok"`
+	CampaignsFound int    `json:"campaignsFound"`
+	LatencyMs      int    `json:"latencyMs"`
+	Message        string `json:"message,omitempty"`
 }

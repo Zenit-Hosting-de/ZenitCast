@@ -1507,7 +1507,7 @@ export interface DiscordDraftOptionsWrapper {
   [key: string]: unknown;
 }
 
-export type VoucherCodeMode = 'shared' | 'unique_pool';
+export type VoucherCodeMode = 'shared' | 'unique_pool' | 'external';
 
 /** Redeemable voucher campaign exposed to community channels (internal/domain.CommunityVoucher). */
 export interface CommunityVoucher {
@@ -1527,6 +1527,10 @@ export interface CommunityVoucher {
   startsAt?: string;
   endsAt?: string;
   active: boolean;
+  externalSource?: string;
+  productFocus?: string;
+  keyPoints?: string[];
+  utmCampaign?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1670,6 +1674,48 @@ export interface CommunitySupportConfig {
   includeBrandProducts: boolean;
 }
 
+/** External Zenit-Hosting backend integration settings (internal/settings.CommunityBackendConfig). */
+export interface CommunityBackendConfig {
+  enabled: boolean;
+  baseUrl: string;
+  syncIntervalMinutes: number;
+  syncUtmCampaigns: boolean;
+  allowLocalVouchers: boolean;
+  timeoutSeconds: number;
+  allowPrivate: boolean;
+}
+
+/** Status of the external Zenit-Hosting backend connection (internal/domain.CommunityBackendStatus). */
+export interface CommunityBackendStatus {
+  enabled: boolean;
+  configured: boolean;
+  baseUrl: string;
+  hasApiKey: boolean;
+  allowLocalVouchers: boolean;
+  syncIntervalMinutes: number;
+  syncUtmCampaigns: boolean;
+  allowPrivate: boolean;
+  lastSyncAt?: string;
+  lastError?: string;
+  campaignsSynced: number;
+  utmCampaignsSynced: number;
+}
+
+export interface CommunityBackendSyncResult {
+  ok: boolean;
+  syncedAt: string;
+  campaignsSynced: number;
+  utmCampaignsSynced: number;
+  message?: string;
+}
+
+export interface CommunityBackendTestResult {
+  ok: boolean;
+  campaignsFound: number;
+  latencyMs: number;
+  message?: string;
+}
+
 /** Community configuration document (internal/settings.CommunityConfig). */
 export interface CommunityConfig {
   enabled: boolean;
@@ -1678,6 +1724,7 @@ export interface CommunityConfig {
   instagram: CommunityInstagramConfig;
   dmTemplates: CommunityDMTemplateConfig;
   support: CommunitySupportConfig;
+  backend?: CommunityBackendConfig;
 }
 
 /** Answer of GET /api/community/settings and PUT /api/community/settings. */

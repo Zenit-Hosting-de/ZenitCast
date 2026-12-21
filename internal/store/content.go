@@ -341,6 +341,20 @@ func (s *Store) DeleteCampaign(ctx context.Context, id uuid.UUID) error {
 	return execOne(ctx, s.db, `DELETE FROM campaign WHERE id = $1`, id)
 }
 
+// UpsertCampaignBySlug creates or updates a campaign matched by slug,
+// preserving the existing ID so draft/post references stay intact.
+func (s *Store) UpsertCampaignBySlug(ctx context.Context, x *domain.Campaign) error {
+	existing, err := s.GetCampaignBySlug(ctx, x.Slug)
+	if errors.Is(err, ErrNotFound) {
+		return s.CreateCampaign(ctx, x)
+	}
+	if err != nil {
+		return err
+	}
+	x.ID = existing.ID
+	return s.UpdateCampaign(ctx, x)
+}
+
 // --- ideas -----------------------------------------------------------------
 
 const ideaCols = `id, source_item_id, campaign_id, title, angle, notes, status, origin, llm_job_id, created_by, created_at`

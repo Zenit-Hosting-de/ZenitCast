@@ -109,6 +109,9 @@ type CommunityService interface {
 	ListActivity(ctx context.Context, platform, kind string, limit int) ([]domain.CommunityInteractionLog, error)
 	SendTestDM(ctx context.Context, userID, message string) error
 	SendTestReactions(ctx context.Context, channelID, messageID string, emojis []string) ([]string, error)
+	BackendStatus(ctx context.Context) (domain.CommunityBackendStatus, error)
+	TestBackendConnection(ctx context.Context) (domain.CommunityBackendTestResult, error)
+	SyncBackendCampaigns(ctx context.Context) (domain.CommunityBackendSyncResult, error)
 }
 
 // Default limits.

@@ -11,7 +11,8 @@
     "discord": { "$ref": "#/$defs/discord" },
     "instagram": { "$ref": "#/$defs/instagram" },
     "dmTemplates": { "$ref": "#/$defs/dmTemplates" },
-    "support": { "$ref": "#/$defs/support" }
+    "support": { "$ref": "#/$defs/support" },
+    "backend": { "$ref": "#/$defs/backend" }
   },
   "$defs": {
     "discord": {
@@ -74,6 +75,19 @@
         "supportUrl": { "type": "string", "maxLength": 2000, "default": "https://zenit-hosting.de/support" },
         "includeLiveContext": { "type": "boolean", "default": true },
         "includeBrandProducts": { "type": "boolean", "default": true }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "baseUrl": { "type": "string", "maxLength": 2000, "default": "" },
+        "syncIntervalMinutes": { "type": "integer", "minimum": 0, "maximum": 1440, "default": 15 },
+        "syncUtmCampaigns": { "type": "boolean", "default": true },
+        "allowLocalVouchers": { "type": "boolean", "default": false },
+        "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 60, "default": 10 },
+        "allowPrivate": { "type": "boolean", "default": false }
       }
     }
   }

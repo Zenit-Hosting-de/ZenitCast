@@ -33,7 +33,8 @@ type ClaimVoucherInput struct {
 
 const (
 	voucherCols = `id, slug, title, description, code_mode, shared_code, code_pool, discount_label, redeem_url,
-		max_claims, claimed_count, per_user_limit, cooldown_seconds, starts_at, ends_at, active, created_at, updated_at`
+		max_claims, claimed_count, per_user_limit, cooldown_seconds, starts_at, ends_at, active,
+		external_source, product_focus, key_points, utm_campaign, created_at, updated_at`
 	voucherClaimCols = `id, voucher_id, voucher_slug, platform, external_user_id, username, code_issued, dm_sent, dm_fallback, created_at`
 	faqCols          = `id, slug, topic, question, answer, keywords, action_label, action_url, priority, active, hit_count, created_at, updated_at`
 	interactionCols  = `id, platform, kind, action, external_user_id, username, channel_id, ref_id, outcome, detail, latency_ms, created_at`
@@ -66,11 +67,13 @@ func unmarshalStringSliceJSON(raw []byte) ([]string, error) {
 
 func scanVoucher(row pgx.Row) (*domain.CommunityVoucher, error) {
 	var v domain.CommunityVoucher
-	var codePool []byte
+	var codePool, keyPoints []byte
 	err := row.Scan(
 		&v.ID, &v.Slug, &v.Title, &v.Description, &v.CodeMode, &v.SharedCode, &codePool,
 		&v.DiscountLabel, &v.RedeemURL, &v.MaxClaims, &v.ClaimedCount, &v.PerUserLimit,
-		&v.CooldownSeconds, &v.StartsAt, &v.EndsAt, &v.Active, &v.CreatedAt, &v.UpdatedAt,
+		&v.CooldownSeconds, &v.StartsAt, &v.EndsAt, &v.Active,
+		&v.ExternalSource, &v.ProductFocus, &keyPoints, &v.UTMCampaign,
+		&v.CreatedAt, &v.UpdatedAt,
 	)
 	if err != nil {
 		return nil, mapErr(err)
@@ -80,6 +83,11 @@ func scanVoucher(row pgx.Row) (*domain.CommunityVoucher, error) {
 		return nil, fmt.Errorf("store: decode voucher code_pool: %w", err)
 	}
 	v.CodePool = pool
+	kp, err := unmarshalStringSliceJSON(keyPoints)
+	if err != nil {
+		return nil, fmt.Errorf("store: decode voucher key_points: %w", err)
+	}
+	v.KeyPoints = kp
 	return &v, nil
 }
 
@@ -138,19 +146,29 @@ func (s *Store) CreateVoucher(ctx context.Context, v domain.CommunityVoucher) (d
 	if err != nil {
 		return domain.CommunityVoucher{}, fmt.Errorf("store: encode voucher code_pool: %w", err)
 	}
+	kpJSON, err := marshalStringSliceJSON(v.KeyPoints)
+	if err != nil {
+		return domain.CommunityVoucher{}, fmt.Errorf("store: encode voucher key_points: %w", err)
+	}
 	out, err := scanVoucher(s.db.QueryRow(ctx, `
 		INSERT INTO community_voucher (
 			id, slug, title, description, code_mode, shared_code, code_pool,
 			discount_label, redeem_url, max_claims, claimed_count, per_user_limit,
-			cooldown_seconds, starts_at, ends_at, active, created_at, updated_at
+			cooldown_seconds, starts_at, ends_at, active,
+			external_source, product_focus, key_points, utm_campaign,
+			created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7::jsonb,
 			$8, $9, $10, $11, $12,
-			$13, $14, $15, $16, COALESCE($17, now()), COALESCE($18, $17, now())
+			$13, $14, $15, $16,
+			$17, $18, $19::jsonb, $20,
+			COALESCE($21, now()), COALESCE($22, $21, now())
 		) RETURNING `+voucherCols,
 		v.ID, v.Slug, v.Title, v.Description, v.CodeMode, v.SharedCode, poolJSON,
 		v.DiscountLabel, v.RedeemURL, v.MaxClaims, v.ClaimedCount, v.PerUserLimit,
-		v.CooldownSeconds, v.StartsAt, v.EndsAt, v.Active, tsOrNil(v.CreatedAt), tsOrNil(v.UpdatedAt),
+		v.CooldownSeconds, v.StartsAt, v.EndsAt, v.Active,
+		v.ExternalSource, v.ProductFocus, kpJSON, v.UTMCampaign,
+		tsOrNil(v.CreatedAt), tsOrNil(v.UpdatedAt),
 	))
 	if err != nil {
 		return domain.CommunityVoucher{}, err
@@ -198,16 +216,23 @@ func (s *Store) UpdateVoucher(ctx context.Context, v domain.CommunityVoucher) (d
 	if err != nil {
 		return domain.CommunityVoucher{}, fmt.Errorf("store: encode voucher code_pool: %w", err)
 	}
+	kpJSON, err := marshalStringSliceJSON(v.KeyPoints)
+	if err != nil {
+		return domain.CommunityVoucher{}, fmt.Errorf("store: encode voucher key_points: %w", err)
+	}
 	out, err := scanVoucher(s.db.QueryRow(ctx, `
 		UPDATE community_voucher SET
 			slug = $2, title = $3, description = $4, code_mode = $5, shared_code = $6, code_pool = $7::jsonb,
 			discount_label = $8, redeem_url = $9, max_claims = $10, per_user_limit = $11,
-			cooldown_seconds = $12, starts_at = $13, ends_at = $14, active = $15, updated_at = now()
+			cooldown_seconds = $12, starts_at = $13, ends_at = $14, active = $15,
+			external_source = $16, product_focus = $17, key_points = $18::jsonb, utm_campaign = $19,
+			updated_at = now()
 		WHERE id = $1
 		RETURNING `+voucherCols,
 		v.ID, v.Slug, v.Title, v.Description, v.CodeMode, v.SharedCode, poolJSON,
 		v.DiscountLabel, v.RedeemURL, v.MaxClaims, v.PerUserLimit,
 		v.CooldownSeconds, v.StartsAt, v.EndsAt, v.Active,
+		v.ExternalSource, v.ProductFocus, kpJSON, v.UTMCampaign,
 	))
 	if err != nil {
 		return domain.CommunityVoucher{}, err
@@ -218,6 +243,101 @@ func (s *Store) UpdateVoucher(ctx context.Context, v domain.CommunityVoucher) (d
 // DeleteVoucher deletes a voucher and cascades its claim records.
 func (s *Store) DeleteVoucher(ctx context.Context, id uuid.UUID) error {
 	return execOne(ctx, s.db, `DELETE FROM community_voucher WHERE id = $1`, id)
+}
+
+// UpsertExternalVoucher inserts or updates a backend-managed campaign metadata
+// record without storing any discount code locally. Existing claimed_count and
+// created_at values are preserved.
+func (s *Store) UpsertExternalVoucher(ctx context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error) {
+	newID(&v.ID)
+	kpJSON, err := marshalStringSliceJSON(v.KeyPoints)
+	if err != nil {
+		return domain.CommunityVoucher{}, fmt.Errorf("store: encode voucher key_points: %w", err)
+	}
+	out, err := scanVoucher(s.db.QueryRow(ctx, `
+		INSERT INTO community_voucher (
+			id, slug, title, description, code_mode, shared_code, code_pool,
+			discount_label, redeem_url, max_claims, claimed_count, per_user_limit,
+			cooldown_seconds, starts_at, ends_at, active,
+			external_source, product_focus, key_points, utm_campaign,
+			created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, 'external', '', '[]'::jsonb,
+			$5, $6, 0, 0, 0,
+			0, $7, $8, $9,
+			'backend', $10, $11::jsonb, $12,
+			now(), now()
+		)
+		ON CONFLICT (slug) DO UPDATE SET
+			title = EXCLUDED.title,
+			description = EXCLUDED.description,
+			code_mode = 'external',
+			shared_code = '',
+			code_pool = '[]'::jsonb,
+			discount_label = EXCLUDED.discount_label,
+			redeem_url = EXCLUDED.redeem_url,
+			starts_at = EXCLUDED.starts_at,
+			ends_at = EXCLUDED.ends_at,
+			active = EXCLUDED.active,
+			external_source = 'backend',
+			product_focus = EXCLUDED.product_focus,
+			key_points = EXCLUDED.key_points,
+			utm_campaign = EXCLUDED.utm_campaign,
+			updated_at = now()
+		RETURNING `+voucherCols,
+		v.ID, v.Slug, v.Title, v.Description,
+		v.DiscountLabel, v.RedeemURL,
+		v.StartsAt, v.EndsAt, v.Active,
+		v.ProductFocus, kpJSON, v.UTMCampaign,
+	))
+	if err != nil {
+		return domain.CommunityVoucher{}, err
+	}
+	return *out, nil
+}
+
+// DeactivateMissingExternalVouchers deactivates backend-sourced vouchers whose
+// slugs are not present in keepSlugs.
+func (s *Store) DeactivateMissingExternalVouchers(ctx context.Context, keepSlugs []string) error {
+	if len(keepSlugs) == 0 {
+		_, err := s.db.Exec(ctx, `
+			UPDATE community_voucher SET active = false, updated_at = now()
+			WHERE external_source = 'backend' AND active = true`)
+		return err
+	}
+	_, err := s.db.Exec(ctx, `
+		UPDATE community_voucher SET active = false, updated_at = now()
+		WHERE external_source = 'backend' AND active = true AND NOT (slug = ANY($1))`, keepSlugs)
+	return err
+}
+
+// RecordExternalVoucherClaim logs a backend-issued claim without storing the
+// plaintext code and increments the voucher's claimed_count.
+func (s *Store) RecordExternalVoucherClaim(ctx context.Context, voucherID uuid.UUID, slug, platform, externalUserID, username string, dmSent, dmFallback bool) (domain.CommunityVoucherClaim, error) {
+	var claim domain.CommunityVoucherClaim
+	err := s.WithTx(ctx, func(q *Store) error {
+		id := uuid.New()
+		scanned, err := scanVoucherClaim(q.db.QueryRow(ctx, `
+			INSERT INTO community_voucher_claim (
+				id, voucher_id, voucher_slug, platform, external_user_id, username,
+				code_issued, dm_sent, dm_fallback, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, '[EXTERNAL]', $7, $8, now())
+			RETURNING `+voucherClaimCols,
+			id, voucherID, slug, platform, externalUserID, username, dmSent, dmFallback,
+		))
+		if err != nil {
+			return err
+		}
+		claim = *scanned
+		_, err = q.db.Exec(ctx, `
+			UPDATE community_voucher SET claimed_count = claimed_count + 1, updated_at = now()
+			WHERE id = $1`, voucherID)
+		return err
+	})
+	if err != nil {
+		return domain.CommunityVoucherClaim{}, err
+	}
+	return claim, nil
 }
 
 // ClaimVoucher atomically locks the voucher row, validates activity window,

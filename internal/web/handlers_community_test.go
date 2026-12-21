@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -27,8 +28,11 @@ type fakeCommunityService struct {
 	vouchers []domain.CommunityVoucher
 	claims   []domain.CommunityVoucherClaim
 	faqs     []domain.CommunityFAQ
-	activity []domain.CommunityInteractionLog
-	applied  []string
+	activity      []domain.CommunityInteractionLog
+	applied       []string
+	backendStatus domain.CommunityBackendStatus
+	backendTest   domain.CommunityBackendTestResult
+	backendSync   domain.CommunityBackendSyncResult
 
 	err error
 
@@ -183,6 +187,33 @@ func (f *fakeCommunityService) SendTestReactions(_ context.Context, channelID, m
 	return emojis, nil
 }
 
+func (f *fakeCommunityService) BackendStatus(context.Context) (domain.CommunityBackendStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return domain.CommunityBackendStatus{}, f.err
+	}
+	return f.backendStatus, nil
+}
+
+func (f *fakeCommunityService) TestBackendConnection(context.Context) (domain.CommunityBackendTestResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return domain.CommunityBackendTestResult{}, f.err
+	}
+	return f.backendTest, nil
+}
+
+func (f *fakeCommunityService) SyncBackendCampaigns(context.Context) (domain.CommunityBackendSyncResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.backendSync, f.err
+	}
+	return f.backendSync, nil
+}
+
 func newTestCommunityServer(svc CommunityService, aud *memAuditInserter, nowFn func() time.Time) *Server {
 	var audLogger *audit.Logger
 	if aud != nil {
@@ -227,6 +258,10 @@ func TestCommunityUnavailable503(t *testing.T) {
 		{http.MethodPut, "/api/community/settings", `{"data":{},"version":1}`},
 		{http.MethodPost, "/api/community/discord/dm-test", `{"userId":"123456789012345678","message":"Hallo"}`},
 		{http.MethodPost, "/api/community/discord/react-test", `{"channelId":"123456789012345678","messageId":"234567890123456789","emojis":["🔥"]}`},
+		{http.MethodGet, "/api/community/backend/status", ""},
+		{http.MethodPut, "/api/community/backend/key", `{"apiKey":"test-key"}`},
+		{http.MethodPost, "/api/community/backend/test", ""},
+		{http.MethodPost, "/api/community/backend/sync", ""},
 	}
 
 	for _, tc := range cases {
@@ -584,5 +619,110 @@ func TestCommunityDiscordTestActionsAndRateLimit(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/community/discord/dm-test", strings.NewReader(`{"userId":"123456789012345678","message":"Hi"}`), domain.RoleEditor))
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("rate limited request = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCommunityBackendEndpointsAndLocalVoucherGuard(t *testing.T) {
+	cfgSvc, err := settings.New(settings.Options{
+		Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"}),
+	})
+	if err != nil {
+		t.Fatalf("settings.New: %v", err)
+	}
+	svc := &fakeCommunityService{
+		backendStatus: domain.CommunityBackendStatus{
+			Enabled:             true,
+			Configured:          true,
+			BaseURL:             "https://backend.zenit-hosting.de/api/zenitcast",
+			AllowLocalVouchers:  false,
+			SyncUTMCampaigns:    true,
+			SyncIntervalMinutes: 15,
+			CampaignsSynced:     2,
+			UTMCampaignsSynced:  2,
+		},
+		backendTest: domain.CommunityBackendTestResult{
+			OK:             true,
+			CampaignsFound: 2,
+			LatencyMs:      42,
+			Message:        "OK",
+		},
+		backendSync: domain.CommunityBackendSyncResult{
+			OK:                 true,
+			CampaignsSynced:    2,
+			UTMCampaignsSynced: 2,
+			Message:            "Synchronisiert",
+		},
+	}
+	s := newTestCommunityServer(svc, &memAuditInserter{}, nil)
+	s.opts.Settings = cfgSvc
+
+	id := uuid.New().String()
+	// Default shipped settings have AllowLocalVouchers=false -> 403 on local voucher mutations.
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/community/vouchers", `{"slug":"local","title":"Lokal","codeMode":"shared","sharedCode":"LOCAL10"}`},
+		{http.MethodPut, "/api/community/vouchers/" + id, `{"slug":"local","title":"Lokal","codeMode":"shared"}`},
+		{http.MethodDelete, "/api/community/vouchers/" + id, ""},
+	} {
+		var body io.Reader
+		if tc.body != "" {
+			body = strings.NewReader(tc.body)
+		}
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole(tc.method, tc.path, body, domain.RoleAdmin))
+		assertErrorCode(t, rec, http.StatusForbidden, "forbidden")
+	}
+
+	// Backend status readable by authenticated users (REVIEWER+).
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole(http.MethodGet, "/api/community/backend/status", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET backend status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"campaignsSynced":2`) {
+		t.Errorf("unexpected backend status body: %s", rec.Body.String())
+	}
+
+	// RBAC: REVIEWER forbidden on key/test/sync; EDITOR forbidden on key/test.
+	for _, tc := range []struct {
+		method, path string
+		role         domain.Role
+	}{
+		{http.MethodPut, "/api/community/backend/key", domain.RoleReviewer},
+		{http.MethodPost, "/api/community/backend/test", domain.RoleReviewer},
+		{http.MethodPost, "/api/community/backend/sync", domain.RoleReviewer},
+		{http.MethodPut, "/api/community/backend/key", domain.RoleEditor},
+		{http.MethodPost, "/api/community/backend/test", domain.RoleEditor},
+	} {
+		rec := serveWithRole(s, tc.method, tc.path, tc.role, true)
+		assertErrorCode(t, rec, http.StatusForbidden, "forbidden")
+	}
+
+	// ADMIN test connection -> 200
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/community/backend/test", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST backend test = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"campaignsFound":2`) {
+		t.Errorf("unexpected backend test body: %s", rec.Body.String())
+	}
+
+	// EDITOR sync -> 200
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/community/backend/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST backend sync = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"campaignsSynced":2`) {
+		t.Errorf("unexpected backend sync body: %s", rec.Body.String())
+	}
+
+	// Sync error -> 502 Bad Gateway
+	svc.err = io.ErrUnexpectedEOF
+	svc.backendSync = domain.CommunityBackendSyncResult{OK: false, Message: "backend unreachable"}
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/community/backend/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("POST backend sync error = %d %s, want 502", rec.Code, rec.Body.String())
 	}
 }

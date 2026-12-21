@@ -220,6 +220,10 @@ func (s *Server) routes() {
 	s.handle("PUT /api/community/settings", admin, s.putCommunitySettings)
 	s.handle("POST /api/community/discord/dm-test", editor, s.communityDiscordDMTest)
 	s.handle("POST /api/community/discord/react-test", editor, s.communityDiscordReactTest)
+	s.handle("GET /api/community/backend/status", anyUser, s.communityBackendStatus)
+	s.handle("PUT /api/community/backend/key", admin, s.putCommunityBackendKey)
+	s.handle("POST /api/community/backend/test", admin, s.testCommunityBackend)
+	s.handle("POST /api/community/backend/sync", editor, s.syncCommunityBackend)
 
 	// Campaigns, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)

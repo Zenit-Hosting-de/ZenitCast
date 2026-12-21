@@ -54,6 +54,9 @@ func TestCommunityShippedDefaults(t *testing.T) {
 	if got.Support.Enabled || got.Support.TicketPrefix != "ZC" || got.Support.ResponseSLA != "in der Regel innerhalb von 24 Stunden" || !got.Support.IncludeLiveContext || !got.Support.IncludeBrandProducts {
 		t.Errorf("unexpected support defaults: %+v", got.Support)
 	}
+	if !got.Backend.Enabled || got.Backend.AllowLocalVouchers || !got.Backend.SyncUTMCampaigns || got.Backend.SyncIntervalMinutes != 15 || got.Backend.TimeoutSeconds != 10 || got.Backend.AllowPrivate {
+		t.Errorf("unexpected backend defaults: %+v", got.Backend)
+	}
 
 	for _, ph := range []string{"{{user}}", "{{title}}", "{{discount}}", "{{code}}", "{{url}}", "{{footer}}"} {
 		if !strings.Contains(got.DMTemplates.Voucher, ph) {
@@ -175,8 +178,28 @@ func TestCommunityValidation(t *testing.T) {
 		},
 		{
 			name:  "unknown nested fields",
-			doc:   `{"discord":{"extra":1},"instagram":{"extra":2},"dmTemplates":{"extra":3},"support":{"extra":4}}`,
-			paths: []string{"discord.extra", "instagram.extra", "dmTemplates.extra", "support.extra"},
+			doc:   `{"discord":{"extra":1},"instagram":{"extra":2},"dmTemplates":{"extra":3},"support":{"extra":4},"backend":{"extra":5}}`,
+			paths: []string{"discord.extra", "instagram.extra", "dmTemplates.extra", "support.extra", "backend.extra"},
+		},
+		{
+			name:  "invalid backend baseUrl scheme",
+			doc:   `{"backend":{"baseUrl":"ftp://backend.zenit-hosting.de/api"}}`,
+			paths: []string{"backend.baseUrl"},
+		},
+		{
+			name:  "invalid backend baseUrl userinfo",
+			doc:   `{"backend":{"baseUrl":"https://user:pass@backend.zenit-hosting.de/api"}}`,
+			paths: []string{"backend.baseUrl"},
+		},
+		{
+			name:  "backend syncIntervalMinutes out of range",
+			doc:   `{"backend":{"syncIntervalMinutes":-1}}`,
+			paths: []string{"backend.syncIntervalMinutes"},
+		},
+		{
+			name:  "backend timeoutSeconds out of range",
+			doc:   `{"backend":{"timeoutSeconds":120}}`,
+			paths: []string{"backend.timeoutSeconds"},
 		},
 	}
 

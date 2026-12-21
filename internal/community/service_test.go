@@ -183,6 +183,71 @@ func (f *fakeStore) ClaimVoucher(_ context.Context, in store.ClaimVoucherInput) 
 	return domain.CommunityVoucher{}, domain.CommunityVoucherClaim{}, store.ErrNotFound
 }
 
+func (f *fakeStore) UpsertExternalVoucher(_ context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, existing := range f.vouchers {
+		if existing.Slug == v.Slug {
+			v.ID = id
+			v.ClaimedCount = existing.ClaimedCount
+			v.CreatedAt = existing.CreatedAt
+			v.UpdatedAt = time.Now().UTC()
+			f.vouchers[id] = v
+			return v, nil
+		}
+	}
+	if v.ID == uuid.Nil {
+		v.ID = uuid.New()
+	}
+	now := time.Now().UTC()
+	v.CreatedAt = now
+	v.UpdatedAt = now
+	f.vouchers[v.ID] = v
+	return v, nil
+}
+
+func (f *fakeStore) DeactivateMissingExternalVouchers(_ context.Context, keepSlugs []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	keep := make(map[string]struct{}, len(keepSlugs))
+	for _, s := range keepSlugs {
+		keep[s] = struct{}{}
+	}
+	for id, v := range f.vouchers {
+		if v.CodeMode != domain.VoucherModeExternal && v.ExternalSource == "" {
+			continue
+		}
+		if _, ok := keep[v.Slug]; !ok {
+			v.Active = false
+			f.vouchers[id] = v
+		}
+	}
+	return nil
+}
+
+func (f *fakeStore) RecordExternalVoucherClaim(_ context.Context, voucherID uuid.UUID, slug, platform, externalUserID, username string, dmSent, dmFallback bool) (domain.CommunityVoucherClaim, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.vouchers[voucherID]; ok {
+		v.ClaimedCount++
+		f.vouchers[voucherID] = v
+	}
+	cl := domain.CommunityVoucherClaim{
+		ID:             uuid.New(),
+		VoucherID:      voucherID,
+		VoucherSlug:    slug,
+		Platform:       platform,
+		ExternalUserID: externalUserID,
+		Username:       username,
+		CodeIssued:     "[EXTERNAL]",
+		DMSent:         dmSent,
+		DMFallback:     dmFallback,
+		CreatedAt:      time.Now().UTC(),
+	}
+	f.claims = append(f.claims, cl)
+	return cl, nil
+}
+
 func (f *fakeStore) UpdateVoucherClaimDM(_ context.Context, claimID uuid.UUID, dmSent, dmFallback bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -604,6 +669,7 @@ func TestHandleVoucherDMSuccessAndNoCodeInLogs(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	cfg := settings.OptimalCommunityConfig()
+	cfg.Backend.AllowLocalVouchers = true
 	svc := newTestService(st, cfg, brand.Config{}, httpClient, func() time.Time { return now }, &logBuf)
 
 	// Empty slug resolves to first active available voucher.
@@ -657,6 +723,7 @@ func TestHandleVoucherDMBlocked50007FallbackAndStrictMode(t *testing.T) {
 		})
 		var logBuf bytes.Buffer
 		cfg := settings.OptimalCommunityConfig()
+		cfg.Backend.AllowLocalVouchers = true
 		cfg.Discord.DefaultVoucherSlug = "welcome"
 		cfg.Discord.DMFallbackEphemeral = true
 		svc := newTestService(st, cfg, brand.Config{}, httpClient, func() time.Time { return now }, &logBuf)
@@ -700,6 +767,7 @@ func TestHandleVoucherDMBlocked50007FallbackAndStrictMode(t *testing.T) {
 		})
 		var logBuf bytes.Buffer
 		cfg := settings.OptimalCommunityConfig()
+		cfg.Backend.AllowLocalVouchers = true
 		cfg.Discord.DMFallbackEphemeral = false
 		svc := newTestService(st, cfg, brand.Config{}, httpClient, func() time.Time { return now }, &logBuf)
 
@@ -733,6 +801,7 @@ func TestHandleVoucherErrorMapping(t *testing.T) {
 			st := newFakeStore()
 			st.claimErr = tc.err
 			cfg := settings.OptimalCommunityConfig()
+			cfg.Backend.AllowLocalVouchers = true
 			svc := newTestService(st, cfg, brand.Config{}, nil, time.Now, nil)
 			reply, err := svc.HandleVoucher(context.Background(), testActor(), "promo")
 			if err != nil {

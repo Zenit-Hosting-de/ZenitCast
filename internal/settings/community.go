@@ -20,6 +20,8 @@ const (
 	DefaultCommunityTicketPrefix           = "ZC"
 	DefaultCommunityResponseSLA            = "in der Regel innerhalb von 24 Stunden"
 	DefaultCommunitySupportURL             = "https://zenit-hosting.de/support"
+	DefaultCommunityBackendSyncMinutes     = 15
+	DefaultCommunityBackendTimeoutSeconds  = 10
 )
 
 var (
@@ -37,6 +39,20 @@ type CommunityConfig struct {
 	Instagram         CommunityInstagramConfig  `json:"instagram"`
 	DMTemplates       CommunityDMTemplateConfig `json:"dmTemplates"`
 	Support           CommunitySupportConfig    `json:"support"`
+	Backend           CommunityBackendConfig    `json:"backend"`
+}
+
+// CommunityBackendConfig connects ZenitCast to the external Zenit-Hosting
+// backend, which is the authoritative source of truth for discount campaigns,
+// campaign metadata/Eckdaten, and live voucher code issuance.
+type CommunityBackendConfig struct {
+	Enabled             bool   `json:"enabled"`
+	BaseURL             string `json:"baseUrl"`
+	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
+	SyncUTMCampaigns    bool   `json:"syncUtmCampaigns"`
+	AllowLocalVouchers  bool   `json:"allowLocalVouchers"`
+	TimeoutSeconds      int    `json:"timeoutSeconds"`
+	AllowPrivate        bool   `json:"allowPrivate"`
 }
 
 // CommunityDiscordConfig configures Discord community interactions, default
@@ -131,6 +147,15 @@ func OptimalCommunityConfig() CommunityConfig {
 			IncludeLiveContext:   true,
 			IncludeBrandProducts: true,
 		},
+		Backend: CommunityBackendConfig{
+			Enabled:             true,
+			BaseURL:             "",
+			SyncIntervalMinutes: DefaultCommunityBackendSyncMinutes,
+			SyncUTMCampaigns:    true,
+			AllowLocalVouchers:  false,
+			TimeoutSeconds:      DefaultCommunityBackendTimeoutSeconds,
+			AllowPrivate:        false,
+		},
 	}
 }
 
@@ -149,5 +174,11 @@ func (c *CommunityConfig) applyDefaults() {
 	}
 	if c.Support.ResponseSLA == "" {
 		c.Support.ResponseSLA = DefaultCommunityResponseSLA
+	}
+	if c.Backend.SyncIntervalMinutes <= 0 {
+		c.Backend.SyncIntervalMinutes = DefaultCommunityBackendSyncMinutes
+	}
+	if c.Backend.TimeoutSeconds <= 0 {
+		c.Backend.TimeoutSeconds = DefaultCommunityBackendTimeoutSeconds
 	}
 }

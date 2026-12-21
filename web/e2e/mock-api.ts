@@ -430,6 +430,15 @@ export interface MockCommunityConfig {
     includeLiveContext: boolean;
     includeBrandProducts: boolean;
   };
+  backend: {
+    enabled: boolean;
+    baseUrl: string;
+    syncIntervalMinutes: number;
+    syncUtmCampaigns: boolean;
+    allowLocalVouchers: boolean;
+    timeoutSeconds: number;
+    allowPrivate: boolean;
+  };
 }
 
 export interface MockMetaDiscoverPageFixture {
@@ -1592,6 +1601,15 @@ function initialCommunityMock(): Pick<
       supportUrl: 'https://zenit-hosting.de/support',
       includeLiveContext: true,
       includeBrandProducts: true,
+    },
+    backend: {
+      enabled: true,
+      baseUrl: '',
+      syncIntervalMinutes: 15,
+      syncUtmCampaigns: true,
+      allowLocalVouchers: true,
+      timeoutSeconds: 10,
+      allowPrivate: false,
     },
   };
   return {
@@ -4635,6 +4653,50 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, {
         data: state.communityConfig,
         version: state.communityConfigVersion,
+      });
+    }
+    if (key === 'GET /community/backend/status') {
+      return json(route, {
+        enabled: state.communityConfig.backend.enabled,
+        configured: Boolean(state.communityConfig.backend.baseUrl),
+        hasApiKey: false,
+        baseUrl: state.communityConfig.backend.baseUrl,
+        allowLocalVouchers: state.communityConfig.backend.allowLocalVouchers,
+        syncUtmCampaigns: state.communityConfig.backend.syncUtmCampaigns,
+        syncIntervalMinutes: state.communityConfig.backend.syncIntervalMinutes,
+        allowPrivate: state.communityConfig.backend.allowPrivate,
+        campaignsSynced: 0,
+        utmCampaignsSynced: 0,
+      });
+    }
+    if (key === 'PUT /community/backend/key') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Backend API-Key setzen.');
+      }
+      const apiKey = typeof b['apiKey'] === 'string' ? b['apiKey'].trim() : '';
+      return json(route, { ok: true, hasApiKey: Boolean(apiKey) });
+    }
+    if (key === 'POST /community/backend/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Backend-Verbindung testen.');
+      }
+      return json(route, {
+        ok: true,
+        campaignsFound: 1,
+        latencyMs: 42,
+        message: 'Verbindung erfolgreich',
+      });
+    }
+    if (key === 'POST /community/backend/sync') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(route, 403, 'forbidden', 'Keine Berechtigung für die Synchronisierung.');
+      }
+      return json(route, {
+        ok: true,
+        campaignsSynced: 1,
+        utmCampaignsSynced: 1,
+        syncedAt: NOW,
+        message: '1 Kampagne synchronisiert',
       });
     }
     if (key === 'PUT /community/settings') {

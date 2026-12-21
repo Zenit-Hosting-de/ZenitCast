@@ -128,6 +128,15 @@ const DEFAULT_CONFIG: CommunityConfig = {
     includeLiveContext: true,
     includeBrandProducts: true,
   },
+  backend: {
+    enabled: true,
+    baseUrl: '',
+    syncIntervalMinutes: 15,
+    syncUtmCampaigns: true,
+    allowLocalVouchers: false,
+    timeoutSeconds: 10,
+    allowPrivate: false,
+  },
 };
 
 interface VoucherFormState {
@@ -214,6 +223,13 @@ interface SettingsFormState {
   supportUrl: string;
   supportIncludeLiveContext: boolean;
   supportIncludeBrandProducts: boolean;
+  backendEnabled: boolean;
+  backendBaseUrl: string;
+  backendSyncIntervalMinutes: number;
+  backendSyncUtmCampaigns: boolean;
+  backendAllowLocalVouchers: boolean;
+  backendTimeoutSeconds: number;
+  backendAllowPrivate: boolean;
   instagramEnabled: boolean;
   instagramAutoReplyEnabled: boolean;
   instagramCommentKeywordsText: string;
@@ -230,6 +246,7 @@ function configToForm(cfg: CommunityConfig): SettingsFormState {
   const instagram = cfg.instagram ?? DEFAULT_CONFIG.instagram;
   const dm = cfg.dmTemplates ?? DEFAULT_CONFIG.dmTemplates;
   const support = cfg.support ?? DEFAULT_CONFIG.support;
+  const backend = cfg.backend ?? DEFAULT_CONFIG.backend!;
   const welcome = dm.welcome || cfg.welcomeDmTemplate || '';
   return {
     enabled: cfg.enabled ?? true,
@@ -253,6 +270,13 @@ function configToForm(cfg: CommunityConfig): SettingsFormState {
     supportUrl: support.supportUrl ?? '',
     supportIncludeLiveContext: support.includeLiveContext ?? true,
     supportIncludeBrandProducts: support.includeBrandProducts ?? true,
+    backendEnabled: backend.enabled ?? true,
+    backendBaseUrl: backend.baseUrl ?? '',
+    backendSyncIntervalMinutes: backend.syncIntervalMinutes ?? 15,
+    backendSyncUtmCampaigns: backend.syncUtmCampaigns ?? true,
+    backendAllowLocalVouchers: backend.allowLocalVouchers ?? false,
+    backendTimeoutSeconds: backend.timeoutSeconds ?? 10,
+    backendAllowPrivate: backend.allowPrivate ?? false,
     instagramEnabled: instagram.enabled ?? false,
     instagramAutoReplyEnabled: instagram.autoReplyEnabled ?? false,
     instagramCommentKeywordsText: (instagram.commentKeywords ?? []).join(', '),
@@ -307,6 +331,19 @@ function formToConfig(f: SettingsFormState): CommunityConfig {
       supportUrl: f.supportUrl.trim(),
       includeLiveContext: f.supportIncludeLiveContext,
       includeBrandProducts: f.supportIncludeBrandProducts,
+    },
+    backend: {
+      enabled: f.backendEnabled,
+      baseUrl: f.backendBaseUrl.trim(),
+      syncIntervalMinutes: Number.isFinite(f.backendSyncIntervalMinutes)
+        ? Math.max(0, Math.trunc(f.backendSyncIntervalMinutes))
+        : 15,
+      syncUtmCampaigns: f.backendSyncUtmCampaigns,
+      allowLocalVouchers: f.backendAllowLocalVouchers,
+      timeoutSeconds: Number.isFinite(f.backendTimeoutSeconds)
+        ? Math.max(0, Math.trunc(f.backendTimeoutSeconds))
+        : 10,
+      allowPrivate: f.backendAllowPrivate,
     },
   };
 }
@@ -871,6 +908,211 @@ function slugify(value: string): string {
                   </div>
                 </z-panel>
 
+                <z-panel title="Zenit-Hosting Backend (Rabatte &amp; Kampagnen)" headingLevel="2">
+                  <div class="app-content">
+                    <z-alert status="info" icon="info" title="Backend-orientierter Modus">
+                      Alle finanziellen Aktionen, Rabatt-Kampagnen, Eckdaten und echten
+                      Gutscheincodes werden ausschließlich vom Zenit-Hosting-Backend verwaltet.
+                      Posts, Reels, KI-Bilder und Ausspielung bleiben vollständig in ZenitCast.
+                    </z-alert>
+
+                    @if (backendStatus(); as bs) {
+                      <div class="z-cluster">
+                        <z-badge
+                          [status]="
+                            bs.lastError
+                              ? 'danger'
+                              : bs.configured
+                                ? 'success'
+                                : 'neutral'
+                          "
+                          dot
+                        >
+                          {{
+                            bs.lastError
+                              ? 'Sync-Fehler'
+                              : bs.configured
+                                ? 'Verbunden'
+                                : 'Nicht konfiguriert'
+                          }}
+                        </z-badge>
+                        <z-badge status="neutral">
+                          {{ bs.hasApiKey ? 'API-Key gespeichert' : 'Kein API-Key' }}
+                        </z-badge>
+                        @if (bs.lastSyncAt) {
+                          <span class="caption z-muted">
+                            Letzter Sync: {{ dateTime(bs.lastSyncAt) }} ({{
+                              bs.campaignsSynced
+                            }}
+                            Kampagne(n))
+                          </span>
+                        }
+                      </div>
+                      @if (bs.lastError) {
+                        <z-alert status="danger" icon="error" title="Letzter Sync-Fehler">
+                          {{ bs.lastError }}
+                        </z-alert>
+                      }
+                    }
+
+                    <div class="community-settings-list">
+                      <z-setting
+                        title="Backend-Anbindung aktivieren"
+                        key="backend.enabled"
+                        description="Synchronisiert Kampagnen-Eckdaten und bezieht Gutscheincodes live vom Zenit-Hosting-Backend."
+                        titleId="cm-be-enabled-lbl"
+                      >
+                        <z-toggle
+                          [checked]="settingsForm().backendEnabled"
+                          [disabled]="!canEdit() || savingSettings()"
+                          ariaLabelledby="cm-be-enabled-lbl"
+                          (checkedChange)="patchSettings('backendEnabled', $event)"
+                        />
+                      </z-setting>
+
+                      <z-setting
+                        title="UTM-Kampagnen mitsynchronisieren"
+                        key="backend.syncUtmCampaigns"
+                        description="Spiegelt aktive Backend-Kampagnen automatisch nach /campaigns für UTM-Tracking in Posts, Reels und Bildern."
+                        titleId="cm-be-utm-lbl"
+                      >
+                        <z-toggle
+                          [checked]="settingsForm().backendSyncUtmCampaigns"
+                          [disabled]="!canEdit() || savingSettings()"
+                          ariaLabelledby="cm-be-utm-lbl"
+                          (checkedChange)="patchSettings('backendSyncUtmCampaigns', $event)"
+                        />
+                      </z-setting>
+
+                      <z-setting
+                        title="Interne / Cluster-URLs erlauben"
+                        key="backend.allowPrivate"
+                        description="Erlaubt private Kubernetes-Service-URLs (z. B. http://backend.zenit.svc.cluster.local)."
+                        titleId="cm-be-priv-lbl"
+                      >
+                        <z-toggle
+                          [checked]="settingsForm().backendAllowPrivate"
+                          [disabled]="!canEdit() || savingSettings()"
+                          ariaLabelledby="cm-be-priv-lbl"
+                          (checkedChange)="patchSettings('backendAllowPrivate', $event)"
+                        />
+                      </z-setting>
+                    </div>
+
+                    <div class="community-grid">
+                      <z-field
+                        label="Backend-Basis-URL"
+                        for="cm-be-url"
+                        hint="Ohne abschließenden Slash, z. B. https://api.zenit-hosting.de/internal/zenitcast"
+                      >
+                        <input
+                          zInput
+                          mono
+                          id="cm-be-url"
+                          type="url"
+                          [disabled]="!canEdit() || savingSettings()"
+                          [value]="settingsForm().backendBaseUrl"
+                          (input)="patchSettings('backendBaseUrl', $any($event.target).value)"
+                        />
+                      </z-field>
+
+                      <z-field
+                        label="Sync-Intervall (Minuten)"
+                        for="cm-be-interval"
+                        hint="Wie oft ZenitCast Kampagnen-Eckdaten abruft (Standard: 15)."
+                      >
+                        <input
+                          zInput
+                          mono
+                          id="cm-be-interval"
+                          type="number"
+                          min="0"
+                          max="1440"
+                          [disabled]="!canEdit() || savingSettings()"
+                          [value]="settingsForm().backendSyncIntervalMinutes"
+                          (input)="
+                            patchSettings(
+                              'backendSyncIntervalMinutes',
+                              asInt($any($event.target).value, 15)
+                            )
+                          "
+                        />
+                      </z-field>
+                    </div>
+
+                    @if (isAdmin()) {
+                      <div class="community-grid">
+                        <z-field
+                          label="Backend API-Key (nur schreiben)"
+                          for="cm-be-key"
+                          hint="Wird verschlüsselt im Vault gespeichert und nie wieder im Klartext angezeigt."
+                        >
+                          <input
+                            zInput
+                            mono
+                            id="cm-be-key"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Neuen API-Key eingeben …"
+                            [disabled]="savingBackendKey()"
+                            [value]="backendApiKeyInput()"
+                            (input)="backendApiKeyInput.set($any($event.target).value)"
+                          />
+                        </z-field>
+                      </div>
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="savingBackendKey()"
+                          [disabled]="savingBackendKey() || !backendApiKeyInput().trim()"
+                          (click)="saveBackendKey()"
+                        >
+                          API-Key speichern
+                        </button>
+                        @if (backendStatus()?.hasApiKey) {
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="savingBackendKey()"
+                            (click)="clearBackendKey()"
+                          >
+                            API-Key entfernen
+                          </button>
+                        }
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [loading]="testingBackend()"
+                          [disabled]="testingBackend()"
+                          (click)="testBackend()"
+                        >
+                          Verbindung testen
+                        </button>
+                      </div>
+                    }
+
+                    @if (canEdit()) {
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="syncingBackend()"
+                          [disabled]="syncingBackend()"
+                          (click)="syncBackend()"
+                        >
+                          <z-icon name="refresh" size="sm" />
+                          Kampagnen jetzt synchronisieren
+                        </button>
+                      </div>
+                    }
+                  </div>
+                </z-panel>
+
                 <z-panel title="Support-Modul (optional)" headingLevel="2">
                   <div class="app-content">
                     <div class="community-settings-list">
@@ -1155,11 +1397,19 @@ function slugify(value: string): string {
       </z-tab-panel>
 
       <!-- ================================================================ -->
-      <!-- TAB 2: Gutscheine                                                 -->
+      <!-- TAB 2: Kampagnen & Gutscheine                                     -->
       <!-- ================================================================ -->
-      <z-tab-panel value="vouchers" label="Gutscheine">
+      <z-tab-panel value="vouchers" label="Kampagnen &amp; Gutscheine">
         @if (tab() === 'vouchers') {
           <div class="app-content">
+            @if (!settingsForm().backendAllowLocalVouchers) {
+              <z-alert status="info" icon="info" title="Schreibgeschützt — verwaltet vom Backend">
+                Rabattcodes, Budgets und Kampagnen-Eckdaten stammen ausschließlich vom
+                Zenit-Hosting-Backend. Posts, Reels, KI-Bilder und Distribution erzeugst du weiter
+                hier in ZenitCast.
+              </z-alert>
+            }
+
             <div class="community-section-head">
               <div class="community-toggle-inline">
                 <z-toggle
@@ -1167,9 +1417,22 @@ function slugify(value: string): string {
                   ariaLabelledby="cm-vouchers-active-filter"
                   (checkedChange)="vouchersActiveOnly.set($event)"
                 />
-                <span id="cm-vouchers-active-filter">Nur aktive Gutscheine</span>
+                <span id="cm-vouchers-active-filter">Nur aktive Kampagnen</span>
               </div>
               <div class="z-cluster">
+                @if (canEdit() && !settingsForm().backendAllowLocalVouchers) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="syncingBackend()"
+                    [disabled]="syncingBackend()"
+                    (click)="syncBackend()"
+                  >
+                    <z-icon name="refresh" size="sm" />
+                    Jetzt synchronisieren
+                  </button>
+                }
                 <button
                   zBtn="ghost"
                   size="sm"
@@ -1180,7 +1443,7 @@ function slugify(value: string): string {
                   <z-icon name="refresh" size="sm" />
                   Aktualisieren
                 </button>
-                @if (canEdit()) {
+                @if (canEdit() && settingsForm().backendAllowLocalVouchers) {
                   <button zBtn="primary" size="sm" type="button" (click)="openNewVoucher()">
                     <z-icon name="add" size="sm" />
                     Neuer Gutschein
@@ -1517,11 +1780,23 @@ function slugify(value: string): string {
                     <tbody>
                       @for (v of vouchers(); track v.id) {
                         <tr>
-                          <td class="community-cell-wrap">{{ v.title }}</td>
+                          <td class="community-cell-wrap">
+                            <div>{{ v.title }}</div>
+                            @if (v.productFocus) {
+                              <div class="caption z-muted">Fokus: {{ v.productFocus }}</div>
+                            }
+                            @if (v.keyPoints && v.keyPoints.length > 0) {
+                              <div class="caption z-muted">{{ v.keyPoints.join(' · ') }}</div>
+                            }
+                          </td>
                           <td class="z-mono">{{ v.slug }}</td>
                           <td>
-                            <z-badge status="neutral">{{
-                              v.codeMode === 'unique_pool' ? 'Unique Pool' : 'Shared'
+                            <z-badge [status]="v.codeMode === 'external' ? 'info' : 'neutral'">{{
+                              v.codeMode === 'external'
+                                ? 'Backend (Live)'
+                                : v.codeMode === 'unique_pool'
+                                  ? 'Unique Pool'
+                                  : 'Shared'
                             }}</z-badge>
                           </td>
                           <td>{{ v.discountLabel }}</td>
@@ -1541,7 +1816,7 @@ function slugify(value: string): string {
                               >
                                 Claims ansehen
                               </button>
-                              @if (canEdit()) {
+                              @if (canEdit() && settingsForm().backendAllowLocalVouchers && v.codeMode !== 'external') {
                                 <button
                                   zBtn="ghost"
                                   iconOnly
@@ -2476,6 +2751,15 @@ export class CommunityPage implements OnInit {
   protected readonly discordBotStatus = computed(() => resourceValue(this.discordBotRes) ?? null);
   protected readonly syncingCommands = signal(false);
 
+  protected readonly backendStatusRes = resource({
+    loader: ({ abortSignal }) => this.api.communityBackendStatus(abortSignal).catch(() => null),
+  });
+  protected readonly backendStatus = computed(() => resourceValue(this.backendStatusRes) ?? null);
+  protected readonly backendApiKeyInput = signal('');
+  protected readonly savingBackendKey = signal(false);
+  protected readonly testingBackend = signal(false);
+  protected readonly syncingBackend = signal(false);
+
   protected readonly overviewRes = resource({
     loader: ({ abortSignal }) => this.api.communityOverview(abortSignal),
   });
@@ -2690,6 +2974,9 @@ export class CommunityPage implements OnInit {
   }
 
   protected voucherAvailability(v: CommunityVoucher): string {
+    if (v.codeMode === 'external') {
+      return `Live / ${formatNumber(v.claimedCount)} genutzt`;
+    }
     if (v.codeMode === 'unique_pool') {
       const remaining = v.codePool?.length ?? 0;
       return `${formatNumber(remaining)} frei / ${formatNumber(v.claimedCount)} genutzt`;
@@ -2738,6 +3025,78 @@ export class CommunityPage implements OnInit {
     this.settingsError.set('');
   }
 
+  protected async saveBackendKey(): Promise<void> {
+    const key = this.backendApiKeyInput().trim();
+    if (!key || this.savingBackendKey() || !this.isAdmin()) {
+      return;
+    }
+    this.savingBackendKey.set(true);
+    try {
+      await this.api.saveCommunityBackendKey(key);
+      this.backendApiKeyInput.set('');
+      this.backendStatusRes.reload();
+      this.toast.success('Backend API-Key verschlüsselt gespeichert');
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.savingBackendKey.set(false);
+    }
+  }
+
+  protected async clearBackendKey(): Promise<void> {
+    if (this.savingBackendKey() || !this.isAdmin()) {
+      return;
+    }
+    this.savingBackendKey.set(true);
+    try {
+      await this.api.saveCommunityBackendKey('');
+      this.backendStatusRes.reload();
+      this.toast.success('Backend API-Key entfernt');
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.savingBackendKey.set(false);
+    }
+  }
+
+  protected async testBackend(): Promise<void> {
+    if (this.testingBackend() || !this.isAdmin()) {
+      return;
+    }
+    this.testingBackend.set(true);
+    try {
+      const res = await this.api.testCommunityBackend();
+      if (res.ok) {
+        this.toast.success(res.message || `Verbindung erfolgreich (${res.latencyMs} ms)`);
+      } else {
+        this.toast.error(res.message || 'Backend nicht erreichbar');
+      }
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.testingBackend.set(false);
+    }
+  }
+
+  protected async syncBackend(): Promise<void> {
+    if (this.syncingBackend() || !this.canEdit()) {
+      return;
+    }
+    this.syncingBackend.set(true);
+    try {
+      const res = await this.api.syncCommunityBackend();
+      this.backendStatusRes.reload();
+      this.vouchersRes.reload();
+      this.overviewRes.reload();
+      this.toast.success(res.message || `${res.campaignsSynced} Kampagne(n) synchronisiert`);
+    } catch (err) {
+      this.backendStatusRes.reload();
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.syncingBackend.set(false);
+    }
+  }
+
   protected async saveSettings(): Promise<void> {
     if (this.savingSettings() || !this.canEdit()) {
       return;
@@ -2752,6 +3111,7 @@ export class CommunityPage implements OnInit {
       this.settingsDirty.set(false);
       this.settingsRes.reload();
       this.overviewRes.reload();
+      this.backendStatusRes.reload();
       this.toast.success('Community-Einstellungen gespeichert');
     } catch (e) {
       const msg = actionErrorMessage(e);
