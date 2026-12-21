@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/google/uuid"
@@ -67,8 +68,15 @@ func TestHandleDraftsAppliesDefaultDiscordOptionsOnlyForDiscord(t *testing.T) {
 	}
 
 	dc := runDraftJob(domain.PlatformDiscord)
-	if string(dc.Options) != string(wantOpts) {
-		t.Fatalf("discord draft options = %s, want %s", dc.Options, wantOpts)
+	var gotMap, wantMap map[string]any
+	if err := json.Unmarshal(dc.Options, &gotMap); err != nil {
+		t.Fatalf("unmarshal discord draft options %q: %v", dc.Options, err)
+	}
+	if err := json.Unmarshal(wantOpts, &wantMap); err != nil {
+		t.Fatalf("unmarshal wantOpts: %v", err)
+	}
+	if !reflect.DeepEqual(gotMap, wantMap) {
+		t.Fatalf("discord draft options = %v, want %v", gotMap, wantMap)
 	}
 
 	ms := runDraftJob("mastodon")
