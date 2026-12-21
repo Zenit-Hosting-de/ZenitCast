@@ -6,9 +6,9 @@
     "autoReactionsDefault": ["🔥", "🚀", "❤️"],
     "autoThreadDefault": false,
     "showHelpButtonDefault": true,
-    "showFeedbackButtonDefault": true,
+    "showFeedbackButtonDefault": false,
     "defaultVoucherSlug": "",
-    "helpIntro": "Hey! Hast du eine Frage zu unseren Gameservern, VServern oder Webhosting? Schreib uns einfach kurz dein Anliegen – wir helfen dir weiter.",
+    "helpIntro": "Hey! Hier findest du Infos zu unseren Gameservern, VServern, Angeboten und aktuellen Aktionen von Zenit-Hosting.",
     "tariffsIntro": "Hier findest du die wichtigsten Infos zu unseren aktuellen Tarifen und Paketen bei Zenit-Hosting.",
     "publicCommandsEnabled": true,
     "perUserCooldownSeconds": 15,
@@ -29,6 +29,7 @@
     "supportConfirm": "Hey {{user}}, wir haben deine Anfrage zu {{title}} erhalten und melden uns so schnell wie möglich bei dir. Status & Infos: {{url}}\n\n{{footer}}"
   },
   "support": {
+    "enabled": false,
     "escalationChannelId": "",
     "ticketPrefix": "ZC",
     "responseSla": "in der Regel innerhalb von 24 Stunden",

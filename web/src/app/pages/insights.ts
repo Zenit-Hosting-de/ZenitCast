@@ -1363,7 +1363,7 @@ export function buildInsightsCsv(
         <z-panel title="Community-Engagement (Discord)" headingLevel="2" flush>
           <div class="insights-community-header">
             <p class="caption insights-community-sub">
-              Live-Kennzahlen aus Gutscheinen, FAQs, DMs und Support-Tickets.
+              Live-Kennzahlen aus Gutscheinen, Produkt-FAQs, Tarifen und DMs.
             </p>
             <a zBtn="secondary" size="sm" routerLink="/community">Community-Hub öffnen</a>
           </div>
@@ -1371,7 +1371,7 @@ export function buildInsightsCsv(
             <z-metric
               label="Interaktionen (24 h)"
               [value]="num(c.interactions24h)"
-              sub="Discord-Buttons, FAQs &amp; Support"
+              sub="Discord-Buttons, Gutscheine, Tarife &amp; FAQs"
             />
             <z-metric
               label="Gutschein-Einlösungen"

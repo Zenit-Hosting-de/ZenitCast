@@ -48,8 +48,8 @@ func TestDefaultCommands(t *testing.T) {
 	if root.Name != "zenitcast" {
 		t.Fatalf("expected root command 'zenitcast', got %q", root.Name)
 	}
-	if len(root.Options) != 9 {
-		t.Fatalf("expected 9 subcommands, got %d", len(root.Options))
+	if len(root.Options) != 8 {
+		t.Fatalf("expected 8 subcommands, got %d", len(root.Options))
 	}
 
 	byName := map[string]CommandOption{}
@@ -63,10 +63,13 @@ func TestDefaultCommands(t *testing.T) {
 		byName[opt.Name] = opt
 	}
 
-	for _, name := range []string{"status", "queue", "next", "idea", "help", "hilfe", "gutschein", "tarife", "support"} {
+	for _, name := range []string{"status", "queue", "next", "idea", "help", "hilfe", "gutschein", "tarife"} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("missing subcommand %q", name)
 		}
+	}
+	if _, ok := byName["support"]; ok {
+		t.Fatalf("did not expect support subcommand in pure marketing defaults")
 	}
 	idea := byName["idea"]
 	if len(idea.Options) != 1 || idea.Options[0].Name != "thema" || !idea.Options[0].Required || idea.Options[0].MaxLength != maxIdeaTitleRunes || idea.Options[0].Type != CommandOptionTypeString {
@@ -85,9 +88,6 @@ func TestDefaultCommands(t *testing.T) {
 	}
 	if len(byName["tarife"].Options) != 0 {
 		t.Fatalf("expected tarife to have no options, got %+v", byName["tarife"].Options)
-	}
-	if len(byName["support"].Options) != 0 {
-		t.Fatalf("expected support to have no options, got %+v", byName["support"].Options)
 	}
 }
 

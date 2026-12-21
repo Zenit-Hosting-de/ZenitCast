@@ -568,6 +568,10 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Support-Formular ist derzeit nicht verfügbar.")
 			return
 		}
+		if !s.isSupportEnabled(ctx) {
+			writeEphemeralMessage(w, "Support & Tickets laufen direkt über unser Kundenportal. ZenitCast kümmert sich ausschließlich um News, Aktionen und Gutscheine.")
+			return
+		}
 		if _, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix); !ok {
 			writeEphemeralMessage(w, msg)
 			return
@@ -714,6 +718,13 @@ func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Die Hilfe konnte derzeit nicht geladen werden.")
 			return
 		}
+	case strings.HasPrefix(customID, customIDCommunityTariffs):
+		reply, err = s.community.HandleTariffs(ctx, actor)
+		if err != nil {
+			s.log().Warn("discord bot: community tariffs component failed")
+			writeEphemeralMessage(w, "Die Tarife konnten derzeit nicht geladen werden.")
+			return
+		}
 	case strings.HasPrefix(customID, customIDCommunityFAQSelect):
 		selected := ""
 		if ix.Data != nil && len(ix.Data.Values) > 0 {
@@ -739,6 +750,10 @@ func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Co
 			return
 		}
 	case strings.HasPrefix(customID, customIDCommunityFeedback):
+		if !s.isSupportEnabled(ctx) {
+			writeEphemeralMessage(w, "Support & Tickets laufen direkt über unser Kundenportal. ZenitCast kümmert sich ausschließlich um News, Aktionen und Gutscheine.")
+			return
+		}
 		ref := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityFeedback))
 		reply = CommunityReply{
 			OpenModal: DefaultSupportModal(ref),
@@ -850,6 +865,13 @@ func (s *Service) handleModalSubmit(w http.ResponseWriter, ctx context.Context, 
 		return
 	}
 	writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+}
+
+func (s *Service) isSupportEnabled(ctx context.Context) bool {
+	if gate, ok := s.community.(CommunitySupportGate); ok {
+		return gate.IsSupportEnabled(ctx)
+	}
+	return true
 }
 
 func (s *Service) authorizeCommunityInteraction(ctx context.Context, cfg RuntimeConfig, ix discordInteraction) (CommunityActor, bool, string) {

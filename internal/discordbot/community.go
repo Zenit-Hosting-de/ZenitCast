@@ -12,6 +12,7 @@ const (
 	customIDCommunityPrefix        = "zc_community:"
 	customIDCommunityVoucher       = "zc_community:voucher:"
 	customIDCommunityHelp          = "zc_community:help:"
+	customIDCommunityTariffs       = "zc_community:tariffs:"
 	customIDCommunityDMFAQ         = "zc_community:dm_faq:"
 	customIDCommunityFAQSelect     = "zc_community:faq_select:"
 	customIDCommunityFeedback      = "zc_community:feedback:"
@@ -122,6 +123,12 @@ type CommunityReply struct {
 // staff ticket claim/resolve actions from Discord buttons.
 type CommunityTicketRecorder interface {
 	RecordTicketAction(ctx context.Context, actor CommunityActor, ticketID, action string)
+}
+
+// CommunitySupportGate is an optional extension interface reporting whether
+// the optional support/feedback module is enabled.
+type CommunitySupportGate interface {
+	IsSupportEnabled(ctx context.Context) bool
 }
 
 // CommunityProvider handles public and community-scoped Discord bot interactions.

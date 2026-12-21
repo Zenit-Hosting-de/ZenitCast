@@ -97,7 +97,7 @@ const DEFAULT_CONFIG: CommunityConfig = {
     autoReactionsDefault: [],
     autoThreadDefault: false,
     showHelpButtonDefault: true,
-    showFeedbackButtonDefault: true,
+    showFeedbackButtonDefault: false,
     defaultVoucherSlug: '',
     helpIntro: '',
     tariffsIntro: '',
@@ -120,6 +120,7 @@ const DEFAULT_CONFIG: CommunityConfig = {
     supportConfirm: '',
   },
   support: {
+    enabled: false,
     escalationChannelId: '',
     ticketPrefix: 'ZC',
     responseSla: '',
@@ -206,6 +207,7 @@ interface SettingsFormState {
   helpIntro: string;
   tariffsIntro: string;
   footerText: string;
+  supportEnabled: boolean;
   supportEscalationChannelId: string;
   supportTicketPrefix: string;
   supportResponseSla: string;
@@ -237,13 +239,14 @@ function configToForm(cfg: CommunityConfig): SettingsFormState {
     autoReactionsText: (discord.autoReactionsDefault ?? []).join(', '),
     autoThreadDefault: discord.autoThreadDefault ?? false,
     showHelpButtonDefault: discord.showHelpButtonDefault ?? true,
-    showFeedbackButtonDefault: discord.showFeedbackButtonDefault ?? true,
+    showFeedbackButtonDefault: discord.showFeedbackButtonDefault ?? false,
     defaultVoucherSlug: discord.defaultVoucherSlug ?? '',
     perUserCooldownSeconds: discord.perUserCooldownSeconds ?? 30,
     dmFallbackEphemeral: discord.dmFallbackEphemeral ?? true,
     helpIntro: discord.helpIntro ?? '',
     tariffsIntro: discord.tariffsIntro ?? '',
     footerText: discord.footerText ?? '',
+    supportEnabled: support.enabled ?? false,
     supportEscalationChannelId: support.escalationChannelId ?? '',
     supportTicketPrefix: support.ticketPrefix ?? '',
     supportResponseSla: support.responseSla ?? '',
@@ -297,6 +300,7 @@ function formToConfig(f: SettingsFormState): CommunityConfig {
       supportConfirm: f.dmSupportConfirm,
     },
     support: {
+      enabled: f.supportEnabled,
       escalationChannelId: f.supportEscalationChannelId.trim(),
       ticketPrefix: f.supportTicketPrefix.trim(),
       responseSla: f.supportResponseSla.trim(),
@@ -742,12 +746,12 @@ function slugify(value: string): string {
                       <z-setting
                         title="Standard: Feedback-Button anzeigen"
                         key="discord.showFeedbackButtonDefault"
-                        description="Hängt einen Feedback-Button an neue Discord-Beiträge."
+                        description="Fügt einen Feedback-Button an Posts an (nur aktiv, wenn das optionale Support-Modul aktiviert ist)."
                         titleId="cm-dc-feedback-btn-lbl"
                       >
                         <z-toggle
-                          [checked]="settingsForm().showFeedbackButtonDefault"
-                          [disabled]="!canEdit() || savingSettings()"
+                          [checked]="settingsForm().showFeedbackButtonDefault && settingsForm().supportEnabled"
+                          [disabled]="!canEdit() || savingSettings() || !settingsForm().supportEnabled"
                           ariaLabelledby="cm-dc-feedback-btn-lbl"
                           (checkedChange)="patchSettings('showFeedbackButtonDefault', $event)"
                         />
@@ -867,75 +871,93 @@ function slugify(value: string): string {
                   </div>
                 </z-panel>
 
-                <z-panel title="Support &amp; Eskalation" headingLevel="2">
+                <z-panel title="Support-Modul (optional)" headingLevel="2">
                   <div class="app-content">
-                    <div class="community-grid">
-                      <z-field
-                        label="Eskalations-Kanal-ID"
-                        for="cm-sup-channel"
-                        hint="Discord-Kanal-ID für offene Support-Anfragen."
+                    <div class="community-settings-list">
+                      <z-setting
+                        title="Support-Modul aktivieren"
+                        key="support.enabled"
+                        description="Standardmäßig aus – ZenitCast übernimmt Werbung &amp; Marketing, Support läuft über das Haupt-Backend."
+                        titleId="cm-sup-enabled-lbl"
                       >
-                        <input
-                          zInput
-                          mono
-                          id="cm-sup-channel"
-                          type="text"
+                        <z-toggle
+                          [checked]="settingsForm().supportEnabled"
                           [disabled]="!canEdit() || savingSettings()"
-                          [value]="settingsForm().supportEscalationChannelId"
-                          (input)="
-                            patchSettings('supportEscalationChannelId', $any($event.target).value)
-                          "
+                          ariaLabelledby="cm-sup-enabled-lbl"
+                          (checkedChange)="patchSettings('supportEnabled', $event)"
                         />
-                      </z-field>
-
-                      <z-field label="Ticket-Präfix" for="cm-sup-prefix" hint="z. B. ZC oder SUP">
-                        <input
-                          zInput
-                          mono
-                          id="cm-sup-prefix"
-                          type="text"
-                          [disabled]="!canEdit() || savingSettings()"
-                          [value]="settingsForm().supportTicketPrefix"
-                          (input)="patchSettings('supportTicketPrefix', $any($event.target).value)"
-                        />
-                      </z-field>
-
-                      <z-field
-                        label="Reaktionszeit (SLA)"
-                        for="cm-sup-sla"
-                        hint="z. B. innerhalb von 24 Stunden"
-                      >
-                        <input
-                          zInput
-                          id="cm-sup-sla"
-                          type="text"
-                          [disabled]="!canEdit() || savingSettings()"
-                          [value]="settingsForm().supportResponseSla"
-                          (input)="patchSettings('supportResponseSla', $any($event.target).value)"
-                        />
-                      </z-field>
-
-                      <z-field
-                        label="Support-URL"
-                        for="cm-sup-url"
-                        hint="Externe Helpdesk- oder Ticket-Seite (https://...)."
-                      >
-                        <input
-                          zInput
-                          id="cm-sup-url"
-                          type="url"
-                          [disabled]="!canEdit() || savingSettings()"
-                          [value]="settingsForm().supportUrl"
-                          (input)="patchSettings('supportUrl', $any($event.target).value)"
-                        />
-                      </z-field>
+                      </z-setting>
                     </div>
+
+                    @if (settingsForm().supportEnabled) {
+                      <div class="community-grid">
+                        <z-field
+                          label="Eskalations-Kanal-ID"
+                          for="cm-sup-channel"
+                          hint="Discord-Kanal-ID für offene Support-Anfragen."
+                        >
+                          <input
+                            zInput
+                            mono
+                            id="cm-sup-channel"
+                            type="text"
+                            [disabled]="!canEdit() || savingSettings()"
+                            [value]="settingsForm().supportEscalationChannelId"
+                            (input)="
+                              patchSettings('supportEscalationChannelId', $any($event.target).value)
+                            "
+                          />
+                        </z-field>
+
+                        <z-field label="Ticket-Präfix" for="cm-sup-prefix" hint="z. B. ZC oder SUP">
+                          <input
+                            zInput
+                            mono
+                            id="cm-sup-prefix"
+                            type="text"
+                            [disabled]="!canEdit() || savingSettings()"
+                            [value]="settingsForm().supportTicketPrefix"
+                            (input)="patchSettings('supportTicketPrefix', $any($event.target).value)"
+                          />
+                        </z-field>
+
+                        <z-field
+                          label="Reaktionszeit (SLA)"
+                          for="cm-sup-sla"
+                          hint="z. B. innerhalb von 24 Stunden"
+                        >
+                          <input
+                            zInput
+                            id="cm-sup-sla"
+                            type="text"
+                            [disabled]="!canEdit() || savingSettings()"
+                            [value]="settingsForm().supportResponseSla"
+                            (input)="patchSettings('supportResponseSla', $any($event.target).value)"
+                          />
+                        </z-field>
+
+                        <z-field
+                          label="Support-URL"
+                          for="cm-sup-url"
+                          hint="Externe Helpdesk- oder Ticket-Seite (https://...)."
+                        >
+                          <input
+                            zInput
+                            id="cm-sup-url"
+                            type="url"
+                            [disabled]="!canEdit() || savingSettings()"
+                            [value]="settingsForm().supportUrl"
+                            (input)="patchSettings('supportUrl', $any($event.target).value)"
+                          />
+                        </z-field>
+                      </div>
+                    }
 
                     <div class="community-settings-list">
                       <z-setting
                         title="Live-Kontext einbeziehen"
                         key="support.includeLiveContext"
-                        description="Nutzt aktuelle Kanal- und Status-Kontexte bei Support-Antworten."
+                        description="Nutzt aktuelle Kanal- und Status-Kontexte bei Produkt-FAQs und Aktionshinweisen."
                         titleId="cm-sup-live-lbl"
                       >
                         <z-toggle
@@ -949,7 +971,7 @@ function slugify(value: string): string {
                       <z-setting
                         title="Marken-Produkte einbeziehen"
                         key="support.includeBrandProducts"
-                        description="Berücksichtigt konfigurierte Tarife und Produkte in Support-Antworten."
+                        description="Berücksichtigt konfigurierte Tarife und Produkte in Produkt-FAQs und Tarifübersichten."
                         titleId="cm-sup-brand-lbl"
                       >
                         <z-toggle

@@ -504,17 +504,20 @@ func TestHandleHelpMatchesFAQAndActiveLiveContext(t *testing.T) {
 		t.Fatalf("did not expect hit increment for unmatched FAQ, got %d", st.hitCalls[faqID2])
 	}
 
-	var hasDMFAQ, hasFeedback bool
+	var hasDMFAQ, hasTariffs, hasFeedback bool
 	for _, b := range reply.Buttons {
 		if b.CustomID == "zc_community:dm_faq:gameserver-backup" {
 			hasDMFAQ = true
+		}
+		if b.CustomID == "zc_community:tariffs:view" {
+			hasTariffs = true
 		}
 		if b.CustomID == "zc_community:feedback:help" {
 			hasFeedback = true
 		}
 	}
-	if !hasDMFAQ || !hasFeedback {
-		t.Fatalf("missing expected help buttons: %+v", reply.Buttons)
+	if !hasDMFAQ || !hasTariffs || hasFeedback {
+		t.Fatalf("expected marketing buttons (dm_faq + tariffs, no feedback), got %+v", reply.Buttons)
 	}
 
 	if len(st.logs) != 1 || st.logs[0].Outcome != "ok" {
@@ -787,8 +790,8 @@ func TestHandleTariffs(t *testing.T) {
 			hasSupportURL = true
 		}
 	}
-	if !hasVoucherBtn || !hasSupportURL {
-		t.Fatalf("missing expected tariff buttons: %+v", reply.Buttons)
+	if !hasVoucherBtn || hasSupportURL {
+		t.Fatalf("expected voucher button and no support URL when support disabled, got: %+v", reply.Buttons)
 	}
 }
 
@@ -886,6 +889,7 @@ func TestHandleSupportSubmitEscalationAndConfirmationDM(t *testing.T) {
 	})
 
 	cfg := settings.OptimalCommunityConfig()
+	cfg.Support.Enabled = true
 	cfg.Support.TicketPrefix = "SUP"
 	cfg.Support.EscalationChannelID = "" // fall back to reviewChannelID from BotConfig
 	svc := newTestService(st, cfg, brand.Config{}, httpClient, func() time.Time { return now }, nil)
@@ -1037,7 +1041,7 @@ func TestAdminMethodsReactionsAndDefaults(t *testing.T) {
 		t.Fatalf("expected 3 deduped reactions, applied=%v added=%v", applied, addedEmojis)
 	}
 	opts := svc.DefaultDiscordPostOptions(ctx)
-	if !opts.AutoThread || opts.VoucherSlug != "vip" || len(opts.AutoReactions) != 2 || !opts.ShowHelpButton || !opts.ShowFeedbackButton {
+	if !opts.AutoThread || opts.VoucherSlug != "vip" || len(opts.AutoReactions) != 2 || !opts.ShowHelpButton || opts.ShowFeedbackButton {
 		t.Fatalf("unexpected DefaultDiscordPostOptions: %+v", opts)
 	}
 	if err := svc.DeleteVoucher(ctx, v.ID); err != nil {
@@ -1048,6 +1052,29 @@ func TestAdminMethodsReactionsAndDefaults(t *testing.T) {
 	}
 	if _, err := svc.ListActivity(ctx, domain.PlatformDiscord, "", 10); err != nil {
 		t.Fatalf("ListActivity failed: %v", err)
+	}
+}
+
+func TestSupportDisabledInPureMarketingMode(t *testing.T) {
+	st := newFakeStore()
+	cfg := settings.OptimalCommunityConfig()
+	svc := newTestService(st, cfg, brand.Config{}, nil, time.Now, nil)
+
+	if svc.IsSupportEnabled(context.Background()) {
+		t.Fatalf("expected IsSupportEnabled() == false by default")
+	}
+	reply, err := svc.HandleSupportSubmit(context.Background(), testActor(), "post", "Frage", "Details")
+	if err != nil {
+		t.Fatalf("HandleSupportSubmit error: %v", err)
+	}
+	if !reply.Ephemeral || !strings.Contains(reply.Content, "Kundenportal") {
+		t.Fatalf("expected Kundenportal notice when support disabled, got %+v", reply)
+	}
+	if len(st.logs) != 1 || st.logs[0].Outcome != "disabled" || st.logs[0].Detail != "support_disabled" {
+		t.Fatalf("expected disabled/support_disabled interaction log, got %+v", st.logs)
+	}
+	if svc.DefaultDiscordPostOptions(context.Background()).ShowFeedbackButton {
+		t.Fatalf("expected ShowFeedbackButton false when support disabled")
 	}
 }
 

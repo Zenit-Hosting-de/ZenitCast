@@ -108,11 +108,6 @@ func DefaultCommands() []ApplicationCommand {
 					Name:        "tarife",
 					Description: "Aktuelle Zenit-Hosting Tarife & Produkte anzeigen",
 				},
-				{
-					Type:        CommandOptionTypeSubCommand,
-					Name:        "support",
-					Description: "Support- oder Feedback-Ticket absenden",
-				},
 			},
 		},
 	}

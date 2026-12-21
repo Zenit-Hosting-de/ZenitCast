@@ -39,8 +39,8 @@ func TestCommunityShippedDefaults(t *testing.T) {
 	if !reflect.DeepEqual(got.Discord.AutoReactionsDefault, []string{"🔥", "🚀", "❤️"}) {
 		t.Errorf("unexpected autoReactionsDefault: %v", got.Discord.AutoReactionsDefault)
 	}
-	if !got.Discord.ShowHelpButtonDefault || !got.Discord.ShowFeedbackButtonDefault {
-		t.Errorf("help and feedback buttons should default to true: %+v", got.Discord)
+	if !got.Discord.ShowHelpButtonDefault || got.Discord.ShowFeedbackButtonDefault {
+		t.Errorf("help button should default to true and feedback button to false: %+v", got.Discord)
 	}
 	if got.Discord.PerUserCooldownSeconds != 15 || !got.Discord.DMFallbackEphemeral {
 		t.Errorf("unexpected discord cooldown/fallback defaults: %+v", got.Discord)
@@ -51,7 +51,7 @@ func TestCommunityShippedDefaults(t *testing.T) {
 	if got.Instagram.Enabled || got.Instagram.AutoReplyEnabled {
 		t.Errorf("instagram must be opt-in (disabled by default): %+v", got.Instagram)
 	}
-	if got.Support.TicketPrefix != "ZC" || got.Support.ResponseSLA != "in der Regel innerhalb von 24 Stunden" || !got.Support.IncludeLiveContext || !got.Support.IncludeBrandProducts {
+	if got.Support.Enabled || got.Support.TicketPrefix != "ZC" || got.Support.ResponseSLA != "in der Regel innerhalb von 24 Stunden" || !got.Support.IncludeLiveContext || !got.Support.IncludeBrandProducts {
 		t.Errorf("unexpected support defaults: %+v", got.Support)
 	}
 

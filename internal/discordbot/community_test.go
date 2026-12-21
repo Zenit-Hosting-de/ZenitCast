@@ -988,3 +988,83 @@ func TestCommunityTicketClaimAndResolveAuthAndState(t *testing.T) {
 		}
 	})
 }
+
+type fakeSupportGateProvider struct {
+	*fakeCommunityProvider
+	supportEnabled bool
+}
+
+func (f *fakeSupportGateProvider) IsSupportEnabled(context.Context) bool {
+	return f.supportEnabled
+}
+
+func TestCommunitySupportGateAndTariffsButton(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	base := &fakeCommunityProvider{
+		public:       true,
+		tariffsReply: CommunityReply{Title: "Tarife & Pakete", Ephemeral: true},
+	}
+	cp := &fakeSupportGateProvider{fakeCommunityProvider: base, supportEnabled: false}
+	svc := NewService(ServiceOptions{
+		Config:    fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+		Community: cp,
+		Now:       func() time.Time { return now },
+	})
+
+	t.Run("support command blocked when support disabled", func(t *testing.T) {
+		payload := map[string]any{
+			"type":     interactionTypeAppCommand,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "42", "username": "max"},
+			"data": map[string]any{
+				"name":    "zenitcast",
+				"options": []map[string]any{{"type": CommandOptionTypeSubCommand, "name": "support"}},
+			},
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+		resp := decodeResponse(t, rec)
+		if int(resp["type"].(float64)) != responseTypeChannelMessage {
+			t.Fatalf("expected ephemeral message, not modal, got type %v", resp["type"])
+		}
+		if !strings.Contains(resp["data"].(map[string]any)["content"].(string), "Kundenportal") {
+			t.Fatalf("expected Kundenportal notice, got %#v", resp["data"])
+		}
+	})
+
+	t.Run("feedback button blocked when support disabled", func(t *testing.T) {
+		payload := map[string]any{
+			"type":     interactionTypeMessageComponent,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "42", "username": "max"},
+			"data":     map[string]any{"component_type": 2, "custom_id": "zc_community:feedback:post"},
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+		resp := decodeResponse(t, rec)
+		if int(resp["type"].(float64)) != responseTypeChannelMessage {
+			t.Fatalf("expected ephemeral message, not modal, got type %v", resp["type"])
+		}
+		if !strings.Contains(resp["data"].(map[string]any)["content"].(string), "Kundenportal") {
+			t.Fatalf("expected Kundenportal notice, got %#v", resp["data"])
+		}
+	})
+
+	t.Run("tariffs button invokes HandleTariffs", func(t *testing.T) {
+		payload := map[string]any{
+			"type":     interactionTypeMessageComponent,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "42", "username": "max"},
+			"data":     map[string]any{"component_type": 2, "custom_id": "zc_community:tariffs:view"},
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		if !base.tariffsCalled {
+			t.Fatalf("expected HandleTariffs to be called")
+		}
+	})
+}

@@ -1661,6 +1661,7 @@ export interface CommunityDMTemplateConfig {
 
 /** Support ticket formatting and escalation defaults (internal/settings.CommunitySupportConfig). */
 export interface CommunitySupportConfig {
+  enabled?: boolean;
   escalationChannelId: string;
   ticketPrefix: string;
   responseSla: string;

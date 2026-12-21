@@ -262,6 +262,15 @@ func (s *Service) IsCommunityPublic(_ context.Context) bool {
 	return cfg.Enabled && cfg.Discord.Enabled && cfg.Discord.PublicCommandsEnabled
 }
 
+// IsSupportEnabled reports whether the optional support/feedback ticket module is enabled.
+func (s *Service) IsSupportEnabled(_ context.Context) bool {
+	if s == nil || s.settings == nil {
+		return false
+	}
+	cfg := s.settings.Community()
+	return cfg.Enabled && cfg.Discord.Enabled && cfg.Support.Enabled
+}
+
 // HandleHelp answers community help/FAQ queries quickly without invoking an LLM.
 func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActor, topic string) (discordbot.CommunityReply, error) {
 	start := s.currentTime()
@@ -271,7 +280,12 @@ func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActo
 		s.recordInteraction(ctx, start, actor, "help", "query", "", "disabled", "community_disabled")
 		return ephemeralText("Die Community-Hilfe ist derzeit deaktiviert."), nil
 	}
-	if wait, limited := s.checkCooldown("help", actor.UserID, cfg.Discord.PerUserCooldownSeconds, start); limited {
+	rawTopic := strings.TrimSpace(topic)
+	cooldownSec := cfg.Discord.PerUserCooldownSeconds
+	if cooldownSec > 2 && (isGeneralHelpTopic(rawTopic) || (!strings.Contains(rawTopic, " ") && strings.Contains(rawTopic, "-"))) {
+		cooldownSec = 2
+	}
+	if wait, limited := s.checkCooldown("help", actor.UserID, cooldownSec, start); limited {
 		s.recordInteraction(ctx, start, actor, "help", "query", "", "cooldown", "per_user_cooldown")
 		secs := max(1, int(wait.Round(time.Second)/time.Second))
 		return ephemeralText(fmt.Sprintf("Bitte warte noch %d Sekunden, bevor du erneut Hilfe anforderst.", secs)), nil
@@ -402,17 +416,34 @@ func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActo
 			Style:    2,
 		})
 	}
-	buttons = append(buttons, discordbot.CommunityButton{
-		Label:    "Support / Feedback",
-		CustomID: "zc_community:feedback:help",
-		Style:    2,
-	})
-	if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+	if cfg.Support.Enabled {
 		buttons = append(buttons, discordbot.CommunityButton{
-			Label: "Support öffnen",
-			URL:   u,
-			Style: 5,
+			Label:    "Support / Feedback",
+			CustomID: "zc_community:feedback:help",
+			Style:    2,
 		})
+		if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+			buttons = append(buttons, discordbot.CommunityButton{
+				Label: "Support öffnen",
+				URL:   u,
+				Style: 5,
+			})
+		}
+	} else {
+		if activeSlug := s.resolveActiveVoucherSlug(ctx, cfg.Discord.DefaultVoucherSlug, start); activeSlug != "" {
+			buttons = append(buttons, discordbot.CommunityButton{
+				Label:    "Gutschein holen",
+				CustomID: "zc_community:voucher:" + activeSlug,
+				Style:    3,
+			})
+		}
+		if cfg.Support.IncludeBrandProducts {
+			buttons = append(buttons, discordbot.CommunityButton{
+				Label:    "Tarife ansehen",
+				CustomID: "zc_community:tariffs:view",
+				Style:    2,
+			})
+		}
 	}
 
 	outcome := "ok"
@@ -489,12 +520,14 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 		s.recordInteraction(ctx, start, actor, "voucher", "claim", targetSlug, outcome, outcome)
 		if errors.Is(err, store.ErrVoucherUserLimit) {
 			buttons := make([]discordbot.CommunityButton, 0, 2)
-			if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
-				buttons = append(buttons, discordbot.CommunityButton{
-					Label: "Support-Portal",
-					URL:   u,
-					Style: 5,
-				})
+			if cfg.Support.Enabled {
+				if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+					buttons = append(buttons, discordbot.CommunityButton{
+						Label: "Support-Portal",
+						URL:   u,
+						Style: 5,
+					})
+				}
 			}
 			buttons = append(buttons, discordbot.CommunityButton{
 				Label:    "Hilfe",
@@ -537,12 +570,14 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 			Style: 5,
 		})
 	}
-	if supportURL := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(supportURL) && supportURL != redeemURL {
-		dmButtons = append(dmButtons, discordbot.CommunityButton{
-			Label: "Support-Portal",
-			URL:   supportURL,
-			Style: 5,
-		})
+	if cfg.Support.Enabled {
+		if supportURL := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(supportURL) && supportURL != redeemURL {
+			dmButtons = append(dmButtons, discordbot.CommunityButton{
+				Label: "Support-Portal",
+				URL:   supportURL,
+				Style: 5,
+			})
+		}
 	}
 
 	if botCfgErr != nil {
@@ -681,12 +716,14 @@ func (s *Service) HandleTariffs(ctx context.Context, actor discordbot.CommunityA
 	}
 
 	buttons := make([]discordbot.CommunityButton, 0, 3)
-	if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
-		buttons = append(buttons, discordbot.CommunityButton{
-			Label: "Support & Tarife",
-			URL:   u,
-			Style: 5,
-		})
+	if cfg.Support.Enabled {
+		if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+			buttons = append(buttons, discordbot.CommunityButton{
+				Label: "Support & Tarife",
+				URL:   u,
+				Style: 5,
+			})
+		}
 	}
 	if activeSlug := s.resolveActiveVoucherSlug(ctx, cfg.Discord.DefaultVoucherSlug, start); activeSlug != "" {
 		buttons = append(buttons, discordbot.CommunityButton{
@@ -844,9 +881,15 @@ func (s *Service) HandleSupportSubmit(ctx context.Context, actor discordbot.Comm
 	start := s.currentTime()
 	cfg := s.communityConfig()
 	botToken, reviewChannelID, embedColor, botCfgErr := s.resolveBotConfig(ctx)
-	if !cfg.Enabled || !cfg.Discord.Enabled {
-		s.recordInteraction(ctx, start, actor, "support", "submit", "", "disabled", "community_disabled")
-		return ephemeralText("Das Support-Formular ist derzeit deaktiviert."), nil
+	if !cfg.Enabled || !cfg.Discord.Enabled || !cfg.Support.Enabled {
+		reason := "community_disabled"
+		msg := "Das Support-Formular ist derzeit deaktiviert."
+		if cfg.Enabled && cfg.Discord.Enabled && !cfg.Support.Enabled {
+			reason = "support_disabled"
+			msg = "Support-Tickets werden direkt über unser Kundenportal bearbeitet."
+		}
+		s.recordInteraction(ctx, start, actor, "support", "submit", "", "disabled", reason)
+		return ephemeralText(msg), nil
 	}
 	if wait, limited := s.checkCooldown("support", actor.UserID, cfg.Discord.PerUserCooldownSeconds, start); limited {
 		s.recordInteraction(ctx, start, actor, "support", "submit", "", "cooldown", "per_user_cooldown")
@@ -1132,7 +1175,7 @@ func (s *Service) DefaultDiscordPostOptions(_ context.Context) discord.PostOptio
 		AutoReactions:      reactions,
 		VoucherSlug:        strings.TrimSpace(cfg.Discord.DefaultVoucherSlug),
 		ShowHelpButton:     cfg.Discord.ShowHelpButtonDefault,
-		ShowFeedbackButton: cfg.Discord.ShowFeedbackButtonDefault,
+		ShowFeedbackButton: cfg.Discord.ShowFeedbackButtonDefault && cfg.Support.Enabled,
 	}
 }
 

@@ -75,9 +75,10 @@ type CommunityDMTemplateConfig struct {
 	SupportConfirm string `json:"supportConfirm"`
 }
 
-// CommunitySupportConfig configures support ticket formatting, escalation
-// destination and context enrichment for support replies.
+// CommunitySupportConfig configures the optional support ticket module,
+// escalation destination and context enrichment for product FAQs and tariffs.
 type CommunitySupportConfig struct {
+	Enabled              bool   `json:"enabled"`
 	EscalationChannelID  string `json:"escalationChannelId"`
 	TicketPrefix         string `json:"ticketPrefix"`
 	ResponseSLA          string `json:"responseSla"`
@@ -99,9 +100,9 @@ func OptimalCommunityConfig() CommunityConfig {
 			AutoReactionsDefault:      []string{"🔥", "🚀", "❤️"},
 			AutoThreadDefault:         false,
 			ShowHelpButtonDefault:     true,
-			ShowFeedbackButtonDefault: true,
+			ShowFeedbackButtonDefault: false,
 			DefaultVoucherSlug:        "",
-			HelpIntro:                 "Hey! Hast du eine Frage zu unseren Gameservern, VServern oder Webhosting? Schreib uns einfach kurz dein Anliegen – wir helfen dir weiter.",
+			HelpIntro:                 "Hey! Hier findest du Infos zu unseren Gameservern, VServern, Angeboten und aktuellen Aktionen von Zenit-Hosting.",
 			TariffsIntro:              "Hier findest du die wichtigsten Infos zu unseren aktuellen Tarifen und Paketen bei Zenit-Hosting.",
 			PublicCommandsEnabled:     true,
 			PerUserCooldownSeconds:    DefaultCommunityPerUserCooldownSeconds,
@@ -122,6 +123,7 @@ func OptimalCommunityConfig() CommunityConfig {
 			SupportConfirm: "Hey {{user}}, wir haben deine Anfrage zu {{title}} erhalten und melden uns so schnell wie möglich bei dir. Status & Infos: {{url}}\n\n{{footer}}",
 		},
 		Support: CommunitySupportConfig{
+			Enabled:              false,
 			EscalationChannelID:  "",
 			TicketPrefix:         DefaultCommunityTicketPrefix,
 			ResponseSLA:          DefaultCommunityResponseSLA,

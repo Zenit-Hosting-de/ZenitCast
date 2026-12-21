@@ -54,6 +54,7 @@ const sampleSettingsDoc = {
       'Hey {{user}}, wir haben deine Anfrage zu {{title}} erhalten.\n{{url}}\n\n{{footer}}',
   },
   support: {
+    enabled: false,
     escalationChannelId: 'ch-support',
     ticketPrefix: 'ZC',
     responseSla: 'in der Regel innerhalb von 24 Stunden',
@@ -367,6 +368,10 @@ describe('CommunityPage', () => {
     expect(text).toContain('22');
     expect(text).toContain('41');
     expect(text).toContain('92');
+
+    // Support escalation inputs stay hidden when support module is disabled.
+    expect(text).toContain('Support-Modul (optional)');
+    expect(el.querySelector('#cm-sup-channel')).toBeNull();
   });
 
   it('saves community settings and triggers Discord test DM and test reactions', async () => {
