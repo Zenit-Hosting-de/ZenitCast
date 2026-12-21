@@ -98,7 +98,10 @@ type Options struct {
 	// draft is submitted for review (status IN_REVIEW). It is nil-safe,
 	// recovers panics, and never fails draft generation.
 	OnDraftSubmitted func(ctx context.Context, draft *domain.PlatformDraft)
-	Logger           *slog.Logger
+	// DefaultDiscordOptions (optional) returns default JSON draft options
+	// (e.g. {"discord": {...}}) applied to newly generated Discord drafts.
+	DefaultDiscordOptions func(ctx context.Context) json.RawMessage
+	Logger                *slog.Logger
 }
 
 // Service runs the idea and draft flows.
@@ -867,6 +870,11 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 		d := domain.PlatformDraft{PostID: post.ID, Platform: corr.Platform, Adapter: adapter, LLMJobID: &jobID,
 			Text: s.cleanText(ans.Text, post.TargetURL, link), Hashtags: s.cleanHashtags(corr.Platform, ans.Hashtags),
 			LinkURL: link, UpdatedBy: ActorPipeline}
+		if corr.Platform == domain.PlatformDiscord && len(d.Options) == 0 && s.opts.DefaultDiscordOptions != nil {
+			if raw := s.opts.DefaultDiscordOptions(ctx); len(raw) > 0 {
+				d.Options = append(json.RawMessage(nil), raw...)
+			}
+		}
 		d.Warnings = s.Validate(ctx, &d)
 		drafts = append(drafts, d)
 	}

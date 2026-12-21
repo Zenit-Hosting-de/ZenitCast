@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -201,8 +202,25 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		AllowAny:    o.AllowAnyWebhookHost,
 	})
 	draftNotifier := newDiscordDraftNotifier(st, vault, discordBotSvc, cfg.PublicURL, log)
-	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
-		Registry: registry, Logger: log, OnDraftSubmitted: draftNotifier.enqueue})
+	pipe, err = pipeline.New(pipeline.Options{
+		Store:            st,
+		Jobs:             jobsClient,
+		Config:           cfgSvc,
+		Review:           rv,
+		Registry:         registry,
+		Logger:           log,
+		OnDraftSubmitted: draftNotifier.enqueue,
+		DefaultDiscordOptions: func(ctx context.Context) json.RawMessage {
+			opts := communitySvc.DefaultDiscordPostOptions(ctx)
+			useEmbed := true
+			opts.UseEmbed = &useEmbed
+			raw, merr := json.Marshal(map[string]any{"discord": opts})
+			if merr != nil {
+				return nil
+			}
+			return raw
+		},
+	})
 	if err != nil {
 		return parts, err
 	}
@@ -615,19 +633,84 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 	if err != nil {
 		return autopilot.PlanResult{}, err
 	}
-	var draftIDs []uuid.UUID
-	if drafts, err := p.st.ListDraftsByPost(ctx, accepted.PostID); err == nil {
-		draftIDs = make([]uuid.UUID, 0, len(drafts))
-		for _, d := range drafts {
-			draftIDs = append(draftIDs, d.ID)
-		}
-	}
+	draftIDs := waitForAutopilotDrafts(ctx, p.st, accepted.PostID, accepted.JobIDs, 500*time.Millisecond, 2*time.Minute, 5*time.Second)
 	return autopilot.PlanResult{
 		IdeaID:   idea.ID,
 		PostID:   accepted.PostID,
 		DraftIDs: draftIDs,
 		Summary:  title,
 	}, nil
+}
+
+type draftWaitStore interface {
+	ListDraftsByPost(ctx context.Context, postID uuid.UUID) ([]domain.PlatformDraft, error)
+	GetLLMJob(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error)
+}
+
+func waitForAutopilotDrafts(ctx context.Context, st draftWaitStore, postID uuid.UUID, jobIDs []uuid.UUID, pollInterval, maxWait, graceAfterDone time.Duration) []uuid.UUID {
+	readDraftIDs := func(c context.Context) []uuid.UUID {
+		drafts, err := st.ListDraftsByPost(c, postID)
+		if err != nil || len(drafts) == 0 {
+			return nil
+		}
+		ids := make([]uuid.UUID, 0, len(drafts))
+		for _, d := range drafts {
+			ids = append(ids, d.ID)
+		}
+		return ids
+	}
+
+	if len(jobIDs) == 0 {
+		return readDraftIDs(ctx)
+	}
+	if pollInterval <= 0 {
+		pollInterval = 250 * time.Millisecond
+	}
+	if maxWait <= 0 {
+		maxWait = 2 * time.Minute
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
+	var terminalAt time.Time
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		draftIDs := readDraftIDs(waitCtx)
+		pending, done := 0, 0
+		for _, id := range jobIDs {
+			job, err := st.GetLLMJob(waitCtx, id)
+			if err != nil {
+				continue
+			}
+			switch job.Status {
+			case domain.JobQueued, domain.JobRunning:
+				pending++
+			case domain.JobDone:
+				done++
+			}
+		}
+		if pending == 0 {
+			if done == 0 || len(draftIDs) >= done {
+				return draftIDs
+			}
+			if terminalAt.IsZero() {
+				terminalAt = time.Now()
+			} else if time.Since(terminalAt) >= graceAfterDone {
+				return draftIDs
+			}
+		} else {
+			terminalAt = time.Time{}
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return draftIDs
+		case <-ticker.C:
+		}
+	}
 }
 
 type autopilotMedia struct {
