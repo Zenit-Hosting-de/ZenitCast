@@ -205,7 +205,7 @@ type interactionModalComponentRow struct {
 }
 
 type interactionData struct {
-	ID            string                         `json:"id"`
+	ID            json.RawMessage                `json:"id"`
 	Name          string                         `json:"name"`
 	CustomID      string                         `json:"custom_id"`
 	ComponentType int                            `json:"component_type"`
@@ -303,6 +303,12 @@ func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
 
 	var ix discordInteraction
 	if err := json.Unmarshal(body, &ix); err != nil {
+		var ute *json.UnmarshalTypeError
+		if errors.As(err, &ute) {
+			s.log().Warn("discord bot: invalid interaction payload", "field", ute.Field, "got", ute.Value, "want", ute.Type.String())
+		} else {
+			s.log().Warn("discord bot: invalid interaction payload")
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid interaction payload"})
 		return
 	}

@@ -752,3 +752,50 @@ func TestCommunityReplyToResponse_ButtonRowsAndJSON(t *testing.T) {
 		t.Fatalf("expected 2 buttons in second row")
 	}
 }
+
+func TestCommunityButtonClickWithNumericComponentDataID(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	cp := &fakeCommunityProvider{
+		public: true,
+		voucherReply: CommunityReply{
+			Content:   "Gutschein zugestellt!",
+			Ephemeral: true,
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Config:    fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+		Community: cp,
+		Now:       func() time.Time { return now },
+	})
+
+	payload := map[string]any{
+		"id":         "1584352085984673999",
+		"type":       interactionTypeMessageComponent,
+		"guild_id":   "1502262719623991507",
+		"channel_id": "1502262720903512086",
+		"member": map[string]any{
+			"roles": []string{},
+			"user":  map[string]any{"id": "42", "username": "kian"},
+		},
+		"data": map[string]any{
+			"id":             2,
+			"component_type": 2,
+			"custom_id":      "zc_community:voucher:dev-welcome-10",
+		},
+	}
+	rec := httptest.NewRecorder()
+	svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for numeric component data.id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	resp := decodeResponse(t, rec)
+	data := resp["data"].(map[string]any)
+	assertAllowedMentionsEmpty(t, data)
+	if data["content"] != "Gutschein zugestellt!" {
+		t.Fatalf("unexpected content: %#v", data["content"])
+	}
+	if cp.voucherSlug != "dev-welcome-10" {
+		t.Fatalf("expected voucherSlug dev-welcome-10, got %q", cp.voucherSlug)
+	}
+}
