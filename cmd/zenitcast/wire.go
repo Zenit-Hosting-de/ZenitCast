@@ -212,8 +212,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		OnDraftSubmitted: draftNotifier.enqueue,
 		DefaultDiscordOptions: func(ctx context.Context) json.RawMessage {
 			opts := communitySvc.DefaultDiscordPostOptions(ctx)
-			useEmbed := true
-			opts.UseEmbed = &useEmbed
+			if !opts.AutoThread && len(opts.AutoReactions) == 0 && opts.VoucherSlug == "" && !opts.ShowHelpButton && !opts.ShowFeedbackButton {
+				return nil
+			}
 			raw, merr := json.Marshal(map[string]any{"discord": opts})
 			if merr != nil {
 				return nil
