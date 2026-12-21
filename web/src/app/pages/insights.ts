@@ -37,6 +37,8 @@ import {
   AutopilotRunRequest,
   AutopilotRunStatus,
   AutopilotTrigger,
+  CommunityInteractionLog,
+  CommunityOverview,
   PostInsightsReport,
 } from '../core/models';
 import { Session } from '../core/session';
@@ -74,6 +76,49 @@ const TRIGGER_LABEL: Record<AutopilotTrigger, string> = {
   manual: 'Manuell',
 };
 
+const COMMUNITY_KIND_LABEL: Record<string, string> = {
+  voucher: 'Gutschein',
+  help: 'Hilfe & FAQ',
+  faq_dm: 'FAQ-DM',
+  support: 'Support',
+  tariffs: 'Tarife',
+};
+
+const COMMUNITY_OUTCOME_STATUS: Record<string, StatusLabel> = {
+  ok: { label: 'OK', badge: 'success' },
+  dm_sent: { label: 'DM gesendet', badge: 'success' },
+  escalated: { label: 'Eskaliert', badge: 'success' },
+  dm_fallback: { label: 'Ephemeral-Fallback', badge: 'warning' },
+  cooldown: { label: 'Cooldown', badge: 'warning' },
+  user_limit: { label: 'Limit erreicht', badge: 'warning' },
+  no_match: { label: 'Kein Treffer', badge: 'neutral' },
+  disabled: { label: 'Deaktiviert', badge: 'neutral' },
+  inactive: { label: 'Inaktiv', badge: 'neutral' },
+  exhausted: { label: 'Vergriffen', badge: 'warning' },
+  not_found: { label: 'Nicht gefunden', badge: 'neutral' },
+  dm_failed: { label: 'DM fehlgeschlagen', badge: 'danger' },
+  error: { label: 'Fehler', badge: 'danger' },
+};
+
+const AUTOPILOT_TOPIC_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
+  {
+    label: 'Produkt-Spotlight',
+    value: 'Produkt-Spotlight: High-Performance Gameserver & VServer',
+  },
+  {
+    label: 'Community-Gutschein',
+    value: 'Community-Aktion mit Rabattgutschein und Discord-Interaktion',
+  },
+  {
+    label: 'Praxistipp & FAQ',
+    value: 'Praxistipp & häufige Fragen rund um Server-Setup',
+  },
+  {
+    label: 'DDoS & Performance',
+    value: 'DDoS-Schutz, niedrige Latenz und stabile Infrastruktur',
+  },
+];
+
 const rateFmt = new Intl.NumberFormat('de-DE', {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
@@ -101,6 +146,15 @@ interface BestTimeBar {
   scorePct: number;
   scoreText: string;
   postsText: string;
+}
+
+interface DailyTrendBar {
+  key: string;
+  label: string;
+  scorePct: number;
+  engagementsPct: number;
+  scoreText: string;
+  engagementsText: string;
 }
 
 function safeNumber(value: number | null | undefined): string {
@@ -184,7 +238,10 @@ export function formatCsvCell(value: string | number | null | undefined): string
  * Builds a UTF-8 BOM, semicolon-delimited, RFC-4180 compliant CSV export
  * for the current insights report with formula-injection neutralization.
  */
-export function buildInsightsCsv(report: PostInsightsReport): string {
+export function buildInsightsCsv(
+  report: PostInsightsReport,
+  community?: CommunityOverview | null,
+): string {
   const header: Array<string | number> = [
     'Sektion',
     'Bezeichnung',
@@ -434,6 +491,31 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
     ]);
   }
 
+  if (community) {
+    rows.push([
+      'Community',
+      'Discord Community',
+      'Discord',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      community.interactions24h,
+      '',
+      '',
+      '',
+      community.totalClaims,
+      '',
+      community.dmSuccessRate,
+      '',
+      `Interaktionen (24 h): ${safeNumber(community.interactions24h)}, Gutschein-Einlösungen: ${safeNumber(community.totalClaims)}, DM-Zustellrate: ${rateFmt.format((Number.isFinite(community.dmSuccessRate) ? community.dmSuccessRate : 0) * 100)} %`,
+    ]);
+  }
+
   return `\uFEFF${rows.map((row) => row.map(formatCsvCell).join(';')).join('\r\n')}\r\n`;
 }
 
@@ -533,6 +615,33 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
         display: inline-flex;
         align-items: center;
         gap: var(--space-2);
+      }
+
+      .insights-community-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: var(--space-3) var(--space-4);
+        border-block-end: thin solid var(--border);
+      }
+
+      .insights-community-sub {
+        margin: 0;
+        color: var(--text-muted);
+      }
+
+      .insights-presets {
+        margin-block-start: var(--space-1);
+      }
+
+      .insights-run-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        margin-block-start: var(--space-1);
       }
 
       .insights-chart-block {
@@ -1170,6 +1279,52 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
                 </p>
               </div>
             } @else {
+              <div class="insights-chart-block">
+                <div class="insights-chart-legend caption" aria-hidden="true">
+                  <span class="insights-legend-item">
+                    <span class="insights-legend-swatch"></span>
+                    Ø Score
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
+                    Interaktionen
+                  </span>
+                </div>
+                <ul
+                  class="insights-bars"
+                  aria-label="Täglicher Verlauf der letzten 14 Tage nach Ø Score und Interaktionen"
+                >
+                  @for (bar of dailyTrendBars(); track bar.key) {
+                    <li class="insights-bar-row">
+                      <span class="insights-bar-label z-mono">{{ bar.label }}</span>
+                      <span class="insights-bar-group" aria-hidden="true">
+                        <span class="insights-bar-track">
+                          <span
+                            class="insights-bar-fill"
+                            [style.inline-size.%]="bar.scorePct"
+                          ></span>
+                        </span>
+                        <span class="insights-bar-track">
+                          <span
+                            class="insights-bar-fill insights-bar-fill--secondary"
+                            [style.inline-size.%]="bar.engagementsPct"
+                          ></span>
+                        </span>
+                      </span>
+                      <span class="insights-bar-value z-mono">
+                        <span>
+                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
+                        </span>
+                        <span class="caption insights-bar-sub">
+                          {{ bar.engagementsText }}
+                          <span aria-hidden="true">Int.</span>
+                          <span class="z-visually-hidden">Interaktionen</span>
+                        </span>
+                      </span>
+                    </li>
+                  }
+                </ul>
+              </div>
               <z-table-container ariaLabel="Täglicher Verlauf">
                 <table zTable>
                   <caption class="z-visually-hidden">
@@ -1201,6 +1356,74 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
           </z-panel>
         </div>
       }
+    }
+
+    @if (communityOverview(); as c) {
+      <section class="app-content" aria-label="Community-Engagement">
+        <z-panel title="Community-Engagement (Discord)" headingLevel="2" flush>
+          <div class="insights-community-header">
+            <p class="caption insights-community-sub">
+              Live-Kennzahlen aus Gutscheinen, FAQs, DMs und Support-Tickets.
+            </p>
+            <a zBtn="secondary" size="sm" routerLink="/community">Community-Hub öffnen</a>
+          </div>
+          <z-metrics>
+            <z-metric
+              label="Interaktionen (24 h)"
+              [value]="num(c.interactions24h)"
+              sub="Discord-Buttons, FAQs &amp; Support"
+            />
+            <z-metric
+              label="Gutschein-Einlösungen"
+              [value]="num(c.totalClaims)"
+              [sub]="num(c.claims24h) + ' in den letzten 24 h'"
+            />
+            <z-metric
+              label="DM-Zustellrate"
+              [value]="formatRate(c.dmSuccessRate)"
+              sub="Direktnachrichten inkl. Fallback"
+            />
+            <z-metric
+              label="Aktive Inhalte"
+              [value]="num(c.vouchersActive) + ' / ' + num(c.faqsActive)"
+              sub="Gutscheine · FAQs aktiv"
+            />
+          </z-metrics>
+          @if (recentCommunityActivity().length > 0) {
+            <z-table-container ariaLabel="Letzte Community-Interaktionen">
+              <table zTable>
+                <caption class="z-visually-hidden">
+                  Letzte 5 Community-Interaktionen aus Discord
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Zeit</th>
+                    <th scope="col">Art</th>
+                    <th scope="col">Aktion</th>
+                    <th scope="col">Ergebnis</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (ev of recentCommunityActivity(); track ev.id) {
+                    <tr>
+                      <td class="z-mono insights-nowrap">
+                        <app-time [value]="ev.createdAt" />
+                      </td>
+                      <td>{{ communityKindLabel(ev.kind) }}</td>
+                      <td class="z-mono">{{ ev.action }}</td>
+                      <td>
+                        <z-badge [status]="communityOutcome(ev.outcome).badge" dot>{{
+                          communityOutcome(ev.outcome).label
+                        }}</z-badge>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </z-panel>
+      </section>
     }
 
     <section class="app-content" aria-labelledby="autopilot-heading">
@@ -1279,6 +1502,18 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
                       (input)="topicHint.set($any($event.target).value)"
                       placeholder="z. B. Produktupdate oder Praxistipp"
                     />
+                    <div class="z-cluster insights-presets" role="group" aria-label="Themen-Vorlagen">
+                      @for (preset of topicPresets; track preset.label) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="topicHint.set(preset.value)"
+                        >
+                          {{ preset.label }}
+                        </button>
+                      }
+                    </div>
                   </z-field>
                   <z-field label="Medientyp" for="autopilot-media-kind">
                     <z-select>
@@ -1383,6 +1618,28 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
                             } @else {
                               <span class="z-subtle">–</span>
                             }
+                            @if (
+                              (run.draftIds && run.draftIds.length > 0) ||
+                              (run.mediaAssetIds && run.mediaAssetIds.length > 0)
+                            ) {
+                              <div class="insights-run-links">
+                                @for (draftId of run.draftIds ?? []; track draftId) {
+                                  <a [routerLink]="['/review', draftId]">
+                                    {{
+                                      (run.draftIds?.length ?? 0) === 1
+                                        ? 'Entwurf prüfen'
+                                        : 'Entwurf ' + ($index + 1)
+                                    }}
+                                  </a>
+                                }
+                                @if (run.mediaAssetIds && run.mediaAssetIds.length > 0) {
+                                  <z-badge status="neutral">
+                                    {{ run.mediaAssetIds.length }}
+                                    {{ run.mediaAssetIds.length === 1 ? 'Medium' : 'Medien' }}
+                                  </z-badge>
+                                }
+                              </div>
+                            }
                           </td>
                         </tr>
                       }
@@ -1403,6 +1660,7 @@ export class InsightsPage {
   private readonly toast = inject(ZToast);
 
   protected readonly windowOptions = WINDOW_OPTIONS;
+  protected readonly topicPresets = AUTOPILOT_TOPIC_PRESETS;
   protected readonly windowDays = signal<string>('60');
   protected readonly platform = signal<string>('');
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
@@ -1424,9 +1682,17 @@ export class InsightsPage {
     loader: ({ abortSignal }) => this.api.autopilotStatus(abortSignal),
   });
 
+  protected readonly community = resource<CommunityOverview | null, undefined>({
+    loader: ({ abortSignal }) => this.api.communityOverview(abortSignal).catch(() => null),
+  });
+
   protected readonly platformOptions = computed(() => resourceValue(this.platforms) ?? []);
   protected readonly report = computed(() => resourceValue(this.insights));
   protected readonly autopilotStatus = computed(() => resourceValue(this.autopilot));
+  protected readonly communityOverview = computed(() => resourceValue(this.community) ?? null);
+  protected readonly recentCommunityActivity = computed<CommunityInteractionLog[]>(() =>
+    (this.communityOverview()?.recentActivity ?? []).slice(0, 5),
+  );
   protected readonly canExportCsv = computed(() => {
     const r = this.report();
     if (!r || this.insights.isLoading()) {
@@ -1466,6 +1732,19 @@ export class InsightsPage {
       scorePct: barPercent(slot.avgScore, maxScore),
       scoreText: formatScoreValue(slot.avgScore),
       postsText: `${safeNumber(slot.posts)} ${slot.posts === 1 ? 'Post' : 'Posts'}`,
+    }));
+  });
+  protected readonly dailyTrendBars = computed<DailyTrendBar[]>(() => {
+    const points = (this.report()?.dailyTrend ?? []).slice(-14);
+    const maxScore = Math.max(0, ...points.map((pt) => finitePositive(pt.avgScore)));
+    const maxEngagements = Math.max(0, ...points.map((pt) => finitePositive(pt.engagements)));
+    return points.map((pt, index) => ({
+      key: `${index}-${pt.date}`,
+      label: formatDate(pt.date),
+      scorePct: barPercent(pt.avgScore, maxScore),
+      engagementsPct: barPercent(pt.engagements, maxEngagements),
+      scoreText: formatScoreValue(pt.avgScore),
+      engagementsText: safeNumber(pt.engagements),
     }));
   });
   protected readonly hasDiscordData = computed(() => {
@@ -1573,6 +1852,14 @@ export class InsightsPage {
     return TRIGGER_LABEL[trigger] ?? trigger;
   }
 
+  protected communityKindLabel(kind: string): string {
+    return COMMUNITY_KIND_LABEL[kind] ?? kind;
+  }
+
+  protected communityOutcome(outcome: string): StatusLabel {
+    return COMMUNITY_OUTCOME_STATUS[outcome] ?? { label: outcome || '–', badge: 'neutral' };
+  }
+
   protected runDateLabel(run: AutopilotRun): string {
     return formatDateTime(run.startedAt || run.runDate);
   }
@@ -1586,7 +1873,7 @@ export class InsightsPage {
       Number.isFinite(r.windowDays) && r.windowDays > 0
         ? Math.trunc(r.windowDays)
         : Number(this.windowDays()) || 60;
-    const csv = buildInsightsCsv(r);
+    const csv = buildInsightsCsv(r, this.communityOverview());
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1605,6 +1892,7 @@ export class InsightsPage {
     }
     this.insights.reload();
     this.autopilot.reload();
+    this.community.reload();
   }
 
   protected clearFilters(): void {

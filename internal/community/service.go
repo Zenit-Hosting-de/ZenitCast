@@ -288,6 +288,9 @@ func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActo
 	}
 
 	cleanTopic := strings.TrimSpace(topic)
+	if isGeneralHelpTopic(cleanTopic) {
+		cleanTopic = ""
+	}
 	selected, matched := selectFAQs(faqs, cleanTopic, maxFAQResults)
 	if matched {
 		for _, faq := range selected {
@@ -347,12 +350,56 @@ func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActo
 		intro += "\n\nAktuell sind noch keine FAQ-Einträge hinterlegt."
 	}
 
-	buttons := make([]discordbot.CommunityButton, 0, 3)
+	var selectMenu *discordbot.CommunitySelectMenu
+	if len(faqs) > 0 {
+		sortedFAQs := make([]domain.CommunityFAQ, len(faqs))
+		copy(sortedFAQs, faqs)
+		sort.SliceStable(sortedFAQs, func(i, j int) bool {
+			return sortedFAQs[i].Priority > sortedFAQs[j].Priority
+		})
+		opts := make([]discordbot.CommunitySelectOption, 0, min(len(sortedFAQs), 25))
+		for _, f := range sortedFAQs {
+			slug := strings.TrimSpace(f.Slug)
+			question := strings.TrimSpace(f.Question)
+			if slug == "" || question == "" {
+				continue
+			}
+			opts = append(opts, discordbot.CommunitySelectOption{
+				Label:       truncateRunes(question, 100),
+				Value:       slug,
+				Description: truncateRunes(strings.TrimSpace(f.Topic), 100),
+				Default:     matched && len(selected) == 1 && strings.EqualFold(strings.TrimSpace(selected[0].Slug), slug),
+			})
+			if len(opts) >= 25 {
+				break
+			}
+		}
+		if len(opts) > 0 {
+			selectMenu = &discordbot.CommunitySelectMenu{
+				CustomID:    "zc_community:faq_select:picker",
+				Placeholder: "FAQ-Thema auswählen …",
+				Options:     opts,
+			}
+		}
+	}
+
+	buttons := make([]discordbot.CommunityButton, 0, 4)
 	if len(selected) > 0 && strings.TrimSpace(selected[0].Slug) != "" {
+		dmLabel := "FAQ per DM"
+		if matched && len(selected) == 1 {
+			dmLabel = "Diese FAQ per DM"
+		}
 		buttons = append(buttons, discordbot.CommunityButton{
-			Label:    "FAQ per DM",
+			Label:    dmLabel,
 			CustomID: "zc_community:dm_faq:" + strings.TrimSpace(selected[0].Slug),
 			Style:    1,
+		})
+	}
+	if cleanTopic != "" {
+		buttons = append(buttons, discordbot.CommunityButton{
+			Label:    "Alle FAQs",
+			CustomID: "zc_community:help:general",
+			Style:    2,
 		})
 	}
 	buttons = append(buttons, discordbot.CommunityButton{
@@ -385,6 +432,7 @@ func (s *Service) HandleHelp(ctx context.Context, actor discordbot.CommunityActo
 		Footer:      footerOrDefault(cfg.Discord.FooterText),
 		Fields:      fields,
 		Buttons:     buttons,
+		SelectMenu:  selectMenu,
 		Ephemeral:   true,
 	}, nil
 }
@@ -439,6 +487,29 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 			s.log.Warn("community: failed to claim voucher", "slug", targetSlug, "err", err.Error())
 		}
 		s.recordInteraction(ctx, start, actor, "voucher", "claim", targetSlug, outcome, outcome)
+		if errors.Is(err, store.ErrVoucherUserLimit) {
+			buttons := make([]discordbot.CommunityButton, 0, 2)
+			if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+				buttons = append(buttons, discordbot.CommunityButton{
+					Label: "Support-Portal",
+					URL:   u,
+					Style: 5,
+				})
+			}
+			buttons = append(buttons, discordbot.CommunityButton{
+				Label:    "Hilfe",
+				CustomID: "zc_community:help:general",
+				Style:    2,
+			})
+			return discordbot.CommunityReply{
+				Title:       "Gutschein bereits erhalten",
+				Description: msg,
+				Color:       embedColor,
+				Footer:      footerOrDefault(cfg.Discord.FooterText),
+				Buttons:     buttons,
+				Ephemeral:   true,
+			}, nil
+		}
 		return ephemeralText(msg), nil
 	}
 
@@ -458,10 +529,18 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 	})
 
 	dmButtons := []discordbot.CommunityButton{}
-	if u := strings.TrimSpace(voucher.RedeemURL); isValidHTTPURL(u) {
+	redeemURL := strings.TrimSpace(voucher.RedeemURL)
+	if isValidHTTPURL(redeemURL) {
 		dmButtons = append(dmButtons, discordbot.CommunityButton{
 			Label: "Jetzt einlösen",
-			URL:   u,
+			URL:   redeemURL,
+			Style: 5,
+		})
+	}
+	if supportURL := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(supportURL) && supportURL != redeemURL {
+		dmButtons = append(dmButtons, discordbot.CommunityButton{
+			Label: "Support-Portal",
+			URL:   supportURL,
 			Style: 5,
 		})
 	}
@@ -478,11 +557,25 @@ func (s *Service) HandleVoucher(ctx context.Context, actor discordbot.CommunityA
 				s.log.Warn("community: failed to update voucher claim DM status", "claim_id", claim.ID.String(), "err", uerr.Error())
 			}
 			s.recordInteraction(ctx, start, actor, "voucher", "claim", voucher.Slug, "dm_sent", "dm_sent")
+			confirmButtons := make([]discordbot.CommunityButton, 0, 2)
+			if isValidHTTPURL(redeemURL) {
+				confirmButtons = append(confirmButtons, discordbot.CommunityButton{
+					Label: "Jetzt einlösen",
+					URL:   redeemURL,
+					Style: 5,
+				})
+			}
+			confirmButtons = append(confirmButtons, discordbot.CommunityButton{
+				Label:    "Hilfe",
+				CustomID: "zc_community:help:general",
+				Style:    2,
+			})
 			return discordbot.CommunityReply{
 				Title:       "Gutschein unterwegs",
 				Description: "Dein Gutschein wurde dir per Privatnachricht geschickt!",
 				Color:       embedColor,
 				Footer:      footer,
+				Buttons:     confirmButtons,
 				Ephemeral:   true,
 			}, nil
 		}
@@ -793,6 +886,7 @@ func (s *Service) HandleSupportSubmit(ctx context.Context, actor discordbot.Comm
 				Fields: []discord.EmbedField{
 					{Name: "Ticket-ID", Value: ticketID, Inline: true},
 					{Name: "Benutzer", Value: displayActorName(actor), Inline: true},
+					{Name: "Status", Value: "Offen", Inline: true},
 				},
 			}
 			if cleanRef != "" {
@@ -802,8 +896,33 @@ func (s *Service) HandleSupportSubmit(ctx context.Context, actor discordbot.Comm
 					Inline: true,
 				})
 			}
+			ticketButtons := []discord.ButtonComponent{
+				{
+					Type:     2,
+					Style:    1,
+					Label:    "Übernehmen",
+					CustomID: "zc_community:ticket:claim:" + ticketID,
+				},
+				{
+					Type:     2,
+					Style:    3,
+					Label:    "Als gelöst markieren",
+					CustomID: "zc_community:ticket:resolve:" + ticketID,
+				},
+			}
+			if u := strings.TrimSpace(cfg.Support.SupportURL); isValidHTTPURL(u) {
+				ticketButtons = append(ticketButtons, discord.ButtonComponent{
+					Type:  2,
+					Style: 5,
+					Label: "Support-Portal",
+					URL:   u,
+				})
+			}
 			payload := discord.MessagePayload{
-				Embeds:          []discord.Embed{ticketEmbed},
+				Embeds: []discord.Embed{ticketEmbed},
+				Components: []discord.ActionRowComponent{
+					{Type: 1, Components: ticketButtons},
+				},
 				AllowedMentions: &discord.AllowedMentions{Parse: []string{}},
 			}
 			if _, cerr := client.CreateChannelMessage(ctx, targetChannel, payload, nil); cerr != nil {
@@ -869,6 +988,18 @@ func (s *Service) HandleSupportSubmit(ctx context.Context, actor discordbot.Comm
 		Buttons:     buttons,
 		Ephemeral:   true,
 	}, nil
+}
+
+// RecordTicketAction records a staff claim/resolve ticket action in interaction logs.
+func (s *Service) RecordTicketAction(ctx context.Context, actor discordbot.CommunityActor, ticketID, action string) {
+	if s == nil {
+		return
+	}
+	cleanAction := strings.TrimSpace(action)
+	if cleanAction != "claim" && cleanAction != "resolve" {
+		return
+	}
+	s.recordInteraction(ctx, s.currentTime(), actor, "support", cleanAction, ticketID, "ok", "staff_"+cleanAction)
 }
 
 // --- Admin / API methods ---------------------------------------------------
@@ -1028,6 +1159,15 @@ func (s *Service) resolveActiveVoucherSlug(ctx context.Context, defaultSlug stri
 	return ""
 }
 
+func isGeneralHelpTopic(topic string) bool {
+	switch strings.ToLower(strings.TrimSpace(topic)) {
+	case "", "general", "allgemein", "all", "alle", "hilfe", "help", "faq", "übersicht", "overview":
+		return true
+	default:
+		return false
+	}
+}
+
 func selectFAQs(faqs []domain.CommunityFAQ, topic string, limit int) (selected []domain.CommunityFAQ, matched bool) {
 	if limit <= 0 || len(faqs) == 0 {
 		return nil, false
@@ -1043,6 +1183,11 @@ func selectFAQs(faqs []domain.CommunityFAQ, topic string, limit int) (selected [
 			cp = cp[:limit]
 		}
 		return cp, false
+	}
+	for _, faq := range faqs {
+		if slug := strings.TrimSpace(faq.Slug); slug != "" && strings.EqualFold(slug, q) {
+			return []domain.CommunityFAQ{faq}, true
+		}
 	}
 
 	type scoredFAQ struct {

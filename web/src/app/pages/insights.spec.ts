@@ -700,10 +700,19 @@ describe('InsightsPage', () => {
         { weekday: 1, hour: 10, posts: 1, avgScore: 0 },
         { weekday: 2, hour: Number.NaN, posts: 0, avgScore: Number.POSITIVE_INFINITY },
       ],
+      dailyTrend: [
+        {
+          date: '2026-12-15',
+          posts: 1,
+          impressions: 0,
+          engagements: 0,
+          avgScore: Number.NaN,
+        },
+      ],
     };
     const { el } = await setup({ report: zeroReport });
     const fills = [...el.querySelectorAll('.insights-bar-fill')] as HTMLElement[];
-    expect(fills.length).toBe(6);
+    expect(fills.length).toBe(8);
     for (const fill of fills) {
       expect(fill.style.inlineSize).toBe('0%');
     }
@@ -817,5 +826,86 @@ describe('InsightsPage', () => {
     expect(csv).toContain('Plattform;Mastodon;Mastodon;');
     expect(csv).toContain('Beste Zeit;Dienstag 09:00\u00a0Uhr;');
     expect(csv.endsWith('\r\n')).toBe(true);
+
+    const csvWithCommunity = buildInsightsCsv(sampleReport, {
+      vouchersTotal: 2,
+      vouchersActive: 2,
+      totalClaims: 5,
+      claims24h: 2,
+      faqsActive: 3,
+      interactions24h: 12,
+      dmSuccessRate: 0.75,
+      recentActivity: [],
+    });
+    expect(csvWithCommunity).toContain('Community;Discord Community;Discord;');
+    expect(csvWithCommunity).toContain('75,0 %');
+  });
+
+  it('degrades gracefully when community overview endpoint is unavailable', async () => {
+    const { el } = await setup();
+    expect(el.querySelector('section[aria-label="Community-Engagement"]')).toBeNull();
+  });
+
+  it('renders community overview panel, daily trend bars, draft links and topic presets', async () => {
+    const { el, fixture } = await setup({
+      autopilot: {
+        ...sampleAutopilot,
+        recentRuns: [
+          {
+            ...sampleAutopilot.recentRuns[0],
+            draftIds: ['draft-123'],
+            mediaAssetIds: ['media-1', 'media-2'],
+          },
+        ],
+      },
+      routes: {
+        'GET /api/community/overview': () =>
+          jsonResponse({
+            vouchersTotal: 2,
+            vouchersActive: 2,
+            totalClaims: 7,
+            claims24h: 3,
+            faqsActive: 4,
+            interactions24h: 15,
+            dmSuccessRate: 0.85,
+            recentActivity: [
+              {
+                id: 'act-1',
+                platform: 'discord',
+                kind: 'voucher',
+                action: 'claim',
+                externalUserId: '1',
+                username: 'tester',
+                channelId: '2',
+                refId: 'dev-welcome-10',
+                outcome: 'dm_sent',
+                detail: 'dm_sent',
+                latencyMs: 120,
+                createdAt: NOW,
+              },
+            ],
+          }),
+      },
+    });
+    const section = el.querySelector('section[aria-label="Community-Engagement"]');
+    expect(section).toBeTruthy();
+    expect(section?.textContent).toContain('Community-Engagement (Discord)');
+    expect(section?.textContent).toContain('15');
+    expect(section?.textContent).toContain('85,0\u00a0%');
+    expect(section?.textContent).toContain('2 / 4');
+    expect(section?.textContent).toContain('DM gesendet');
+    expect(el.querySelector('a[href="/review/draft-123"]')?.textContent).toContain('Entwurf prüfen');
+    expect(el.textContent).toContain('2 Medien');
+
+    const presetBtn = findButton(el, 'Produkt-Spotlight');
+    presetBtn.click();
+    fixture.detectChanges();
+    const topicInput = el.querySelector('#autopilot-topic') as HTMLInputElement;
+    expect(topicInput.value).toContain('Produkt-Spotlight');
+
+    const trendList = el.querySelector(
+      'ul[aria-label="Täglicher Verlauf der letzten 14 Tage nach Ø Score und Interaktionen"]',
+    );
+    expect(trendList).toBeTruthy();
   });
 });

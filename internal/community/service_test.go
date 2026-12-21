@@ -735,8 +735,14 @@ func TestHandleVoucherErrorMapping(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if !reply.Ephemeral || !strings.Contains(reply.Content, tc.want) {
+			text := reply.Content + " " + reply.Description
+			if !reply.Ephemeral || !strings.Contains(text, tc.want) {
 				t.Fatalf("expected ephemeral message containing %q, got %+v", tc.want, reply)
+			}
+			if errors.Is(tc.err, store.ErrVoucherUserLimit) {
+				if reply.Title != "Gutschein bereits erhalten" || len(reply.Buttons) == 0 {
+					t.Fatalf("expected polished embed reply for user_limit, got %+v", reply)
+				}
 			}
 		})
 	}
@@ -855,6 +861,8 @@ func TestHandleSupportSubmitEscalationAndConfirmationDM(t *testing.T) {
 	var postedChannelID string
 	var ticketEmbed discord.Embed
 
+	var ticketPayload discord.MessagePayload
+
 	httpClient, _ := newTestHTTPClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v10/users/@me/channels":
@@ -867,6 +875,7 @@ func TestHandleSupportSubmitEscalationAndConfirmationDM(t *testing.T) {
 			postedChannelID = strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v10/channels/"), "/messages")
 			var payload discord.MessagePayload
 			_ = json.NewDecoder(r.Body).Decode(&payload)
+			ticketPayload = payload
 			if len(payload.Embeds) > 0 {
 				ticketEmbed = payload.Embeds[0]
 			}
@@ -895,10 +904,89 @@ func TestHandleSupportSubmitEscalationAndConfirmationDM(t *testing.T) {
 	if !strings.Contains(ticketEmbed.Title, "SUP-261220-") {
 		t.Fatalf("unexpected ticket embed title: %q", ticketEmbed.Title)
 	}
+	var hasOpenStatus bool
+	for _, f := range ticketEmbed.Fields {
+		if f.Name == "Status" && f.Value == "Offen" {
+			hasOpenStatus = true
+		}
+	}
+	if !hasOpenStatus {
+		t.Fatalf("expected Status=Offen field in ticket embed, got %+v", ticketEmbed.Fields)
+	}
+	if len(ticketPayload.Components) != 1 || len(ticketPayload.Components[0].Components) < 2 {
+		t.Fatalf("expected interactive claim/resolve buttons on ticket card, got %+v", ticketPayload.Components)
+	}
+	btns := ticketPayload.Components[0].Components
+	if !strings.HasPrefix(btns[0].CustomID, "zc_community:ticket:claim:") || !strings.HasPrefix(btns[1].CustomID, "zc_community:ticket:resolve:") {
+		t.Fatalf("unexpected ticket button custom IDs: %+v", btns)
+	}
 	if !reply.Ephemeral || !strings.Contains(reply.Description, "SUP-261220-") || !strings.Contains(reply.Description, cfg.Support.ResponseSLA) {
 		t.Fatalf("unexpected support reply: %+v", reply)
 	}
+	svc.RecordTicketAction(context.Background(), testActor(), "SUP-261220-TEST", "claim")
+	if st.logs[len(st.logs)-1].Action != "claim" || st.logs[len(st.logs)-1].Outcome != "ok" {
+		t.Fatalf("expected ticket claim interaction log, got %+v", st.logs[len(st.logs)-1])
+	}
 	assertNoSecrets(t, "", st.logs, secretPII, "super-secret-bot-token")
+}
+
+func TestHandleHelpGeneralTopicAndFocusedSlug(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	st := newFakeStore()
+	f1 := uuid.New()
+	f2 := uuid.New()
+	st.faqs[f1] = domain.CommunityFAQ{
+		ID: f1, Slug: "ddos-schutz", Topic: "Sicherheit", Question: "Wie funktioniert DDoS-Schutz?", Answer: "L3-L7 Filter.", Priority: 10, Active: true,
+	}
+	st.faqs[f2] = domain.CommunityFAQ{
+		ID: f2, Slug: "server-start", Topic: "Gameserver", Question: "Wie schnell startet der Server?", Answer: "In 60 Sekunden.", Priority: 20, Active: true,
+	}
+	svc := newTestService(st, settings.OptimalCommunityConfig(), brand.Config{}, nil, func() time.Time { return now }, nil)
+
+	overviewReply, err := svc.HandleHelp(context.Background(), testActor(), "general")
+	if err != nil {
+		t.Fatalf("HandleHelp(general) error: %v", err)
+	}
+	if overviewReply.Title != "Hilfe & FAQ" {
+		t.Fatalf("expected clean title 'Hilfe & FAQ', got %q", overviewReply.Title)
+	}
+	if strings.Contains(overviewReply.Description, "keinen exakten Treffer") {
+		t.Fatalf("unexpected no-match message on general help: %q", overviewReply.Description)
+	}
+	if overviewReply.SelectMenu == nil || len(overviewReply.SelectMenu.Options) != 2 {
+		t.Fatalf("expected SelectMenu with 2 FAQs, got %+v", overviewReply.SelectMenu)
+	}
+	if st.logs[0].Outcome != "ok" {
+		t.Fatalf("expected outcome ok for general help, got %q", st.logs[0].Outcome)
+	}
+
+	actor2 := testActor()
+	actor2.UserID = "999888777"
+	slugReply, err := svc.HandleHelp(context.Background(), actor2, "ddos-schutz")
+	if err != nil {
+		t.Fatalf("HandleHelp(slug) error: %v", err)
+	}
+	if len(slugReply.Fields) != 1 || slugReply.Fields[0].Name != "Wie funktioniert DDoS-Schutz?" {
+		t.Fatalf("expected single focused FAQ field, got %+v", slugReply.Fields)
+	}
+	var hasAllFAQs bool
+	for _, b := range slugReply.Buttons {
+		if b.CustomID == "zc_community:help:general" && b.Label == "Alle FAQs" {
+			hasAllFAQs = true
+		}
+	}
+	if !hasAllFAQs {
+		t.Fatalf("expected 'Alle FAQs' button on focused view, got %+v", slugReply.Buttons)
+	}
+	var hasDefault bool
+	for _, opt := range slugReply.SelectMenu.Options {
+		if opt.Value == "ddos-schutz" && opt.Default {
+			hasDefault = true
+		}
+	}
+	if !hasDefault {
+		t.Fatalf("expected ddos-schutz option marked Default=true: %+v", slugReply.SelectMenu.Options)
+	}
 }
 
 func TestAdminMethodsReactionsAndDefaults(t *testing.T) {

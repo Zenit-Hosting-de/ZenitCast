@@ -799,3 +799,192 @@ func TestCommunityButtonClickWithNumericComponentDataID(t *testing.T) {
 		t.Fatalf("expected voucherSlug dev-welcome-10, got %q", cp.voucherSlug)
 	}
 }
+
+type fakeTicketCommunityProvider struct {
+	*fakeCommunityProvider
+	ticketActions []struct {
+		ticketID string
+		action   string
+		actor    CommunityActor
+	}
+}
+
+func (f *fakeTicketCommunityProvider) RecordTicketAction(_ context.Context, actor CommunityActor, ticketID, action string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ticketActions = append(f.ticketActions, struct {
+		ticketID string
+		action   string
+		actor    CommunityActor
+	}{ticketID: ticketID, action: action, actor: actor})
+}
+
+func TestCommunityFAQSelectMenuAndInPlaceUpdate(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	cp := &fakeCommunityProvider{
+		public: true,
+		helpReply: CommunityReply{
+			Title:       "Hilfe & FAQ · ddos-schutz",
+			Description: "Details zum DDoS-Schutz.",
+			Ephemeral:   true,
+			SelectMenu: &CommunitySelectMenu{
+				CustomID:    "zc_community:faq_select:picker",
+				Placeholder: "FAQ-Thema auswählen …",
+				Options: []CommunitySelectOption{
+					{Label: "DDoS-Schutz", Value: "ddos-schutz", Description: "Schutz", Default: true},
+					{Label: "Server-Start", Value: "server-start", Description: "Start"},
+				},
+			},
+			Buttons: []CommunityButton{
+				{Label: "Diese FAQ per DM", CustomID: "zc_community:dm_faq:ddos-schutz", Style: 1},
+				{Label: "Alle FAQs", CustomID: "zc_community:help:general", Style: 2},
+			},
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Config:    fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+		Community: cp,
+		Now:       func() time.Time { return now },
+	})
+
+	payload := map[string]any{
+		"type":       interactionTypeMessageComponent,
+		"guild_id":   "111",
+		"channel_id": "222",
+		"user":       map[string]any{"id": "42", "username": "max"},
+		"data": map[string]any{
+			"component_type": 3,
+			"custom_id":      "zc_community:faq_select:picker",
+			"values":         []string{"ddos-schutz"},
+		},
+	}
+	rec := httptest.NewRecorder()
+	svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	resp := decodeResponse(t, rec)
+	if int(resp["type"].(float64)) != responseTypeUpdateMessage {
+		t.Fatalf("expected type %d (UpdateMessage), got %v", responseTypeUpdateMessage, resp["type"])
+	}
+	if cp.helpTopic != "ddos-schutz" {
+		t.Fatalf("expected helpTopic ddos-schutz, got %q", cp.helpTopic)
+	}
+	data := resp["data"].(map[string]any)
+	rows := data["components"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("expected select row + button row, got %d", len(rows))
+	}
+	selectComp := rows[0].(map[string]any)["components"].([]any)[0].(map[string]any)
+	if int(selectComp["type"].(float64)) != componentSelectMenuType {
+		t.Fatalf("expected select menu component type 3, got %v", selectComp["type"])
+	}
+	opts := selectComp["options"].([]any)
+	if len(opts) != 2 || opts[0].(map[string]any)["default"] != true {
+		t.Fatalf("unexpected select options: %#v", opts)
+	}
+}
+
+func TestCommunityTicketClaimAndResolveAuthAndState(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	base := &fakeCommunityProvider{public: true}
+	cp := &fakeTicketCommunityProvider{fakeCommunityProvider: base}
+	svc := NewService(ServiceOptions{
+		Config: fakeConfigProvider{cfg: RuntimeConfig{
+			PublicKey:      pubHex,
+			ReviewGuildID:  "111",
+			AllowedUserIDs: []string{"999"},
+		}},
+		Community: cp,
+		Now:       func() time.Time { return now },
+	})
+
+	ticketMsg := map[string]any{
+		"id": "555",
+		"embeds": []map[string]any{
+			{
+				"title": "Support-Ticket ZC-261221-1234 · Test",
+				"color": 0x5865F2,
+				"fields": []map[string]any{
+					{"name": "Ticket-ID", "value": "ZC-261221-1234", "inline": true},
+					{"name": "Status", "value": "Offen", "inline": true},
+				},
+			},
+		},
+		"components": []map[string]any{
+			{
+				"type": 1,
+				"components": []map[string]any{
+					{"type": 2, "style": 1, "label": "Übernehmen", "custom_id": "zc_community:ticket:claim:ZC-261221-1234"},
+					{"type": 2, "style": 3, "label": "Als gelöst markieren", "custom_id": "zc_community:ticket:resolve:ZC-261221-1234"},
+				},
+			},
+		},
+	}
+
+	t.Run("public user cannot claim ticket even when community is public", func(t *testing.T) {
+		payload := map[string]any{
+			"type":     interactionTypeMessageComponent,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "42", "username": "visitor"},
+			"data":     map[string]any{"component_type": 2, "custom_id": "zc_community:ticket:claim:ZC-261221-1234"},
+			"message":  ticketMsg,
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, newSignedRequest(t, priv, now, payload))
+		resp := decodeResponse(t, rec)
+		data := resp["data"].(map[string]any)
+		if int(data["flags"].(float64)) != responseFlagEphemeral {
+			t.Fatalf("expected ephemeral rejection")
+		}
+		if len(cp.ticketActions) != 0 {
+			t.Fatalf("did not expect RecordTicketAction for unauthorized user")
+		}
+	})
+
+	t.Run("authorized staff claims then resolves ticket", func(t *testing.T) {
+		claimPayload := map[string]any{
+			"type":     interactionTypeMessageComponent,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "999", "username": "staff"},
+			"data":     map[string]any{"component_type": 2, "custom_id": "zc_community:ticket:claim:ZC-261221-1234"},
+			"message":  ticketMsg,
+		}
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, newSignedRequest(t, priv, now, claimPayload))
+		resp := decodeResponse(t, rec)
+		if int(resp["type"].(float64)) != responseTypeUpdateMessage {
+			t.Fatalf("expected UpdateMessage on claim, got %v", resp["type"])
+		}
+		claimComps := resp["data"].(map[string]any)["components"].([]any)[0].(map[string]any)["components"].([]any)
+		if claimComps[0].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected claim button disabled after claim")
+		}
+		if claimComps[1].(map[string]any)["disabled"] == true {
+			t.Fatalf("expected resolve button to stay enabled after claim")
+		}
+
+		resolvePayload := map[string]any{
+			"type":     interactionTypeMessageComponent,
+			"guild_id": "111",
+			"user":     map[string]any{"id": "999", "username": "staff"},
+			"data":     map[string]any{"component_type": 2, "custom_id": "zc_community:ticket:resolve:ZC-261221-1234"},
+			"message":  ticketMsg,
+		}
+		rec2 := httptest.NewRecorder()
+		svc.HandleInteraction(rec2, newSignedRequest(t, priv, now, resolvePayload))
+		resp2 := decodeResponse(t, rec2)
+		if int(resp2["type"].(float64)) != responseTypeUpdateMessage {
+			t.Fatalf("expected UpdateMessage on resolve, got %v", resp2["type"])
+		}
+		resComps := resp2["data"].(map[string]any)["components"].([]any)[0].(map[string]any)["components"].([]any)
+		if resComps[0].(map[string]any)["disabled"] != true || resComps[1].(map[string]any)["disabled"] != true {
+			t.Fatalf("expected both ticket buttons disabled after resolve: %#v", resComps)
+		}
+		if len(cp.ticketActions) != 2 || cp.ticketActions[0].action != "claim" || cp.ticketActions[1].action != "resolve" {
+			t.Fatalf("unexpected recorded ticket actions: %#v", cp.ticketActions)
+		}
+	})
+}

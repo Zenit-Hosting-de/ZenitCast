@@ -209,6 +209,7 @@ type interactionData struct {
 	Name          string                         `json:"name"`
 	CustomID      string                         `json:"custom_id"`
 	ComponentType int                            `json:"component_type"`
+	Values        []string                       `json:"values"`
 	Options       []interactionOption            `json:"options"`
 	Components    []interactionModalComponentRow `json:"components"`
 }
@@ -581,14 +582,22 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 }
 
 func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction) {
-	if ix.Data == nil || (ix.Data.ComponentType != 0 && ix.Data.ComponentType != 2) {
+	if ix.Data == nil {
 		writeEphemeralMessage(w, "Ungültige Komponenten-Interaktion.")
 		return
 	}
 
 	customID := strings.TrimSpace(ix.Data.CustomID)
 	if strings.HasPrefix(customID, customIDCommunityPrefix) {
+		if ix.Data.ComponentType != 0 && ix.Data.ComponentType != 2 && ix.Data.ComponentType != 3 {
+			writeEphemeralMessage(w, "Ungültige Komponenten-Interaktion.")
+			return
+		}
 		s.handleCommunityComponent(w, ctx, cfg, ix, customID)
+		return
+	}
+	if ix.Data.ComponentType != 0 && ix.Data.ComponentType != 2 {
+		writeEphemeralMessage(w, "Ungültige Komponenten-Interaktion.")
 		return
 	}
 	var (
@@ -670,6 +679,10 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 }
 
 func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction, customID string) {
+	if strings.HasPrefix(customID, customIDCommunityTicketClaim) || strings.HasPrefix(customID, customIDCommunityTicketResolve) {
+		s.handleCommunityTicketAction(w, ctx, cfg, ix, customID)
+		return
+	}
 	if s.community == nil {
 		writeEphemeralMessage(w, "Community-Funktionen sind derzeit nicht verfügbar.")
 		return
@@ -701,6 +714,22 @@ func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Die Hilfe konnte derzeit nicht geladen werden.")
 			return
 		}
+	case strings.HasPrefix(customID, customIDCommunityFAQSelect):
+		selected := ""
+		if ix.Data != nil && len(ix.Data.Values) > 0 {
+			selected = strings.TrimSpace(ix.Data.Values[0])
+		}
+		if selected == "" {
+			writeEphemeralMessage(w, "Bitte wähle ein FAQ-Thema aus.")
+			return
+		}
+		reply, err = s.community.HandleHelp(ctx, actor, selected)
+		if err != nil {
+			s.log().Warn("discord bot: community faq select component failed")
+			writeEphemeralMessage(w, "Die ausgewählte FAQ konnte derzeit nicht geladen werden.")
+			return
+		}
+		reply.UpdateMessage = true
 	case strings.HasPrefix(customID, customIDCommunityDMFAQ):
 		slug := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityDMFAQ))
 		reply, err = s.community.HandleFAQDM(ctx, actor, slug)
@@ -720,6 +749,69 @@ func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Co
 	}
 
 	writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+}
+
+func (s *Service) handleCommunityTicketAction(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction, customID string) {
+	var (
+		action   string
+		ticketID string
+	)
+	switch {
+	case strings.HasPrefix(customID, customIDCommunityTicketClaim):
+		action = "claim"
+		ticketID = strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityTicketClaim))
+	case strings.HasPrefix(customID, customIDCommunityTicketResolve):
+		action = "resolve"
+		ticketID = strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityTicketResolve))
+	default:
+		writeEphemeralMessage(w, "Unbekannte Ticket-Aktion.")
+		return
+	}
+	if ticketID == "" {
+		writeEphemeralMessage(w, "Ungültige Ticket-ID.")
+		return
+	}
+
+	userID, displayName, ok, msg := authorizeInteraction(cfg, ix, true)
+	if !ok {
+		writeEphemeralMessage(w, msg)
+		return
+	}
+
+	var (
+		badge       string
+		badgeColor  int
+		auditAction string
+	)
+	if action == "claim" {
+		badge = "In Bearbeitung · @" + displayName
+		badgeColor = 0x5865F2
+		auditAction = "discord.ticket.claim"
+	} else {
+		badge = "Gelöst von @" + displayName
+		badgeColor = 0x57F287
+		auditAction = "discord.ticket.resolve"
+	}
+
+	s.recordAudit(ctx, formatActorID(userID), auditAction, "ticket", ticketID, map[string]any{
+		"user":       displayName,
+		"guild_id":   ix.GuildID,
+		"channel_id": ix.ChannelID,
+	})
+	if rec, ok := s.community.(CommunityTicketRecorder); ok {
+		rec.RecordTicketAction(ctx, extractCommunityActor(ix, false), ticketID, action)
+	}
+
+	embeds := updatedEmbeds(ix.Message, badge, badgeColor)
+	components := updatedTicketComponents(ix.Message, action)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type": responseTypeUpdateMessage,
+		"data": map[string]any{
+			"embeds":           embeds,
+			"components":       components,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		},
+	})
 }
 
 func (s *Service) handleModalSubmit(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction) {
@@ -1029,6 +1121,44 @@ func updatedEmbeds(msg *interactionMessage, badge string, color int) []map[strin
 			"footer": map[string]string{"text": "ZenitCast Review"},
 		},
 	}
+}
+
+func updatedTicketComponents(msg *interactionMessage, action string) []map[string]any {
+	if msg == nil || len(msg.Components) == 0 {
+		return nil
+	}
+	rows := make([]map[string]any, 0, len(msg.Components))
+	for _, row := range msg.Components {
+		newRow := make(map[string]any, len(row))
+		for k, v := range row {
+			newRow[k] = v
+		}
+		if comps, ok := row["components"].([]any); ok {
+			newComps := make([]any, 0, len(comps))
+			for _, c := range comps {
+				cm, ok := c.(map[string]any)
+				if !ok {
+					newComps = append(newComps, c)
+					continue
+				}
+				copied := make(map[string]any, len(cm)+1)
+				for k, v := range cm {
+					copied[k] = v
+				}
+				cid, _ := copied["custom_id"].(string)
+				if strings.HasPrefix(cid, customIDCommunityTicketClaim) {
+					copied["disabled"] = true
+				}
+				if action == "resolve" && strings.HasPrefix(cid, customIDCommunityTicketResolve) {
+					copied["disabled"] = true
+				}
+				newComps = append(newComps, copied)
+			}
+			newRow["components"] = newComps
+		}
+		rows = append(rows, newRow)
+	}
+	return rows
 }
 
 func disabledReviewComponents(msg *interactionMessage, draftID uuid.UUID) []map[string]any {

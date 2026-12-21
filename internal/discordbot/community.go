@@ -9,33 +9,41 @@ const (
 	interactionTypeModalSubmit = 5
 	responseTypeModal          = 9
 
-	customIDCommunityPrefix       = "zc_community:"
-	customIDCommunityVoucher      = "zc_community:voucher:"
-	customIDCommunityHelp         = "zc_community:help:"
-	customIDCommunityDMFAQ        = "zc_community:dm_faq:"
-	customIDCommunityFeedback     = "zc_community:feedback:"
-	customIDCommunitySupportModal = "zc_community:modal:support:"
+	customIDCommunityPrefix        = "zc_community:"
+	customIDCommunityVoucher       = "zc_community:voucher:"
+	customIDCommunityHelp          = "zc_community:help:"
+	customIDCommunityDMFAQ         = "zc_community:dm_faq:"
+	customIDCommunityFAQSelect     = "zc_community:faq_select:"
+	customIDCommunityFeedback      = "zc_community:feedback:"
+	customIDCommunitySupportModal  = "zc_community:modal:support:"
+	customIDCommunityTicketClaim   = "zc_community:ticket:claim:"
+	customIDCommunityTicketResolve = "zc_community:ticket:resolve:"
 
-	maxModalTitleRunes   = 45
-	maxModalLabelRunes   = 45
-	maxModalPlaceholder  = 100
-	maxCustomIDLen       = 100
-	maxButtonLabelRunes  = 80
-	maxButtonsPerRow     = 5
-	maxActionRows        = 5
-	maxEmbedFields       = 25
-	maxEmbedTitleRunes   = 256
-	maxEmbedDescRunes    = 4096
-	maxEmbedFooterRunes  = 2048
-	maxFieldNameRunes    = 256
-	maxFieldValueRunes   = 1024
-	defaultButtonStyle   = 1
-	linkButtonStyle      = 5
-	modalTextInputType   = 4
-	componentActionRow   = 1
-	componentButtonType  = 2
-	modalInputStyleShort = 1
-	modalInputStylePara  = 2
+	maxModalTitleRunes        = 45
+	maxModalLabelRunes        = 45
+	maxModalPlaceholder       = 100
+	maxCustomIDLen            = 100
+	maxButtonLabelRunes       = 80
+	maxButtonsPerRow          = 5
+	maxActionRows             = 5
+	maxSelectOptions          = 25
+	maxSelectLabelRunes       = 100
+	maxSelectDescRunes        = 100
+	maxSelectPlaceholderRunes = 150
+	maxEmbedFields            = 25
+	maxEmbedTitleRunes        = 256
+	maxEmbedDescRunes         = 4096
+	maxEmbedFooterRunes       = 2048
+	maxFieldNameRunes         = 256
+	maxFieldValueRunes        = 1024
+	defaultButtonStyle        = 1
+	linkButtonStyle           = 5
+	modalTextInputType        = 4
+	componentActionRow        = 1
+	componentButtonType       = 2
+	componentSelectMenuType   = 3
+	modalInputStyleShort      = 1
+	modalInputStylePara       = 2
 )
 
 // CommunityActor identifies the Discord user invoking a community interaction.
@@ -63,6 +71,21 @@ type CommunityButton struct {
 	Style    int
 }
 
+// CommunitySelectOption describes a single option inside a Discord string select menu.
+type CommunitySelectOption struct {
+	Label       string
+	Value       string
+	Description string
+	Default     bool
+}
+
+// CommunitySelectMenu describes a Discord string select menu component (type 3).
+type CommunitySelectMenu struct {
+	CustomID    string
+	Placeholder string
+	Options     []CommunitySelectOption
+}
+
 // CommunityModalInput describes a single text input inside a Discord modal.
 type CommunityModalInput struct {
 	CustomID    string
@@ -82,15 +105,23 @@ type CommunityModal struct {
 
 // CommunityReply represents a response returned by CommunityProvider methods.
 type CommunityReply struct {
-	Content     string
-	Title       string
-	Description string
-	Color       string
-	Footer      string
-	Fields      []CommunityField
-	Buttons     []CommunityButton
-	Ephemeral   bool
-	OpenModal   *CommunityModal
+	Content       string
+	Title         string
+	Description   string
+	Color         string
+	Footer        string
+	Fields        []CommunityField
+	Buttons       []CommunityButton
+	SelectMenu    *CommunitySelectMenu
+	Ephemeral     bool
+	UpdateMessage bool
+	OpenModal     *CommunityModal
+}
+
+// CommunityTicketRecorder is an optional extension interface for recording
+// staff ticket claim/resolve actions from Discord buttons.
+type CommunityTicketRecorder interface {
+	RecordTicketAction(ctx context.Context, actor CommunityActor, ticketID, action string)
 }
 
 // CommunityProvider handles public and community-scoped Discord bot interactions.
@@ -199,12 +230,26 @@ func communityReplyToResponse(reply CommunityReply) interactionResponse {
 		data["embeds"] = []map[string]any{embed}
 	}
 
-	if rows := buildCommunityButtonRows(reply.Buttons); len(rows) > 0 {
-		data["components"] = rows
+	var components []map[string]any
+	if row := buildCommunitySelectRow(reply.SelectMenu); row != nil {
+		components = append(components, row)
+	}
+	for _, row := range buildCommunityButtonRows(reply.Buttons) {
+		if len(components) >= maxActionRows {
+			break
+		}
+		components = append(components, row)
+	}
+	if len(components) > 0 {
+		data["components"] = components
 	}
 
+	respType := responseTypeChannelMessage
+	if reply.UpdateMessage {
+		respType = responseTypeUpdateMessage
+	}
 	return interactionResponse{
-		Type: responseTypeChannelMessage,
+		Type: respType,
 		Data: data,
 	}
 }
@@ -311,4 +356,51 @@ func buildCommunityButtonRows(buttons []CommunityButton) []map[string]any {
 		})
 	}
 	return rows
+}
+
+func buildCommunitySelectRow(menu *CommunitySelectMenu) map[string]any {
+	if menu == nil {
+		return nil
+	}
+	cid := strings.TrimSpace(menu.CustomID)
+	if cid == "" || len(cid) > maxCustomIDLen {
+		return nil
+	}
+	opts := make([]map[string]any, 0, min(len(menu.Options), maxSelectOptions))
+	for _, opt := range menu.Options {
+		if len(opts) >= maxSelectOptions {
+			break
+		}
+		label := truncateRunes(strings.TrimSpace(opt.Label), maxSelectLabelRunes)
+		value := truncateRunes(strings.TrimSpace(opt.Value), maxSelectLabelRunes)
+		if label == "" || value == "" {
+			continue
+		}
+		item := map[string]any{
+			"label": label,
+			"value": value,
+		}
+		if desc := truncateRunes(strings.TrimSpace(opt.Description), maxSelectDescRunes); desc != "" {
+			item["description"] = desc
+		}
+		if opt.Default {
+			item["default"] = true
+		}
+		opts = append(opts, item)
+	}
+	if len(opts) == 0 {
+		return nil
+	}
+	comp := map[string]any{
+		"type":      componentSelectMenuType,
+		"custom_id": cid,
+		"options":   opts,
+	}
+	if ph := truncateRunes(strings.TrimSpace(menu.Placeholder), maxSelectPlaceholderRunes); ph != "" {
+		comp["placeholder"] = ph
+	}
+	return map[string]any{
+		"type":       componentActionRow,
+		"components": []map[string]any{comp},
+	}
 }
