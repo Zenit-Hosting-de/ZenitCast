@@ -24,10 +24,10 @@ import (
 type fakeCommunityService struct {
 	mu sync.Mutex
 
-	overview domain.CommunityOverview
-	vouchers []domain.CommunityVoucher
-	claims   []domain.CommunityVoucherClaim
-	faqs     []domain.CommunityFAQ
+	overview      domain.CommunityOverview
+	vouchers      []domain.CommunityVoucher
+	claims        []domain.CommunityVoucherClaim
+	faqs          []domain.CommunityFAQ
 	activity      []domain.CommunityInteractionLog
 	applied       []string
 	backendStatus domain.CommunityBackendStatus
