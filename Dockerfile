@@ -24,7 +24,7 @@ RUN mkdir -p /src/internal/web/dist && npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Go build with the embedded frontend
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
