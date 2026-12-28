@@ -259,16 +259,21 @@ func (s *Server) maxMediaUploadBytes() int64 {
 	return media.DefaultMaxVideoBytes
 }
 
-// limitBodyWithMedia allows larger multipart bodies on POST /api/drafts/{id}/media/upload
+// limitBodyWithMedia allows larger multipart bodies on media upload endpoints
 // while delegating all other routes to limitBody.
 func (s *Server) limitBodyWithMedia(next http.Handler) http.Handler {
 	defaultLimited := s.limitBody(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isMediaUploadPath(r.Method, r.URL.Path) {
+		var limit int64
+		switch {
+		case isMediaUploadPath(r.Method, r.URL.Path):
+			limit = s.maxMediaUploadBytes() + uploadMultipartOverhead
+		case r.Method == http.MethodPost && r.URL.Path == "/api/media/style/import-images":
+			limit = maxStyleImagesMultipartBytes
+		default:
 			defaultLimited.ServeHTTP(w, r)
 			return
 		}
-		limit := s.maxMediaUploadBytes() + uploadMultipartOverhead
 		if r.ContentLength > limit {
 			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Mediendatei ist zu groß.", nil)
 			return

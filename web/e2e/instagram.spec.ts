@@ -157,7 +157,6 @@ test('Instagram 1-Klick: ?igDiscovery loads multi-account picker, strips URL par
         pageId: '100100200300401',
         target: 'instagram',
         displayName: '@zenit.hosting',
-        imageUrl: 'https://cdn.example.org/ig/zenit-hosting.jpg',
       },
     ],
   });

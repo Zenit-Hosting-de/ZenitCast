@@ -177,7 +177,8 @@ func Render(spec Spec, theme Theme) (Result, error) {
 		}
 	} else {
 		mime = "image/png"
-		if err := png.Encode(&buf, canvas); err != nil {
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := enc.Encode(&buf, canvas); err != nil {
 			return Result{}, fmt.Errorf("card: encode png: %w", err)
 		}
 	}

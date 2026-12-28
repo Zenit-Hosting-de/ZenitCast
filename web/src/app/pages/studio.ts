@@ -2393,7 +2393,7 @@ export class StudioPage implements OnInit {
 
   // Style presets state
   protected readonly presetsRes = resource({
-    loader: () => this.api.listBrandStylePresets(),
+    loader: ({ abortSignal }) => this.api.listBrandStylePresets(abortSignal),
   });
   protected readonly presets = computed<BrandStylePreset[]>(
     () => resourceValue(this.presetsRes)?.presets ?? [],

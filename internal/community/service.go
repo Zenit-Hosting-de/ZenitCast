@@ -1377,6 +1377,7 @@ func (s *Service) SyncBackendCampaigns(ctx context.Context) (domain.CommunityBac
 	keepSlugs := make([]string, 0, len(campaigns))
 	syncedCount := 0
 	utmCount := 0
+	upsertErrors := 0
 	for _, ec := range campaigns {
 		slug := strings.ToLower(strings.TrimSpace(ec.Slug))
 		title := strings.TrimSpace(ec.Title)
@@ -1409,6 +1410,7 @@ func (s *Service) SyncBackendCampaigns(ctx context.Context) (domain.CommunityBac
 		}
 		if _, uerr := s.store.UpsertExternalVoucher(ctx, v); uerr != nil {
 			s.log.Warn("community: failed to upsert external campaign", "slug", slug, "err", uerr.Error())
+			upsertErrors++
 			continue
 		}
 		keepSlugs = append(keepSlugs, slug)
@@ -1435,8 +1437,14 @@ func (s *Service) SyncBackendCampaigns(ctx context.Context) (domain.CommunityBac
 		}
 	}
 
-	if derr := s.store.DeactivateMissingExternalVouchers(ctx, keepSlugs); derr != nil {
-		s.log.Warn("community: failed to deactivate missing external campaigns", "err", derr.Error())
+	// Skip deactivation when any upsert failed so a transient DB error
+	// never disables live backend campaigns that are still active.
+	if upsertErrors == 0 {
+		if derr := s.store.DeactivateMissingExternalVouchers(ctx, keepSlugs); derr != nil {
+			s.log.Warn("community: failed to deactivate missing external campaigns", "err", derr.Error())
+		}
+	} else {
+		s.log.Warn("community: skipped deactivating missing external campaigns due to partial upsert failures", "errors", upsertErrors)
 	}
 
 	s.setSyncState(now, "", syncedCount, utmCount)

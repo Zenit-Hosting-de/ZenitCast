@@ -3537,6 +3537,47 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const profile = buildImportedStyleProfile(account, styleNotes, manualCaptions, useVision);
       return json(route, { profile });
     }
+    if (key === 'GET /media/style/presets') {
+      return json(route, {
+        presets: [],
+        configVersion: state.mediaConfigVersion,
+      });
+    }
+    if (key === 'POST /media/style/presets') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Presets speichern.');
+      }
+      const name = String(b['name'] ?? '').trim();
+      const profile = b['profile'] as MockBrandStyleProfile | undefined;
+      if (!name || !profile) {
+        return error(route, 422, 'invalid', 'Name und Profil sind erforderlich.');
+      }
+      const nowIso = new Date().toISOString();
+      const preset = {
+        id: String(b['id'] ?? 'preset-mock'),
+        name,
+        description: String(b['description'] ?? ''),
+        profile,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      state.mediaConfigVersion += 1;
+      return json(route, { preset, presets: [preset], configVersion: state.mediaConfigVersion });
+    }
+    if (method === 'DELETE' && path.startsWith('/media/style/presets/')) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Presets löschen.');
+      }
+      state.mediaConfigVersion += 1;
+      return json(route, { presets: [], configVersion: state.mediaConfigVersion });
+    }
+    if (key === 'POST /media/style/import-images' || key === 'POST /media/style/import-url') {
+      if (state.user.role === 'REVIEWER') {
+        return error(route, 403, 'forbidden', 'Keine Berechtigung.');
+      }
+      const profile = buildImportedStyleProfile(undefined, '', [], false);
+      return json(route, { profile, warnings: [] });
+    }
     if (key === 'PUT /media/style') {
       if (state.user.role !== 'ADMIN') {
         return error(route, 403, 'forbidden', 'Nur Admins dürfen den Markenstil speichern.');
