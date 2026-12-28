@@ -102,11 +102,13 @@ func newFace(f *opentype.Font, size float64) (font.Face, error) {
 	})
 }
 
-// mustFace constructs a font.Face for embedded fonts. Only returns an error if
-// opentype rejects the size options, which cannot happen for positive sizes.
+// mustFace constructs a font.Face for embedded fonts, clamping size to [8, 256].
 func mustFace(f *opentype.Font, size float64) font.Face {
 	if size < 8 {
 		size = 8
+	}
+	if size > 256 {
+		size = 256
 	}
 	face, err := newFace(f, size)
 	if err != nil {

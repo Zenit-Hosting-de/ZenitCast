@@ -20,7 +20,7 @@ func TestEmbeddedFontsParseAndCoverGermanGlyphs(t *testing.T) {
 	if UsingFallbackFonts() {
 		t.Fatalf("expected embedded SIL OFL fonts to load without fallback")
 	}
-	requiredRunes := []rune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789äöüÄÖÜß€„“–…·/:,-+%")
+	const requiredRunes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789äöüÄÖÜß€„“–…·/:,-+%"
 	var buf sfnt.Buffer
 	for _, path := range FontFiles() {
 		raw, err := embeddedFonts.ReadFile(path)
@@ -365,17 +365,69 @@ func TestRenderHybridBackgroundScrim(t *testing.T) {
 }
 
 func TestSpecFromPrompt(t *testing.T) {
-	sp := SpecFromPrompt("Release v3.1 🚀\nDas steckt im neuen Update.\n- Neu: Schnelleres Backup\n- Behoben: Zeitzone", "16:9", "changelog")
+	sp := SpecFromPrompt("Release v3.1 🚀\nDas steckt im neuen Update.\n- Neu: Schnelleres Backup\n- Perf: Schnelleres SFTP\n- Behoben: Zeitzone\n- Security: TLS 1.3", "16:9", "changelog")
 	if sp.Template != TemplateChangelog {
 		t.Errorf("template = %q, want changelog", sp.Template)
+	}
+	if sp.Version != "v3.1" {
+		t.Errorf("version = %q, want v3.1", sp.Version)
 	}
 	if sp.AspectRatio != "16:9" {
 		t.Errorf("aspectRatio = %q, want 16:9", sp.AspectRatio)
 	}
-	if len(sp.Entries) != 2 || sp.Entries[0].Category != "Neu" || sp.Entries[1].Category != "Behoben" {
+	if len(sp.Entries) != 4 || sp.Entries[0].Category != "Neu" || sp.Entries[1].Category != "Verbessert" || sp.Entries[2].Category != "Behoben" || sp.Entries[3].Category != "Sicherheit" {
 		t.Errorf("unexpected changelog entries: %#v", sp.Entries)
 	}
 	if strings.Contains(sp.Headline, "🚀") {
 		t.Errorf("expected emoji stripped from headline: %q", sp.Headline)
+	}
+
+	// Hardware extraction (Location + Label: Value specs).
+	hw := SpecFromPrompt("Ryzen Performance\nStandort: Frankfurt am Main\n- CPU: Ryzen 9 9950X\n- RAM: DDR5 ECC\n- NVMe: PCIe 5.0", "4:5", "hardware")
+	if hw.Location != "Frankfurt am Main" || len(hw.Specs) != 3 || hw.Specs[0].Label != "CPU" {
+		t.Errorf("unexpected hardware spec: loc=%q specs=%#v", hw.Location, hw.Specs)
+	}
+
+	// Pricing extraction (Price + PriceUnit + PriceNote).
+	pr := SpecFromPrompt("Starter Tarif\n- ab 1,98 € / Monat\n- inkl. MwSt. · monatlich kündbar\n- DDoS-Schutz inklusive", "4:5", "pricing")
+	if pr.Price != "ab 1,98 €" || pr.PriceUnit != "/ Monat" || pr.PriceNote == "" || len(pr.Highlights) != 1 {
+		t.Errorf("unexpected pricing spec: price=%q unit=%q note=%q hl=%#v", pr.Price, pr.PriceUnit, pr.PriceNote, pr.Highlights)
+	}
+
+	// Discount extraction (MetricValue + MetricLabel + PromoCode + ValidUntil).
+	dc := SpecFromPrompt("Winter-Aktion\n20 % auf den ersten Monat\n- Code: ZENIT20\n- Gültig bis 31.12.2026", "4:5", "promo")
+	if dc.Template != TemplateDiscount || dc.MetricValue != "20 %" || dc.PromoCode != "ZENIT20" || dc.ValidUntil != "Gültig bis 31.12.2026" {
+		t.Errorf("unexpected discount spec: %#v", dc)
+	}
+}
+
+func TestHardeningBoundsAndNilSafety(t *testing.T) {
+	// coverResize handles nil source and zero/negative target dimensions safely.
+	_ = coverResize(nil, 100, 100)
+	_ = coverResize(image.NewRGBA(image.Rect(0, 0, 10, 10)), 0, 0)
+	_ = coverResize(image.NewRGBA(image.Rect(0, 0, 10000, 1)), 10, 1000)
+
+	// fillRectAlpha handles non-zero image Bounds().Min offsets safely.
+	offset := image.NewRGBA(image.Rect(50, 50, 100, 100))
+	fillRectAlpha(offset, image.Rect(40, 40, 110, 110), color.RGBA{255, 0, 0, 255}, 0.5)
+
+	// fitEllipsis handles empty / zero maxWidth.
+	fs, err := loadFonts()
+	if err != nil {
+		t.Fatalf("loadFonts: %v", err)
+	}
+	face := mustFace(fs.bodyRegular, 18)
+	defer face.Close()
+	if got := fitEllipsis(face, "Test", 0); got != "" {
+		t.Errorf("fitEllipsis(maxWidth=0) = %q, want empty", got)
+	}
+	if got := fitEllipsis(face, "", 200); got != "" {
+		t.Errorf("fitEllipsis(empty) = %q, want empty", got)
+	}
+
+	// wrapText with empty paragraphs never exceeds maxLines.
+	lines := wrapText(face, "a\n\nb\n\nc\n\nd", 200, 2)
+	if len(lines) > 2 {
+		t.Errorf("wrapText exceeded maxLines=2: %#v", lines)
 	}
 }

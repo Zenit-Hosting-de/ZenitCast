@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,6 +63,60 @@ func TestWebhookIdempotencyRedisKey(t *testing.T) {
 	}
 	if !strings.HasPrefix(k1, "zc:webhook:idem:") {
 		t.Fatalf("unexpected prefix on key %q", k1)
+	}
+}
+
+func TestParseWebhookTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		raw      string
+		wantOK   bool
+		wantCode string
+	}{
+		{"valid exact", strconv.FormatInt(now.Unix(), 10), true, ""},
+		{"valid minus 5m", strconv.FormatInt(now.Add(-5*time.Minute).Unix(), 10), true, ""},
+		{"valid plus 5m", strconv.FormatInt(now.Add(5*time.Minute).Unix(), 10), true, ""},
+		{"expired past", strconv.FormatInt(now.Add(-5*time.Minute-time.Second).Unix(), 10), false, "expired_timestamp"},
+		{"expired future", strconv.FormatInt(now.Add(5*time.Minute+time.Second).Unix(), 10), false, "expired_timestamp"},
+		{"max int64 overflow", "9223372036854775807", false, "expired_timestamp"},
+		{"leading plus rejected", "+" + strconv.FormatInt(now.Unix(), 10), false, "invalid_timestamp"},
+		{"leading zero rejected", "0" + strconv.FormatInt(now.Unix(), 10), false, "invalid_timestamp"},
+		{"negative rejected", "-100", false, "invalid_timestamp"},
+		{"empty rejected", "", false, "invalid_timestamp"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, ok := parseWebhookTimestamp(tc.raw, now)
+			if ok != tc.wantOK || code != tc.wantCode {
+				t.Fatalf("parseWebhookTimestamp(%q) = (ok=%v, code=%q), want (ok=%v, code=%q)", tc.raw, ok, code, tc.wantOK, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestWebhookRateLimitIndependentOfDisableMediaRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+	s := &Server{
+		opts: Options{
+			DisableMediaRateLimit: true,
+			Now:                   func() time.Time { return now },
+		},
+	}
+	allowed := 0
+	denied := 0
+	for i := 0; i < webhookBurst+5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/webhooks/source-sync", nil)
+		req.RemoteAddr = "203.0.113.10:12345"
+		w := httptest.NewRecorder()
+		if s.allowWebhookRequest(w, req) {
+			allowed++
+		} else if w.Code == http.StatusTooManyRequests {
+			denied++
+		}
+	}
+	if allowed != webhookBurst || denied != 5 {
+		t.Fatalf("expected %d allowed and 5 denied despite DisableMediaRateLimit=true, got allowed=%d denied=%d", webhookBurst, allowed, denied)
 	}
 }
 

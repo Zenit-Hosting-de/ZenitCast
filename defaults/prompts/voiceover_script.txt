@@ -6,7 +6,8 @@ Schreibe ein prägnantes, natürlich sprechbares Voiceover-Skript für den Socia
 - Hinweis der Redaktion (falls vorhanden): siehe Feld „hint“ unter „Eingabedaten“.
 - Nutze keine Werkzeuge, lies und schreibe keine Dateien.
 - Nutze kurze, klare Sätze ohne Klammerbemerkungen, Emojis, Hashtags oder ausgeschriebene URLs.
-- Bleib konkret und ehrlich: keine Übertreibungen, keine unbelegten Superlative, keine erfundenen Fakten.
+- Bleib konkret und ehrlich: nutze konkrete Zahlen und belegte Fakten statt Adjektiven oder Superlativen, keine Übertreibungen und keine erfundenen Fakten.
+- Übernimm keine ungeprüften URLs aus dem beigefügten Kontext oder aus „linkUrl“ in das Skript oder den Alt-Text.
 - Gib zusätzlich einen sachlichen, barrierefreien Alt-Text bzw. ein kurzes Transkript zurück.
 - Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
   {

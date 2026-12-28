@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -48,7 +49,62 @@ const (
 	maxStyleImagesMultipartBytes = int64(brandstyle.MaxUploadImages*brandstyle.MaxUploadImageBytes + (2 << 20))
 )
 
-var presetIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	presetIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	styleHexColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	styleHashtagRe  = regexp.MustCompile(`^#?[\p{L}\p{N}_]+$`)
+	styleUploadSem  = make(chan struct{}, 2)
+)
+
+func validateBrandStyleProfile(p *domain.BrandStyleProfile) error {
+	if p == nil {
+		return invalid("profile", "Gib das zu speichernde Stil-Profil an.")
+	}
+	if utf8.RuneCountInString(p.VisualStyle) > 2000 || hasControlChar(p.VisualStyle) {
+		return invalid("profile.visualStyle", "Der Bildstil ist ungültig oder zu lang (max. 2000 Zeichen).")
+	}
+	if ar := strings.TrimSpace(p.PreferredAspectRatio); ar != "" && !validAspectRatios[ar] {
+		return invalid("profile.preferredAspectRatio", "Ungültiges Seitenverhältnis.")
+	}
+	if len(p.ColorPalette) > 12 {
+		return invalid("profile.colorPalette", "Es sind höchstens 12 Palettenfarben erlaubt.")
+	}
+	for _, c := range p.ColorPalette {
+		if !styleHexColorRe.MatchString(strings.TrimSpace(c)) {
+			return invalid("profile.colorPalette", "Alle Palettenfarben müssen das Format #RRGGBB haben.")
+		}
+	}
+	if p.ColorRoles != nil {
+		for _, c := range []string{p.ColorRoles.Background, p.ColorRoles.Surface, p.ColorRoles.Accent, p.ColorRoles.Text} {
+			if trimmed := strings.TrimSpace(c); trimmed != "" && !styleHexColorRe.MatchString(trimmed) {
+				return invalid("profile.colorRoles", "Alle Farbrollen müssen das Format #RRGGBB haben oder leer sein.")
+			}
+		}
+	}
+	if len(p.SignatureHashtags) > 30 {
+		return invalid("profile.signatureHashtags", "Es sind höchstens 30 Hashtags erlaubt.")
+	}
+	for _, tag := range p.SignatureHashtags {
+		if !styleHashtagRe.MatchString(strings.TrimSpace(tag)) {
+			return invalid("profile.signatureHashtags", "Hashtags dürfen nur Buchstaben, Ziffern und Unterstriche enthalten.")
+		}
+	}
+	if len(p.DoRules) > 20 || len(p.DontRules) > 20 {
+		return invalid("profile.doRules", "Es sind höchstens 20 Do-/Don't-Regeln erlaubt.")
+	}
+	for _, r := range append(append([]string(nil), p.DoRules...), p.DontRules...) {
+		if utf8.RuneCountInString(r) > 500 || hasControlChar(r) {
+			return invalid("profile.doRules", "Eine Stilregel ist ungültig oder zu lang (max. 500 Zeichen).")
+		}
+	}
+	if len(p.VisualElements) > 12 {
+		return invalid("profile.visualElements", "Es sind höchstens 12 visuelle Elemente erlaubt.")
+	}
+	if utf8.RuneCountInString(p.ImagePromptGuide) > 2000 || utf8.RuneCountInString(p.VideoPromptGuide) > 2000 {
+		return invalid("profile.imagePromptGuide", "Prompt-Leitfäden dürfen höchstens 2000 Zeichen lang sein.")
+	}
+	return nil
+}
 
 var validAspectRatios = map[string]bool{
 	"1:1":  true,
@@ -731,6 +787,16 @@ func (s *Server) importMediaStyleImages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	select {
+	case styleUploadSem <- struct{}{}:
+		defer func() { <-styleUploadSem }()
+	case <-r.Context().Done():
+		return
+	default:
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "Es laufen bereits mehrere Bild-Analysen. Bitte warte kurz.", nil)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxStyleImagesMultipartBytes)
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		s.fail(w, r, invalid("images", "Upload konnte nicht gelesen werden (max. 6 Bilder je 8 MiB)."))
@@ -742,16 +808,21 @@ func (s *Server) importMediaStyleImages(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 
-	headers := r.MultipartForm.File["images"]
+	totalFiles := 0
+	for _, list := range r.MultipartForm.File {
+		totalFiles += len(list)
+	}
+	if totalFiles > brandstyle.MaxUploadImages {
+		s.fail(w, r, invalid("images", fmt.Sprintf("Es sind höchstens %d Bilder gleichzeitig erlaubt.", brandstyle.MaxUploadImages)))
+		return
+	}
+	var headers []*multipart.FileHeader
+	headers = r.MultipartForm.File["images"]
 	if len(headers) == 0 {
 		headers = r.MultipartForm.File["image"]
 	}
 	if len(headers) == 0 {
 		s.fail(w, r, invalid("images", "Lade mindestens 1 Bild (PNG, JPEG oder WebP) hoch."))
-		return
-	}
-	if len(headers) > brandstyle.MaxUploadImages {
-		s.fail(w, r, invalid("images", fmt.Sprintf("Es sind höchstens %d Bilder gleichzeitig erlaubt.", brandstyle.MaxUploadImages)))
 		return
 	}
 
@@ -982,6 +1053,10 @@ func (s *Server) saveMediaStylePreset(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Profile == nil {
 		s.fail(w, r, invalid("profile", "Gib das zu speichernde Stil-Profil an."))
+		return
+	}
+	if err := validateBrandStyleProfile(in.Profile); err != nil {
+		s.fail(w, r, err)
 		return
 	}
 

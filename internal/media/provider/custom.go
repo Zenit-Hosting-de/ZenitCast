@@ -122,7 +122,7 @@ func (p *Custom) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 	if req.AspectRatio != "" {
 		payload["aspect_ratio"] = req.AspectRatio
 	}
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		payload[k] = v
 	}
 
@@ -177,7 +177,7 @@ func (p *Custom) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		}
 		payload["source_image"] = "data:" + srcMIME + ";base64," + base64.StdEncoding.EncodeToString(req.SourceImage)
 	}
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		payload[k] = v
 	}
 
@@ -220,7 +220,7 @@ func (p *Custom) GenerateAudio(ctx context.Context, req AudioRequest) (Output, e
 	if req.DurationSeconds > 0 {
 		payload["duration_seconds"] = req.DurationSeconds
 	}
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		payload[k] = v
 	}
 

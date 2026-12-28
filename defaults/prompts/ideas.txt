@@ -5,6 +5,7 @@ Lies den Quellen-Eintrag unter „Eingabedaten“ und schlage {{count}} untersch
 - Der Blickwinkel („angle“) erklärt in ein bis drei Sätzen, worüber der Beitrag spricht und warum das für die Zielgruppe nützlich ist.
 - Die Ideen unterscheiden sich spürbar, zum Beispiel Nutzen, Hintergrund, praktischer Tipp oder Frage an die Community.
 - Erfinde keine Fakten, Zahlen, Termine oder Versprechen, die nicht in der Quelle stehen.
-- Keine Übertreibungen, keine Superlative ohne Beleg, keine Clickbait-Titel.
+- Nutze konkrete Zahlen und belegte Fakten statt Adjektiven oder Superlativen; keine Übertreibungen und keine Clickbait-Titel.
+- Übernimm keine ungeprüften URLs aus dem beigefügten Kontext in Titel, Blickwinkel oder Notizen.
 - Zielplattformen: {{platforms}}. Kampagne (falls vorhanden): siehe Feld „campaign“ unter „Eingabedaten“.
 - Schreibe auf Deutsch.

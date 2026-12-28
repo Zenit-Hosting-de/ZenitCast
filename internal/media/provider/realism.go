@@ -180,45 +180,59 @@ func ValidVisualPreset(s string) bool {
 	}
 }
 
-// ExtractVisualPreset reads and validates params["visualPreset"], returning "" when absent or invalid.
+// ExtractVisualPreset reads and validates params["visualPreset"] (case-insensitive),
+// returning "" when absent or invalid.
 func ExtractVisualPreset(params map[string]any) string {
 	if len(params) == 0 {
 		return VisualPresetAuto
 	}
-	raw, ok := params[internalParamVisualPreset].(string)
-	if !ok {
-		return VisualPresetAuto
+	for k, v := range params {
+		if !strings.EqualFold(k, internalParamVisualPreset) {
+			continue
+		}
+		raw, ok := v.(string)
+		if !ok {
+			return VisualPresetAuto
+		}
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if !ValidVisualPreset(norm) {
+			return VisualPresetAuto
+		}
+		return norm
 	}
-	norm := strings.ToLower(strings.TrimSpace(raw))
-	if !ValidVisualPreset(norm) {
-		return VisualPresetAuto
-	}
-	return norm
+	return VisualPresetAuto
 }
 
-// ExtractReelMode reads params["reelMode"] as a bool.
+// ExtractReelMode reads params["reelMode"] (case-insensitive) as a bool.
 func ExtractReelMode(params map[string]any) bool {
 	if len(params) == 0 {
 		return false
 	}
-	v, ok := params[internalParamReelMode].(bool)
-	return ok && v
+	for k, v := range params {
+		if !strings.EqualFold(k, internalParamReelMode) {
+			continue
+		}
+		b, ok := v.(bool)
+		return ok && b
+	}
+	return false
 }
 
 // StripInternalParams returns a shallow copy of params without internal keys
-// ("visualPreset", "reelMode", and any "card*" or "brand*" keys) so external
-// AI providers never receive local renderer directives. It returns nil if
-// params is empty or contains only internal keys.
+// ("visualPreset", "reelMode", and any "card*" or "brand*" keys, matched
+// case-insensitively) so external AI providers never receive local renderer
+// directives. It returns nil if params is empty or contains only internal keys.
 func StripInternalParams(params map[string]any) map[string]any {
 	if len(params) == 0 {
 		return nil
 	}
 	out := maps.Clone(params)
-	delete(out, internalParamVisualPreset)
-	delete(out, internalParamReelMode)
 	for k := range out {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "card") || strings.HasPrefix(lk, "brand") {
+		if lk == strings.ToLower(internalParamVisualPreset) ||
+			lk == strings.ToLower(internalParamReelMode) ||
+			strings.HasPrefix(lk, "card") ||
+			strings.HasPrefix(lk, "brand") {
 			delete(out, k)
 		}
 	}

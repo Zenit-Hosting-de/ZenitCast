@@ -21,9 +21,9 @@ const (
 var (
 	reURLOrPlaceholder = regexp.MustCompile(`https?://\S+|\{\{[^}]*\}\}`)
 	reHashtag          = regexp.MustCompile(`#[\p{L}\p{N}_]+`)
-	reDecimalDotUnit   = regexp.MustCompile(`\b\d+\.(\d{1,2})[\s\x{00a0}\x{202f}]*(?:€|%|(?:EUR|GHz|MHz|Gbit/s|Mbit/s|GB|MB|TB|ms|Sek(?:unden)?|Min(?:uten)?)\b)`)
+	reDecimalDotUnit   = regexp.MustCompile(`\b\d+\.(\d{1,2})[\s\x{00a0}\x{202f}]*(?:€|%|(?:EUR|GHz|MHz|Gbit/s|Mbit/s|Gbit|Mbit|KiB|MiB|GiB|GB|MB|TB|ms|Sek(?:unden)?|Min(?:uten)?)\b)`)
 	reNoSpaceUnit      = regexp.MustCompile(`\d+(?:,\d+)?(?:%|€)`)
-	reAllCapsWord      = regexp.MustCompile(`\b[\p{Lu}]{3,}\b(:)?`)
+	reAllCapsWord      = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])([\p{Lu}]{3,}(:)?)(?:$|[^\p{L}\p{N}_])`)
 )
 
 // allowedAcronyms are standard technical, legal, and domain abbreviations that
@@ -33,7 +33,7 @@ var allowedAcronyms = map[string]bool{
 	"DDOS": true, "API": true, "URL": true, "SSL": true, "TLS": true,
 	"DNS": true, "FTP": true, "SFTP": true, "SSH": true, "FAQ": true,
 	"VPS": true, "VDS": true, "GBIT": true, "MBIT": true, "GHZ": true,
-	"MHZ": true, "UTC": true, "MESZ": true, "MEZ": true, "EUR": true,
+	"MHZ": true, "UTC": true, "MESZ": true, "MEZ": true, "CET": true, "CEST": true, "EUR": true,
 	"USD": true, "CTA": true, "SEO": true, "UTM": true, "HTTP": true,
 	"HTTPS": true, "JSON": true, "XML": true, "RSS": true, "HTML": true,
 	"CSS": true, "PDF": true, "PNG": true, "JPG": true, "JPEG": true,
@@ -51,6 +51,7 @@ var allowedAcronyms = map[string]bool{
 	"UUID": true, "MIME": true, "CORS": true, "CSRF": true, "OAUTH": true,
 	"SAML": true, "OIDC": true, "RBAC": true, "MFA": true, "TTL": true,
 	"IOPS": true, "LAN": true, "WAN": true, "IDE": true, "SDK": true,
+	"RGB": true, "SRV": true, "TTS": true, "SFX": true,
 }
 
 // CheckStyleRules checks text against the configured deterministic style rules
@@ -154,25 +155,33 @@ func HasEmDash(text string) bool {
 // placeholders and hashtags are ignored.
 func FindAllCapsLabels(text string) []string {
 	cleaned := stripURLsAndHashtags(text)
-	matches := reAllCapsWord.FindAllStringSubmatch(cleaned, -1)
 	seen := map[string]bool{}
 	var out []string
-	for _, m := range matches {
-		full := m[0]
+	// Advance step-by-step so adjacent uppercase words separated by a single
+	// space (like "JETZT SERVER MIETEN") are all inspected.
+	search := cleaned
+	for len(search) > 0 {
+		idx := reAllCapsWord.FindStringSubmatchIndex(search)
+		if idx == nil {
+			break
+		}
+		full := search[idx[2]:idx[3]]
+		hasColon := idx[4] >= 0 && idx[5] >= 0
 		word := strings.TrimSuffix(full, ":")
-		hasColon := m[1] == ":"
-		if allowedAcronyms[word] {
-			continue
+		if !allowedAcronyms[word] {
+			runeLen := utf8.RuneCountInString(word)
+			if (hasColon || runeLen >= 4) && !seen[full] {
+				seen[full] = true
+				out = append(out, full)
+			}
 		}
-		runeLen := utf8.RuneCountInString(word)
-		if !hasColon && runeLen < 4 {
-			continue
+		// Advance past the matched word itself, keeping the trailing delimiter
+		// available as the leading boundary for the next word.
+		next := idx[3]
+		if next <= 0 {
+			break
 		}
-		if seen[full] {
-			continue
-		}
-		seen[full] = true
-		out = append(out, full)
+		search = search[next:]
 	}
 	return out
 }

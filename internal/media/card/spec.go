@@ -2,6 +2,7 @@ package card
 
 import (
 	"image"
+	"regexp"
 	"strings"
 )
 
@@ -277,13 +278,13 @@ func statusLabel(kind string) string {
 
 func normalizeChangelogCategory(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "neu", "new", "added", "feature":
+	case "neu", "new", "added", "add", "feature", "feat":
 		return "Neu"
-	case "verbessert", "improved", "changed", "update", "perf":
+	case "verbessert", "improved", "improve", "changed", "change", "update", "perf", "performance", "optimiert", "optimized":
 		return "Verbessert"
-	case "behoben", "fixed", "fix", "bugfix":
+	case "behoben", "fixed", "fix", "bugfix", "resolved", "korrigiert":
 		return "Behoben"
-	case "sicherheit", "security", "sec":
+	case "sicherheit", "security", "sec", "patch", "cve":
 		return "Sicherheit"
 	default:
 		if trimmed := cleanSingleLine(raw, 20); trimmed != "" {
@@ -335,10 +336,22 @@ func defaultBadge(tpl, statusKind string) string {
 	}
 }
 
+var (
+	rePromptVersion    = regexp.MustCompile(`(?i)\b(v\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)\b`)
+	rePromptPrice      = regexp.MustCompile(`(?i)\b(ab\s+)?(\d{1,5}(?:[.,]\d{1,2})?\s*€)(?:\s*(?:/|pro)\s*(monat|jahr|std\.?|stunde|woche|tag|gb))?`)
+	rePromptMetric     = regexp.MustCompile(`(?i)(-?\d{1,4}(?:[.,]\d{1,2})?\s*(?:%|€))`)
+	rePromptPromoCode  = regexp.MustCompile(`(?i)\b(?:code|gutschein(?:code)?|rabattcode)\s*:?\s*([A-Z0-9][A-Z0-9_-]{2,24})\b`)
+	rePromptValidUntil = regexp.MustCompile(`(?i)\b(g(?:ü|ue)ltig\s+bis\s+[^\n,;]+|bis\s+\d{1,2}\.\d{1,2}\.\d{2,4})`)
+)
+
 // SpecFromPrompt builds a clean Spec from a plain-text prompt when no explicit
 // structured cardSpec is supplied. Multi-line prompts split into headline,
-// subline, and bullet highlights while preserving German characters.
+// subline, and bullet highlights while extracting structured fields for
+// changelog, hardware, pricing, and discount templates.
 func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
+	if r := []rune(prompt); len(r) > 4000 {
+		prompt = string(r[:4000])
+	}
 	tpl := NormalizeTemplate(templateHint)
 	if tpl == "" {
 		tpl = detectTemplateFromPrompt(prompt)
@@ -354,10 +367,7 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 			continue
 		}
 		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ") {
-			item := strings.TrimSpace(line[len("- "):])
-			if strings.HasPrefix(line, "• ") {
-				item = strings.TrimSpace(strings.TrimPrefix(line, "• "))
-			}
+			item := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "), "• "))
 			if item != "" {
 				bullets = append(bullets, item)
 			}
@@ -376,35 +386,168 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 			spec.Subline = strings.Join(contentLines[1:], "\n")
 		}
 	}
-	if len(bullets) > 0 {
-		spec.Highlights = bullets
-	}
-	if tpl == TemplateChangelog && len(bullets) > 0 {
-		entries := make([]ChangelogEntry, 0, len(bullets))
-		for _, b := range bullets {
-			cat, txt := splitCategoryPrefix(b)
-			entries = append(entries, ChangelogEntry{Category: cat, Text: txt})
+
+	switch tpl {
+	case TemplateChangelog:
+		if m := rePromptVersion.FindStringSubmatch(prompt); len(m) > 1 {
+			spec.Version = m[1]
 		}
-		spec.Entries = entries
-		spec.Highlights = nil
-	}
-	if tpl == TemplateQuote {
+		if len(bullets) > 0 {
+			entries := make([]ChangelogEntry, 0, len(bullets))
+			for _, b := range bullets {
+				cat, txt := splitCategoryPrefix(b)
+				entries = append(entries, ChangelogEntry{Category: cat, Text: txt})
+			}
+			spec.Entries = entries
+		}
+
+	case TemplateHardware:
+		var specs []SpecItem
+		var remaining []string
+		for _, item := range append(contentLines[min(len(contentLines), 1):], bullets...) {
+			if k, v, ok := strings.Cut(item, ":"); ok {
+				label := strings.TrimSpace(k)
+				val := strings.TrimSpace(v)
+				if label != "" && val != "" {
+					if strings.EqualFold(label, "standort") || strings.EqualFold(label, "location") {
+						spec.Location = val
+						continue
+					}
+					if len(specs) < 6 {
+						specs = append(specs, SpecItem{Label: label, Value: val})
+						continue
+					}
+				}
+			}
+			remaining = append(remaining, item)
+		}
+		if len(specs) > 0 {
+			spec.Specs = specs
+			spec.Subline = ""
+			if len(remaining) > 0 {
+				spec.Subline = remaining[0]
+			}
+		} else if len(bullets) > 0 {
+			spec.Highlights = bullets
+		}
+
+	case TemplatePricing:
+		var remainingBullets []string
+		for _, b := range bullets {
+			if spec.Price == "" {
+				if pm := rePromptPrice.FindStringSubmatch(b); len(pm) >= 3 {
+					spec.Price = strings.TrimSpace(pm[1] + pm[2])
+					if len(pm) >= 4 && pm[3] != "" {
+						spec.PriceUnit = "/ " + normalizePriceUnit(pm[3])
+					}
+					continue
+				}
+			}
+			if spec.PriceNote == "" {
+				lb := strings.ToLower(b)
+				if strings.Contains(lb, "mwst") || strings.Contains(lb, "kündbar") || strings.Contains(lb, "laufzeit") {
+					spec.PriceNote = b
+					continue
+				}
+			}
+			remainingBullets = append(remainingBullets, b)
+		}
+		if spec.Price == "" {
+			if pm := rePromptPrice.FindStringSubmatch(prompt); len(pm) >= 3 {
+				spec.Price = strings.TrimSpace(pm[1] + pm[2])
+				if len(pm) >= 4 && pm[3] != "" {
+					spec.PriceUnit = "/ " + normalizePriceUnit(pm[3])
+				}
+			}
+		}
+		spec.Highlights = remainingBullets
+
+	case TemplateDiscount:
+		var remainingBullets []string
+		for _, b := range bullets {
+			if spec.PromoCode == "" {
+				if cm := rePromptPromoCode.FindStringSubmatch(b); len(cm) > 1 {
+					spec.PromoCode = strings.ToUpper(cm[1])
+					continue
+				}
+			}
+			if spec.ValidUntil == "" {
+				if vm := rePromptValidUntil.FindStringSubmatch(b); len(vm) > 1 {
+					spec.ValidUntil = strings.TrimSpace(vm[1])
+					continue
+				}
+			}
+			remainingBullets = append(remainingBullets, b)
+		}
+		if spec.PromoCode == "" {
+			if cm := rePromptPromoCode.FindStringSubmatch(prompt); len(cm) > 1 {
+				spec.PromoCode = strings.ToUpper(cm[1])
+			}
+		}
+		if spec.ValidUntil == "" {
+			if vm := rePromptValidUntil.FindStringSubmatch(prompt); len(vm) > 1 {
+				spec.ValidUntil = strings.TrimSpace(vm[1])
+			}
+		}
+		if mm := rePromptMetric.FindStringSubmatch(prompt); len(mm) > 1 {
+			spec.MetricValue = strings.TrimSpace(mm[1])
+			for _, ln := range contentLines[min(len(contentLines), 1):] {
+				if strings.Contains(ln, spec.MetricValue) {
+					lbl := strings.TrimSpace(strings.Replace(ln, spec.MetricValue, "", 1))
+					if lbl != "" {
+						spec.MetricLabel = lbl
+					}
+					break
+				}
+			}
+		}
+		spec.Highlights = remainingBullets
+
+	case TemplateQuote:
 		spec.QuoteText = spec.Headline
 		if spec.Subline != "" {
 			spec.QuoteAuthor = cleanSingleLine(spec.Subline, 64)
 			spec.Subline = ""
 		}
+
+	default:
+		if len(bullets) > 0 {
+			spec.Highlights = bullets
+		}
 	}
+
 	spec.Normalize(TemplateSpotlight)
 	return spec
 }
 
+func normalizePriceUnit(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "monat":
+		return "Monat"
+	case "jahr":
+		return "Jahr"
+	case "std", "std.", "stunde":
+		return "Std."
+	case "woche":
+		return "Woche"
+	case "tag":
+		return "Tag"
+	case "gb":
+		return "GB"
+	default:
+		return raw
+	}
+}
+
 func splitCategoryPrefix(line string) (category, text string) {
-	if idx := strings.IndexByte(line, ':'); idx > 0 && idx <= 18 {
+	if idx := strings.IndexByte(line, ':'); idx > 0 && idx <= 20 {
 		prefix := strings.TrimSpace(line[:idx])
 		rest := strings.TrimSpace(line[idx+1:])
 		switch strings.ToLower(prefix) {
-		case "neu", "new", "verbessert", "improved", "behoben", "fixed", "sicherheit", "security":
+		case "neu", "new", "added", "add", "feature", "feat",
+			"verbessert", "improved", "improve", "changed", "change", "update", "perf", "performance", "optimiert", "optimized",
+			"behoben", "fixed", "fix", "bugfix", "resolved", "korrigiert",
+			"sicherheit", "security", "sec", "patch", "cve":
 			return normalizeChangelogCategory(prefix), rest
 		}
 	}

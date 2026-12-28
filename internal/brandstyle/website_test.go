@@ -13,8 +13,7 @@ import (
 func TestImportFromWebsite_ExtractsZenitTokens(t *testing.T) {
 	ogPNG := makeTestPNG(t, 1200, 630, color.RGBA{R: 14, G: 14, B: 17, A: 255})
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -164,5 +163,64 @@ func TestNormalizeCSSColorAndVarResolution(t *testing.T) {
 	}
 	if got := normalizeCSSColorToHex(props["--short"]); got != "#FFFFFF" {
 		t.Fatalf("got %q, want #FFFFFF", got)
+	}
+}
+
+func TestImportFromWebsite_BlocksCrossOriginCSSRedirect(t *testing.T) {
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css")
+		_, _ = w.Write([]byte(`:root { --accent: #123456; }`))
+	}))
+	defer evil.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><link rel="stylesheet" href="/redir.css"></head></html>`))
+		case "/redir.css":
+			http.Redirect(w, r, evil.URL+"/secret.css", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(Options{WebsiteHTTPClient: srv.Client()})
+	useVision := false
+	res, err := svc.ImportFromWebsite(context.Background(), WebsiteImportRequest{
+		URL:          srv.URL,
+		UseVision:    &useVision,
+		AllowPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("expected graceful warning on blocked CSS redirect, got err=%v", err)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("expected warning when cross-origin stylesheet redirect is blocked")
+	}
+	if res.Profile.ColorRoles != nil && res.Profile.ColorRoles.Accent == "#123456" {
+		t.Fatal("cross-origin redirected stylesheet must not be loaded")
+	}
+}
+
+func TestSanitizeWebsiteTextAndPropsCap(t *testing.T) {
+	if got := sanitizeWebsiteText("Hello\x00\x07World\n\tTest\xff", 50); got != "HelloWorld Test" {
+		t.Fatalf("unexpected sanitized text: %q", got)
+	}
+	var sb strings.Builder
+	for i := 0; i < maxWebsiteCSSProps+200; i++ {
+		sb.WriteString("--tok")
+		sb.WriteString(strings.Repeat("x", 1))
+		sb.WriteString(string(rune('a' + (i % 26))))
+		sb.WriteString("-")
+		sb.WriteRune(rune('0' + (i / 26 % 10)))
+		sb.WriteRune(rune('0' + (i / 260 % 10)))
+		sb.WriteRune(rune('0' + (i / 2600 % 10)))
+		sb.WriteString(": #112233; ")
+	}
+	props := extractCSSCustomProperties([]string{sb.String()})
+	if len(props) > maxWebsiteCSSProps {
+		t.Fatalf("props map exceeded cap %d: got %d", maxWebsiteCSSProps, len(props))
 	}
 }

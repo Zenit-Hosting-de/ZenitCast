@@ -38,22 +38,23 @@ func DetectAllowedImageMIME(data []byte) (string, error) {
 		return "", errors.New("leere Bilddatei")
 	}
 	if len(data) > MaxUploadImageBytes {
-		return "", fmt.Errorf("Bilddatei überschreitet das Limit von %d MiB", MaxUploadImageBytes>>20)
+		return "", fmt.Errorf("bilddatei überschreitet das Limit von %d MiB", MaxUploadImageBytes>>20)
 	}
 
-	// Explicitly reject SVG, HTML, XML, and script-bearing text payloads.
+	// Explicitly reject SVG, HTML, XML, and script-bearing text payloads/polyglots (4 KiB prefix).
 	prefix := bytes.TrimSpace(data)
-	if len(prefix) > 512 {
-		prefix = prefix[:512]
+	if len(prefix) > 4096 {
+		prefix = prefix[:4096]
 	}
 	lowerPrefix := strings.ToLower(string(prefix))
 	if strings.HasPrefix(lowerPrefix, "<svg") ||
 		strings.HasPrefix(lowerPrefix, "<?xml") ||
-		strings.HasPrefix(lowerPrefix, "<!doctype html") ||
-		strings.HasPrefix(lowerPrefix, "<html") ||
-		strings.HasPrefix(lowerPrefix, "<script") ||
-		strings.Contains(lowerPrefix, "<svg") {
-		return "", errors.New("SVG- und HTML-Dateien sind aus Sicherheitsgründen nicht erlaubt (nutze PNG, JPEG oder WebP)")
+		strings.HasPrefix(lowerPrefix, "<!doctype") ||
+		strings.Contains(lowerPrefix, "<svg") ||
+		strings.Contains(lowerPrefix, "<html") ||
+		strings.Contains(lowerPrefix, "<script") ||
+		strings.Contains(lowerPrefix, "<!doctype") {
+		return "", errors.New("svg- und HTML-Dateien sind aus Sicherheitsgründen nicht erlaubt (nutze PNG, JPEG oder WebP)")
 	}
 
 	// PNG signature: 89 50 4E 47 0D 0A 1A 0A
@@ -66,11 +67,15 @@ func DetectAllowedImageMIME(data []byte) (string, error) {
 	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
 		return "image/jpeg", nil
 	}
-	// WebP signature: "RIFF" <4 bytes> "WEBP"
-	if len(data) >= 12 &&
+	// WebP signature: "RIFF" <4 bytes> "WEBP" + valid chunk FOURCC ("VP8 ", "VP8L", "VP8X")
+	if len(data) >= 16 &&
 		string(data[0:4]) == "RIFF" &&
 		string(data[8:12]) == "WEBP" {
-		return "image/webp", nil
+		fourcc := string(data[12:16])
+		if fourcc == "VP8 " || fourcc == "VP8L" || fourcc == "VP8X" {
+			return "image/webp", nil
+		}
+		return "", errors.New("ungültiger WebP-Header (erwartet VP8, VP8L oder VP8X)")
 	}
 
 	return "", errors.New("nicht unterstütztes Bildformat (erlaubt sind nur PNG, JPEG und WebP)")

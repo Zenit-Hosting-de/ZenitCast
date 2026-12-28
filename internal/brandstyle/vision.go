@@ -214,6 +214,9 @@ func (v *visionClient) Analyze(ctx context.Context, req VisionRequest) (VisionRe
 
 	prompt := buildVisionPrompt(req, len(images))
 	client := v.clientForConfig(cfg)
+	if v.httpClient == nil {
+		defer client.CloseIdleConnections()
+	}
 
 	var rawText string
 	switch provider {

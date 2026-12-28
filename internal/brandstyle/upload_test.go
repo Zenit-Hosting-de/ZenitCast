@@ -67,21 +67,23 @@ func TestDetectAllowedImageMIME(t *testing.T) {
 		{"jpeg", jpegBytes, "image/jpeg", ""},
 		{"webp", webpBytes, "image/webp", ""},
 		{"empty", nil, "", "leere Bilddatei"},
-		{"svg_tag", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), "", "SVG"},
-		{"xml_svg", []byte(`<?xml version="1.0"?><svg width="10" height="10"></svg>`), "", "SVG"},
-		{"html_doctype", []byte(`<!DOCTYPE html><html><body>x</body></html>`), "", "SVG"},
-		{"html_tag", []byte(`   <html><head></head></html>`), "", "SVG"},
-		{"script_tag", []byte(`<script>alert(1)</script>`), "", "SVG"},
+		{"svg_tag", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), "", "svg"},
+		{"xml_svg", []byte(`<?xml version="1.0"?><svg width="10" height="10"></svg>`), "", "svg"},
+		{"html_doctype", []byte(`<!DOCTYPE html><html><body>x</body></html>`), "", "svg"},
+		{"html_tag", []byte(`   <html><head></head></html>`), "", "svg"},
+		{"script_tag", []byte(`<script>alert(1)</script>`), "", "svg"},
 		{"plain_text", []byte("just some text"), "", "nicht unterstütztes"},
 		{"gif_rejected", []byte("GIF89a\x01\x00\x01\x00"), "", "nicht unterstütztes"},
-		{"too_large", make([]byte, MaxUploadImageBytes+1), "", "Limit"},
+		{"bad_webp_fourcc", []byte("RIFF\x10\x00\x00\x00WEBPNOPE\x00\x00\x00\x00"), "", "WebP-Header"},
+		{"polyglot_svg_after_padding", append(bytes.Repeat([]byte{' '}, 1024), []byte(`<svg onload=alert(1)>`)...), "", "svg"},
+		{"too_large", make([]byte, MaxUploadImageBytes+1), "", "limit"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := DetectAllowedImageMIME(tc.data)
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantErr)) {
 					t.Fatalf("expected error containing %q, got (%q, %v)", tc.wantErr, got, err)
 				}
 				return
@@ -125,7 +127,7 @@ func TestImportFromImages(t *testing.T) {
 		_, err := svc.ImportFromImages(ctx, ImagesImportRequest{
 			Images: []UploadedImage{{Filename: "fake.png", Data: []byte(`<svg></svg>`)}},
 		})
-		if err == nil || !strings.Contains(err.Error(), "SVG") {
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "svg") {
 			t.Fatalf("expected SVG rejection error, got %v", err)
 		}
 	})

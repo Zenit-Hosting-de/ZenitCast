@@ -183,7 +183,12 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		registry = defaultRegistry(vault, cfg, communitySvc.DefaultDiscordPostOptions)
 	}
 
-	mediaPublicURLReady := kr != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.PublicURL)), "https://")
+	mediaPublicURLReady := false
+	if kr != nil {
+		if u, uerr := url.Parse(strings.TrimSpace(cfg.PublicURL)); uerr == nil && strings.EqualFold(u.Scheme, "https") && u.Host != "" {
+			mediaPublicURLReady = true
+		}
+	}
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{
 		Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
@@ -337,10 +342,10 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		},
 		Store:       st,
 		Insights:    insightsSvc,
-		LiveContext: &autopilotLiveContext{st: st, community: communitySvc},
+		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc},
 		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
 		Media:       &autopilotMedia{media: mediaSvc, cfg: cfgSvc, publicURL: cfg.PublicURL},
-		Scheduler:   &autopilotScheduler{rv: rv, sched: sched},
+		Scheduler:   &autopilotScheduler{st: st, pipe: pipe, rv: rv, sched: sched, mediaPublicURLReady: mediaPublicURLReady},
 		Logger:      log,
 	})
 
@@ -786,6 +791,24 @@ func waitForAutopilotDrafts(ctx context.Context, st draftWaitStore, postID uuid.
 type autopilotLiveContext struct {
 	st        *store.Store
 	community *community.Service
+	cfg       *settings.Service
+}
+
+func matchesStructuredContextTag(e domain.ContextEntry, needle string, isPromo bool) bool {
+	id := strings.ToLower(strings.TrimSpace(e.ID))
+	title := strings.ToLower(strings.TrimSpace(e.Title))
+	if isPromo {
+		if id == "promo" || id == "auto-promotionen" || id == "auto-promo" ||
+			strings.HasPrefix(id, "auto-promo-") || strings.HasPrefix(id, "promo-") ||
+			strings.HasPrefix(id, "voucher-") {
+			return true
+		}
+		return strings.Contains(title, "[promo]")
+	}
+	if id == needle || strings.HasPrefix(id, needle+"-") || strings.HasPrefix(id, "auto-"+needle) {
+		return true
+	}
+	return strings.Contains(title, "["+needle+"]")
 }
 
 func (l *autopilotLiveContext) HasLiveContext(ctx context.Context, tag string) (bool, error) {
@@ -796,11 +819,19 @@ func (l *autopilotLiveContext) HasLiveContext(ctx context.Context, tag string) (
 	now := time.Now().UTC()
 	isPromo := needle == "promo" || needle == "promotion" || needle == "rabatt" || needle == "discount"
 	if isPromo && l.community != nil {
+		requireBackend := false
+		if l.cfg != nil {
+			bc := l.cfg.Community().Backend
+			requireBackend = bc.Enabled && !bc.AllowLocalVouchers
+		}
 		vouchers, err := l.community.ListVouchers(ctx, true)
 		if err != nil {
 			return false, err
 		}
 		for _, v := range vouchers {
+			if requireBackend && strings.TrimSpace(v.ExternalSource) == "" {
+				continue
+			}
 			if v.IsAvailableAt(now) {
 				return true, nil
 			}
@@ -816,11 +847,7 @@ func (l *autopilotLiveContext) HasLiveContext(ctx context.Context, tag string) (
 				if !e.Active(now) {
 					continue
 				}
-				hay := strings.ToLower(e.ID + " " + e.Title + " " + e.Text)
-				if strings.Contains(hay, needle) {
-					return true, nil
-				}
-				if isPromo && (strings.Contains(hay, "rabatt") || strings.Contains(hay, "gutschein") || strings.Contains(hay, "aktion")) {
+				if matchesStructuredContextTag(e, needle, isPromo) {
 					return true, nil
 				}
 			}
@@ -880,7 +907,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	}
 	if m.cfg != nil {
 		mc := m.cfg.Media()
-		if mc.BrandStyle != nil {
+		if mc.Autopilot.UseImportedStyle && mc.BrandStyle != nil {
 			params["brandStyle"] = mc.BrandStyle
 		}
 		bc := m.cfg.Brand()
@@ -934,8 +961,24 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 }
 
 type autopilotScheduler struct {
-	rv    *review.Service
-	sched *schedule.Service
+	st                  *store.Store
+	pipe                *pipeline.Service
+	rv                  *review.Service
+	sched               *schedule.Service
+	mediaPublicURLReady bool
+}
+
+func isBlockingStyleWarning(code string) bool {
+	switch code {
+	case brand.WarningStyleEmoji,
+		brand.WarningStyleEmDash,
+		brand.WarningStyleAllCapsLabel,
+		brand.WarningStyleNumberFormat,
+		brand.WarningForbiddenPhrase:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *autopilotScheduler) ApproveAndSchedule(ctx context.Context, draftID uuid.UUID, autoApprove, autoSchedule bool, actor string) error {
@@ -943,6 +986,24 @@ func (s *autopilotScheduler) ApproveAndSchedule(ctx context.Context, draftID uui
 		return nil
 	}
 	if autoApprove {
+		if s.st != nil && s.pipe != nil {
+			d, err := s.st.GetDraft(ctx, draftID)
+			if err != nil {
+				return err
+			}
+			warnings := s.pipe.ValidateWithOptions(ctx, d, pipeline.ValidateOptions{
+				MediaPublicURLReady: s.mediaPublicURLReady,
+			})
+			var blocked []string
+			for _, w := range warnings {
+				if isBlockingStyleWarning(w.Code) {
+					blocked = append(blocked, w.Code)
+				}
+			}
+			if len(blocked) > 0 {
+				return fmt.Errorf("automatische Freigabe blockiert (Stilregel-Warnungen: %s)", strings.Join(blocked, ", "))
+			}
+		}
 		if _, err := s.rv.Approve(ctx, draftID, actor, "Automatisch freigegeben vom Tages-Autopilot."); err != nil {
 			return err
 		}

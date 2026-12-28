@@ -92,6 +92,11 @@ func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Outpu
 		theme.Domain = bd
 	}
 
+	// Cap prompt runes before parsing to guard against oversized CPU input.
+	if r := []rune(req.Prompt); len(r) > 4000 {
+		req.Prompt = string(r[:4000])
+	}
+
 	templateHint := paramString(req.Params, "cardTemplate")
 	var spec card.Spec
 	if rawSpec, ok := req.Params["cardSpec"]; ok && rawSpec != nil {
@@ -114,8 +119,22 @@ func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Outpu
 		spec.AspectRatio = req.AspectRatio
 	}
 
-	// Optional hybrid background image.
+	// Optional hybrid background image (dimension- and size-guarded against decompression bombs).
 	if len(req.SourceImage) > 0 && spec.BackgroundImage == nil {
+		const (
+			maxSourceImageDim    = 8192
+			maxSourceImagePixels = 40_000_000
+		)
+		if int64(len(req.SourceImage)) > DefaultMaxImageBytes {
+			return Output{}, newProviderError(s.ID(), 0, "source background image exceeds size limit", ErrMediaTooLarge)
+		}
+		imgCfg, _, err := image.DecodeConfig(bytes.NewReader(req.SourceImage))
+		if err != nil {
+			return Output{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background config: %v", err), ErrInvalidResponse)
+		}
+		if imgCfg.Width <= 0 || imgCfg.Height <= 0 || imgCfg.Width > maxSourceImageDim || imgCfg.Height > maxSourceImageDim || int64(imgCfg.Width)*int64(imgCfg.Height) > maxSourceImagePixels {
+			return Output{}, newProviderError(s.ID(), 0, "source background image dimensions exceed limit", ErrInvalidResponse)
+		}
 		img, _, err := image.Decode(bytes.NewReader(req.SourceImage))
 		if err != nil {
 			return Output{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background image: %v", err), ErrInvalidResponse)

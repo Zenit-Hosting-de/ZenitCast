@@ -179,7 +179,7 @@ func (p *ElevenLabs) generateSFX(ctx context.Context, baseURL string, req AudioR
 	if req.DurationSeconds > 0 {
 		payload["duration_seconds"] = req.DurationSeconds
 	}
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		payload[k] = v
 	}
 

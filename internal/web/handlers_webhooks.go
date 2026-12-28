@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,11 +51,37 @@ type sourceSyncWebhookPayload struct {
 	Timestamp string `json:"timestamp"`
 }
 
+var reCanonicalUnixTS = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+
+func (s *Server) webhookClientIP(r *http.Request) string {
+	if s.opts.Auth != nil {
+		if ip := strings.TrimSpace(s.opts.Auth.ClientIP(r)); ip != "" {
+			return "ip:" + ip
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return "ip:" + host
+	}
+	if addr := strings.TrimSpace(r.RemoteAddr); addr != "" {
+		return "ip:" + addr
+	}
+	return "ip:unknown"
+}
+
 func (s *Server) allowWebhookRequest(w http.ResponseWriter, r *http.Request) bool {
 	s.webhookLimitOnce.Do(func() {
 		s.webhookLimiter = newMediaLimiter(webhookRatePerMin, webhookBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 	})
-	return s.allowMediaRequest(w, r, s.webhookLimiter)
+	now := time.Now().UTC()
+	if s.opts.Now != nil {
+		now = s.now()
+	}
+	if ok, retrySec := s.webhookLimiter.allow(s.webhookClientIP(r), now); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "Zu viele Anfragen. Bitte warte einen Moment und versuche es erneut.", nil)
+		return false
+	}
+	return true
 }
 
 func (s *Server) sourceWebhookSecret(ctx context.Context) (string, error) {
@@ -96,6 +124,22 @@ func normalizeWebhookMatchURL(raw string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
 }
 
+func parseWebhookTimestamp(tsRaw string, now time.Time) (code, msg string, ok bool) {
+	tsRaw = strings.TrimSpace(tsRaw)
+	if !reCanonicalUnixTS.MatchString(tsRaw) {
+		return "invalid_timestamp", "Fehlender oder ungültiger X-ZenitCast-Timestamp Header.", false
+	}
+	tsUnix, err := strconv.ParseInt(tsRaw, 10, 64)
+	if err != nil || tsUnix <= 0 {
+		return "invalid_timestamp", "Fehlender oder ungültiger X-ZenitCast-Timestamp Header.", false
+	}
+	tsTime := time.Unix(tsUnix, 0).UTC()
+	if tsTime.Before(now.Add(-webhookReplayWindow)) || tsTime.After(now.Add(webhookReplayWindow)) {
+		return "expired_timestamp", "Der Zeitstempel liegt außerhalb des zulässigen Zeitfensters.", false
+	}
+	return "", "", true
+}
+
 func (s *Server) sourceSyncWebhook(w http.ResponseWriter, r *http.Request) {
 	if !s.allowWebhookRequest(w, r) {
 		return
@@ -124,19 +168,8 @@ func (s *Server) sourceSyncWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tsRaw := strings.TrimSpace(r.Header.Get("X-ZenitCast-Timestamp"))
-	tsUnix, err := strconv.ParseInt(tsRaw, 10, 64)
-	if err != nil || tsUnix <= 0 {
-		writeErr(w, http.StatusUnauthorized, "invalid_timestamp", "Fehlender oder ungültiger X-ZenitCast-Timestamp Header.", nil)
-		return
-	}
-	now := s.now()
-	tsTime := time.Unix(tsUnix, 0).UTC()
-	diff := now.Sub(tsTime)
-	if diff < 0 {
-		diff = -diff
-	}
-	if diff > webhookReplayWindow {
-		writeErr(w, http.StatusUnauthorized, "expired_timestamp", "Der Zeitstempel liegt außerhalb des zulässigen Zeitfensters.", nil)
+	if code, msg, ok := parseWebhookTimestamp(tsRaw, s.now()); !ok {
+		writeErr(w, http.StatusUnauthorized, code, msg, nil)
 		return
 	}
 
@@ -200,7 +233,9 @@ func (s *Server) sourceSyncWebhook(w http.ResponseWriter, r *http.Request) {
 
 	sources, err := s.st.ListSources(r.Context())
 	if err != nil {
-		_ = s.opts.Redis.Del(r.Context(), idemRedisKey).Err()
+		delCtx, delCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.opts.Redis.Del(delCtx, idemRedisKey).Err()
+		delCancel()
 		s.fail(w, r, err)
 		return
 	}

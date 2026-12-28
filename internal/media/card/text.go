@@ -200,9 +200,15 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 	var lines []string
 	truncated := false
 	for pIdx, para := range paragraphs {
+		if len(lines) >= maxLines {
+			if strings.TrimSpace(para) != "" {
+				truncated = true
+			}
+			break
+		}
 		words := strings.Fields(para)
 		if len(words) == 0 {
-			if pIdx > 0 && len(lines) < maxLines && len(lines) > 0 {
+			if pIdx > 0 && len(lines) > 0 && len(lines) < maxLines-1 {
 				lines = append(lines, "")
 			}
 			continue
@@ -228,7 +234,7 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 					continue
 				}
 				lines = append(lines, cur)
-				if len(lines) == maxLines {
+				if len(lines) >= maxLines {
 					truncated = true
 					break
 				}
@@ -243,7 +249,7 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 		}
 		if cur != "" {
 			lines = append(lines, cur)
-			if len(lines) == maxLines && pIdx < len(paragraphs)-1 {
+			if len(lines) >= maxLines && pIdx < len(paragraphs)-1 {
 				// Check if any non-empty paragraph remains.
 				for _, rem := range paragraphs[pIdx+1:] {
 					if strings.TrimSpace(rem) != "" {
@@ -334,6 +340,9 @@ func splitByRunes(face font.Face, s string, maxWidth int) []string {
 
 func fitEllipsis(face font.Face, s string, maxWidth int) string {
 	s = strings.TrimRight(s, " ")
+	if s == "" || maxWidth <= 0 {
+		return ""
+	}
 	if measureText(face, s) <= maxWidth {
 		return s
 	}
@@ -348,12 +357,28 @@ func fitEllipsis(face font.Face, s string, maxWidth int) string {
 }
 
 // fitFace returns a font.Face sized at startSize down to minSize so text fits
-// within maxWidth on a single line.
+// within maxWidth on a single line. Both bounds and iterations are capped to
+// prevent excessive font allocations.
 func fitFace(f fontLoader, text string, maxWidth int, startSize, minSize, step float64) font.Face {
+	if startSize > 256 {
+		startSize = 256
+	}
+	if startSize < 8 {
+		startSize = 8
+	}
+	if minSize < 8 {
+		minSize = 8
+	}
+	if minSize > startSize {
+		minSize = startSize
+	}
 	if step <= 0 {
 		step = 2
 	}
-	for sz := startSize; sz >= minSize; sz -= step {
+	const maxIters = 200
+	iters := 0
+	for sz := startSize; sz >= minSize && iters < maxIters; sz -= step {
+		iters++
 		face := f(sz)
 		if measureText(face, text) <= maxWidth {
 			return face

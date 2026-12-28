@@ -494,6 +494,17 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
         margin-block-start: var(--space-1);
       }
 
+      .studio-disclosure-form {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+        min-inline-size: 0;
+      }
+
+      .studio-disclosure-form input[type='file'] {
+        max-inline-size: 100%;
+      }
+
       .studio-req-grid {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -867,7 +878,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   title="Screenshots / Bilder hochladen (Vision-KI)"
                   summary="1–6 PNG-, JPEG- oder WebP-Bilder analysieren (max. 8 MiB je Bild)"
                 >
-                  <div class="app-form">
+                  <div class="app-form studio-disclosure-form">
                     <z-field
                       label="Screenshots oder Referenzbilder"
                       for="style-upload-images"
@@ -906,7 +917,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   title="Website &amp; Design-Tokens importieren"
                   summary="CSS-Variablen, Schriften, theme-color und og:image einer Website auslesen"
                 >
-                  <div class="app-form">
+                  <div class="app-form studio-disclosure-form">
                     <z-field
                       label="Website-URL"
                       for="style-import-url"
@@ -940,7 +951,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   title="Manueller Stil-Import (Beispiel-Captions)"
                   summary="Ohne Konto-Zugriff eigene Texte analysieren"
                 >
-                  <div class="app-form">
+                  <div class="app-form studio-disclosure-form">
                     <z-field
                       label="Beispiel-Captions"
                       for="style-manual-captions"
@@ -983,7 +994,14 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
             </z-panel>
 
             <z-panel title="Stil-Presets &amp; JSON-Austausch" headingLevel="2">
-              <div class="app-content">
+              <div class="app-content studio-disclosure-form">
+                @if (presetsRes.error()) {
+                  <app-load-error
+                    title="Stil-Presets konnten nicht geladen werden"
+                    [error]="presetsRes.error()"
+                    (retry)="presetsRes.reload()"
+                  />
+                }
                 @if (presetError()) {
                   <z-alert role="alert" status="danger" icon="error" title="Preset-Fehler">
                     {{ presetError() }}
@@ -2350,6 +2368,7 @@ export class StudioPage implements OnInit {
   protected readonly settingsData = computed(() => resourceValue(this.settingsRes));
 
   // Style import & editor state
+  private importGeneration = 0;
   protected readonly selectedAccountId = signal('');
   protected readonly importLimit = signal(12);
   protected readonly useVision = signal(true);
@@ -2587,6 +2606,13 @@ export class StudioPage implements OnInit {
 
   protected changeTab(next: string): void {
     if (VALID_TABS.has(next as StudioTab)) {
+      this.importError.set('');
+      this.importWarnings.set([]);
+      this.importVisionError.set('');
+      this.presetError.set('');
+      this.styleSaveError.set('');
+      this.settingsError.set('');
+      this.providerError.set('');
       this.tab.set(next as StudioTab);
     }
   }
@@ -2672,6 +2698,7 @@ export class StudioPage implements OnInit {
     if (!accountId || this.importing()) {
       return;
     }
+    const gen = ++this.importGeneration;
     this.importing.set(true);
     this.importError.set('');
     this.importWarnings.set([]);
@@ -2684,20 +2711,76 @@ export class StudioPage implements OnInit {
         styleNotes: notes || undefined,
         useVision: this.styleState()?.visionReady ? this.useVision() : false,
       });
+      if (gen !== this.importGeneration) {
+        return;
+      }
       this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Markenstil analysiert. Prüfe die Vorschau und speichere sie.');
     } catch (err) {
+      if (gen !== this.importGeneration) {
+        return;
+      }
       const msg = actionErrorMessage(err);
       this.importError.set(msg);
       this.toast.error(msg);
     } finally {
-      this.importing.set(false);
+      if (gen === this.importGeneration) {
+        this.importing.set(false);
+      }
     }
   }
 
   protected onUploadFilesSelected(event: Event): void {
     const input = event.target as HTMLInputElement | null;
-    const files = input?.files ? Array.from(input.files).slice(0, 6) : [];
+    const files = input?.files ? Array.from(input.files) : [];
+    if (files.length === 0) {
+      this.selectedUploadFiles.set([]);
+      return;
+    }
+    if (files.length > 6) {
+      this.selectedUploadFiles.set([]);
+      this.importError.set(
+        `Zu viele Dateien ausgewählt (${files.length}). Maximal 6 Bilder sind erlaubt.`,
+      );
+      if (input) {
+        input.value = '';
+      }
+      return;
+    }
+    const allowedExt = /\.(png|jpe?g|webp)$/i;
+    const allowedMime = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    const maxBytes = 8 * 1024 * 1024;
+    for (const file of files) {
+      if (file.size <= 0) {
+        this.selectedUploadFiles.set([]);
+        this.importError.set(`„${file.name}“ ist leer (0 Bytes).`);
+        if (input) {
+          input.value = '';
+        }
+        return;
+      }
+      if (file.size > maxBytes) {
+        this.selectedUploadFiles.set([]);
+        this.importError.set(`„${file.name}“ überschreitet das Limit von 8 MiB.`);
+        if (input) {
+          input.value = '';
+        }
+        return;
+      }
+      const mimeOk = file.type ? allowedMime.has(file.type.toLowerCase()) : false;
+      const extOk = allowedExt.test(file.name);
+      if (!mimeOk && !extOk) {
+        this.selectedUploadFiles.set([]);
+        this.importError.set(
+          `„${file.name}“ wird nicht unterstützt. Erlaubt sind nur PNG, JPEG und WebP.`,
+        );
+        if (input) {
+          input.value = '';
+        }
+        return;
+      }
+    }
+    this.importError.set('');
     this.selectedUploadFiles.set(files);
   }
 
@@ -2706,6 +2789,7 @@ export class StudioPage implements OnInit {
     if (files.length === 0 || this.importing()) {
       return;
     }
+    const gen = ++this.importGeneration;
     this.importing.set(true);
     this.importError.set('');
     this.importWarnings.set([]);
@@ -2716,14 +2800,22 @@ export class StudioPage implements OnInit {
         styleNotes: notes || undefined,
         useVision: this.styleState()?.visionReady ? this.useVision() : false,
       });
+      if (gen !== this.importGeneration) {
+        return;
+      }
       this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Bilder analysiert. Prüfe die Vorschau und speichere sie.');
     } catch (err) {
+      if (gen !== this.importGeneration) {
+        return;
+      }
       const msg = actionErrorMessage(err);
       this.importError.set(msg);
       this.toast.error(msg);
     } finally {
-      this.importing.set(false);
+      if (gen === this.importGeneration) {
+        this.importing.set(false);
+      }
     }
   }
 
@@ -2732,6 +2824,7 @@ export class StudioPage implements OnInit {
     if (!url || this.importing()) {
       return;
     }
+    const gen = ++this.importGeneration;
     this.importing.set(true);
     this.importError.set('');
     this.importWarnings.set([]);
@@ -2742,14 +2835,22 @@ export class StudioPage implements OnInit {
         styleNotes: notes || undefined,
         useVision: this.styleState()?.visionReady ? this.useVision() : false,
       });
+      if (gen !== this.importGeneration) {
+        return;
+      }
       this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Website-Design-Tokens importiert. Prüfe die Vorschau.');
     } catch (err) {
+      if (gen !== this.importGeneration) {
+        return;
+      }
       const msg = actionErrorMessage(err);
       this.importError.set(msg);
       this.toast.error(msg);
     } finally {
-      this.importing.set(false);
+      if (gen === this.importGeneration) {
+        this.importing.set(false);
+      }
     }
   }
 
@@ -2762,6 +2863,7 @@ export class StudioPage implements OnInit {
     if (this.importing()) {
       return;
     }
+    const gen = ++this.importGeneration;
     this.importing.set(true);
     this.importError.set('');
     this.importWarnings.set([]);
@@ -2772,14 +2874,22 @@ export class StudioPage implements OnInit {
         manualCaptions: captions,
         styleNotes: notes || undefined,
       });
+      if (gen !== this.importGeneration) {
+        return;
+      }
       this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Beispiel-Captions analysiert. Prüfe die Vorschau.');
     } catch (err) {
+      if (gen !== this.importGeneration) {
+        return;
+      }
       const msg = actionErrorMessage(err);
       this.importError.set(msg);
       this.toast.error(msg);
     } finally {
-      this.importing.set(false);
+      if (gen === this.importGeneration) {
+        this.importing.set(false);
+      }
     }
   }
 
@@ -2797,6 +2907,8 @@ export class StudioPage implements OnInit {
   }
 
   protected applyPreset(preset: BrandStylePreset): void {
+    this.importGeneration++;
+    this.importing.set(false);
     this.applyImportedStyle(preset.profile);
     this.toast.success(`Preset „${preset.name}“ in die Vorschau geladen.`);
   }
@@ -2890,6 +3002,7 @@ export class StudioPage implements OnInit {
     field: K,
     value: BrandStyleProfile[K],
   ): void {
+    this.importGeneration++;
     this.styleDraft.update((cur) => (cur ? { ...cur, [field]: value } : cur));
     this.hasUnsavedStylePreview.set(true);
   }

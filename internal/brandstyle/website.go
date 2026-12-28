@@ -30,6 +30,11 @@ const (
 	MaxWebsiteCSSFiles = 3
 	// WebsiteFetchTimeout bounds each website/CSS request.
 	WebsiteFetchTimeout = 15 * time.Second
+
+	maxWebsiteStyleTags = 64
+	maxWebsiteLinkTags  = 256
+	maxWebsiteMetaTags  = 256
+	maxWebsiteCSSProps  = 2048
 )
 
 // WebsiteImportRequest requests extracting design tokens and visual brand signals
@@ -53,12 +58,12 @@ var (
 	googleFontParamRe = regexp.MustCompile(`(?i)family=([^&]+)`)
 )
 
-// newWebsiteHTTPClient creates an SSRF-guarded HTTP client respecting allowPrivate.
-func newWebsiteHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+func newWebsiteHTTPClientWithPolicy(timeout time.Duration, allowPrivate, sameOriginRedirects bool) *http.Client {
 	if timeout <= 0 {
 		timeout = WebsiteFetchTimeout
 	}
 	tr := &http.Transport{
+		DisableCompression:    true,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          10,
 		IdleConnTimeout:       30 * time.Second,
@@ -83,12 +88,64 @@ func newWebsiteHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if req.URL.Scheme != "https" && req.URL.Scheme != "http" {
 				return errors.New("nur HTTP(S)-Weiterleitungen sind erlaubt")
 			}
+			if req.URL.User != nil {
+				return errors.New("weiterleitungen mit eingebetteten Zugangsdaten sind nicht erlaubt")
+			}
 			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-				return errors.New("Weiterleitung von HTTPS auf HTTP ist nicht erlaubt")
+				return errors.New("weiterleitung von HTTPS auf HTTP ist nicht erlaubt")
+			}
+			if sameOriginRedirects && len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+				return errors.New("weiterleitung zu einer anderen Origin ist nicht erlaubt")
 			}
 			return nil
 		},
 	}
+}
+
+func sanitizeWebsiteText(raw string, maxRunes int) string {
+	s := strings.ToValidUTF8(raw, "")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if maxRunes > 0 {
+		rs := []rune(s)
+		if len(rs) > maxRunes {
+			return strings.TrimSpace(string(rs[:maxRunes]))
+		}
+	}
+	return s
+}
+
+func wrapSameOriginRedirectClient(base *http.Client) *http.Client {
+	if base == nil {
+		return newWebsiteHTTPClientWithPolicy(WebsiteFetchTimeout, false, true)
+	}
+	cp := *base
+	prevCheck := base.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if prevCheck != nil {
+			if err := prevCheck(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("zu viele Weiterleitungen")
+		}
+		if req.URL.User != nil {
+			return errors.New("weiterleitungen mit eingebetteten Zugangsdaten sind nicht erlaubt")
+		}
+		if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+			return errors.New("weiterleitung zu einer anderen Origin ist nicht erlaubt")
+		}
+		return nil
+	}
+	return &cp
 }
 
 // ImportFromWebsite fetches a website's HTML and up to 3 same-origin stylesheets,
@@ -105,20 +162,26 @@ func (s *Service) ImportFromWebsite(ctx context.Context, req WebsiteImportReques
 	}
 
 	client := s.websiteClient
+	var cssClient *http.Client
 	if client == nil {
-		client = newWebsiteHTTPClient(WebsiteFetchTimeout, req.AllowPrivate)
+		client = newWebsiteHTTPClientWithPolicy(WebsiteFetchTimeout, req.AllowPrivate, false)
+		cssClient = newWebsiteHTTPClientWithPolicy(WebsiteFetchTimeout, req.AllowPrivate, true)
+		defer client.CloseIdleConnections()
+		defer cssClient.CloseIdleConnections()
+	} else {
+		cssClient = wrapSameOriginRedirectClient(client)
 	}
 
 	warnings := make([]string, 0)
 	htmlBytes, finalURL, err := fetchWebsiteBytes(ctx, client, parsedURL.String(), MaxWebsiteHTMLBytes, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5")
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Website konnte nicht abgerufen werden: %s", sanitizeErrorForLog(err))
+		return ImportResult{}, fmt.Errorf("website konnte nicht abgerufen werden: %s", sanitizeErrorForLog(err))
 	}
-	htmlStr := string(htmlBytes)
+	htmlStr := strings.ToValidUTF8(string(htmlBytes), "")
 
-	// Extract inline <style> blocks.
+	// Extract inline <style> blocks (capped).
 	cssChunks := make([]string, 0, MaxWebsiteCSSFiles+4)
-	for _, m := range styleTagRe.FindAllStringSubmatch(htmlStr, -1) {
+	for _, m := range styleTagRe.FindAllStringSubmatch(htmlStr, maxWebsiteStyleTags) {
 		if len(m) > 1 && strings.TrimSpace(m[1]) != "" {
 			cssChunks = append(cssChunks, m[1])
 		}
@@ -141,7 +204,7 @@ func (s *Service) ImportFromWebsite(ctx context.Context, req WebsiteImportReques
 		fontFamilies = append(fontFamilies, clean)
 	}
 
-	for _, tag := range linkTagRe.FindAllString(htmlStr, -1) {
+	for _, tag := range linkTagRe.FindAllString(htmlStr, maxWebsiteLinkTags) {
 		attrs := parseHTMLAttrs(tag)
 		rel := strings.ToLower(attrs["rel"])
 		href := strings.TrimSpace(html.UnescapeString(attrs["href"]))
@@ -171,21 +234,21 @@ func (s *Service) ImportFromWebsite(ctx context.Context, req WebsiteImportReques
 	}
 
 	for _, cssURL := range sheetURLs {
-		cssBytes, _, err := fetchWebsiteBytes(ctx, client, cssURL, MaxWebsiteCSSBytes, "text/css,*/*;q=0.5")
+		cssBytes, _, err := fetchWebsiteBytes(ctx, cssClient, cssURL, MaxWebsiteCSSBytes, "text/css,*/*;q=0.5")
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("Stylesheet %s konnte nicht geladen werden.", cssURL))
 			continue
 		}
-		cssChunks = append(cssChunks, string(cssBytes))
+		cssChunks = append(cssChunks, strings.ToValidUTF8(string(cssBytes), ""))
 	}
 
 	// Parse meta tags (theme-color, og:image, twitter:image, description, color-scheme).
 	var themeColor, ogImageURL, pageTitle, metaDesc, colorScheme string
-	for _, tag := range metaTagRe.FindAllString(htmlStr, -1) {
+	for _, tag := range metaTagRe.FindAllString(htmlStr, maxWebsiteMetaTags) {
 		attrs := parseHTMLAttrs(tag)
 		name := strings.ToLower(strings.TrimSpace(attrs["name"]))
 		prop := strings.ToLower(strings.TrimSpace(attrs["property"]))
-		content := strings.TrimSpace(html.UnescapeString(attrs["content"]))
+		content := sanitizeWebsiteText(html.UnescapeString(attrs["content"]), 500)
 		if content == "" {
 			continue
 		}
@@ -446,14 +509,14 @@ func fetchWebsiteBytes(ctx context.Context, client *http.Client, rawURL string, 
 		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, nil, fmt.Errorf("Antwort überschreitet %d Bytes", maxBytes)
+		return nil, nil, fmt.Errorf("antwort überschreitet %d Bytes", maxBytes)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, nil, fmt.Errorf("Antwort überschreitet %d Bytes", maxBytes)
+		return nil, nil, fmt.Errorf("antwort überschreitet %d Bytes", maxBytes)
 	}
 	final := resp.Request.URL
 	if final == nil {
@@ -482,15 +545,20 @@ func parseHTMLAttrs(tag string) map[string]string {
 func extractCSSCustomProperties(chunks []string) map[string]string {
 	out := make(map[string]string)
 	for _, css := range chunks {
-		for _, m := range cssCustomPropRe.FindAllStringSubmatch(css, -1) {
+		if len(out) >= maxWebsiteCSSProps {
+			break
+		}
+		for _, m := range cssCustomPropRe.FindAllStringSubmatch(css, maxWebsiteCSSProps) {
 			name := strings.ToLower(strings.TrimSpace(m[1]))
-			val := strings.TrimSpace(m[2])
-			val = strings.TrimSpace(strings.TrimSuffix(val, "!important"))
+			val := sanitizeWebsiteText(strings.TrimSuffix(strings.TrimSpace(m[2]), "!important"), 200)
 			if name == "" || val == "" {
 				continue
 			}
 			// Prefer the first declared value (typically :root tokens).
 			if _, exists := out[name]; !exists {
+				if len(out) >= maxWebsiteCSSProps {
+					break
+				}
 				out[name] = val
 			}
 		}
@@ -543,7 +611,7 @@ func normalizeCSSColorToHex(raw string) string {
 }
 
 func cleanFontFamily(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := sanitizeWebsiteText(raw, 120)
 	if s == "" {
 		return ""
 	}

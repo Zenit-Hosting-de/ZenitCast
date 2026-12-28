@@ -21,7 +21,7 @@ Erstelle einen präzisen, regietauglichen (director-grade), fotorealistischen un
   - Ergänze einen dezenten, realistischen Umgebungsgeräusch-Hinweis (ambient sound cue), z. B. Raumton, gedämpftes Tippen, Wind oder Straßenatmosphäre.
   - Setze „durationSeconds“ auf `6` (oder `8` für aufwendigere Bewegung), sofern ein gewünschtes Voiceover keine andere realistische Sprechdauer vorgibt.
 - Fülle „negativePrompt“ IMMER mit gezielten Anti-KI-Artefakt-Begriffen, z. B.: `plastic skin, waxy texture, CGI gloss, deformed hands, extra fingers, flickering textures, garbled text, watermark` (für Videos zusätzlich z. B. `morphing faces, jittery camera artifacts, melted limbs`).
-- Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion oder der visuelle Markenstil (Text-Overlays/Typografie) das nicht ausdrücklich vorsieht.
+- Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion oder der visuelle Markenstil (Text-Overlays/Typografie) das nicht ausdrücklich vorsieht. Übernimm niemals ungeprüfte URLs aus dem beigefügten Kontext oder aus „linkUrl“ in Text-Overlays oder Bildbeschreibungen.
 - Schreibe einen sachlichen, barrierefreien Alt-Text in {{language}}, der den Bild- bzw. Videoinhalt prägnant beschreibt.
 - Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
   {

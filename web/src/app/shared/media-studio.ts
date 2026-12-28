@@ -1163,9 +1163,13 @@ function formatFileSize(bytes: number): string {
                 @if (mode() !== 'audio') {
                   <z-field label="Seitenverhältnis" for="ms-aspect">
                     <z-select>
-                      <select id="ms-aspect" (change)="aspectRatio.set($any($event.target).value)">
+                      <select
+                        id="ms-aspect"
+                        [value]="effectiveAspectRatio()"
+                        (change)="aspectRatio.set($any($event.target).value)"
+                      >
                         @for (ratio of aspectRatioOptions(); track $index) {
-                          <option [value]="ratio" [selected]="aspectRatio() === ratio">
+                          <option [value]="ratio" [selected]="effectiveAspectRatio() === ratio">
                             {{ ratio }}
                           </option>
                         }
@@ -2324,11 +2328,23 @@ export class MediaStudio {
   );
 
   protected readonly aspectRatioOptions = computed(() => {
+    const ratios = this.activeProvider()?.aspectRatios ?? [];
+    if (ratios.length > 0) {
+      return ratios;
+    }
     if (this.isSocialCardProvider()) {
       return SOCIAL_CARD_ASPECT_RATIOS;
     }
-    const ratios = this.activeProvider()?.aspectRatios ?? [];
-    return ratios.length > 0 ? ratios : DEFAULT_ASPECT_RATIOS;
+    return DEFAULT_ASPECT_RATIOS;
+  });
+
+  protected readonly effectiveAspectRatio = computed(() => {
+    const options = this.aspectRatioOptions();
+    const cur = this.aspectRatio();
+    if (options.includes(cur)) {
+      return cur;
+    }
+    return options[0] ?? '16:9';
   });
 
   protected readonly maxDuration = computed(() => {
@@ -3151,7 +3167,7 @@ export class MediaStudio {
     }
     if (currentMode !== 'audio') {
       req.negativePrompt = this.negativePrompt().trim() || undefined;
-      req.aspectRatio = this.aspectRatio() || undefined;
+      req.aspectRatio = this.effectiveAspectRatio() || undefined;
       const params: Record<string, unknown> = {};
       if (this.isSocialCardProvider()) {
         params['cardTemplate'] = this.cardTemplate();
@@ -3160,7 +3176,7 @@ export class MediaStudio {
         params['visualPreset'] = this.visualPreset();
         if (
           currentMode === 'video' &&
-          this.aspectRatio() === '9:16' &&
+          this.effectiveAspectRatio() === '9:16' &&
           this.visualPreset() === 'reel-cinematic'
         ) {
           params['reelMode'] = true;

@@ -104,8 +104,8 @@ func (t Theme) withDefaults(def Theme) Theme {
 		return fallback
 	}
 	return Theme{
-		BrandName:     pick(t.BrandName, def.BrandName),
-		Domain:        pick(t.Domain, def.Domain),
+		BrandName:     truncateRunes(pick(t.BrandName, def.BrandName), 80),
+		Domain:        truncateRunes(pick(t.Domain, def.Domain), 120),
 		Background:    pickHex(t.Background, def.Background),
 		Surface:       pickHex(t.Surface, def.Surface),
 		SurfaceRaised: pickHex(t.SurfaceRaised, def.SurfaceRaised),

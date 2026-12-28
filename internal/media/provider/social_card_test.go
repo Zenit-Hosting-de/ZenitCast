@@ -92,12 +92,12 @@ func TestSocialCardGenerateFromSpecAndPrompt(t *testing.T) {
 
 func TestStripInternalParamsStripsCardAndBrandKeys(t *testing.T) {
 	params := map[string]any{
-		"visualPreset": "editorial",
-		"reelMode":     true,
-		"cardSpec":     map[string]any{"template": "changelog"},
+		"VisualPreset": "editorial",
+		"REELMODE":     true,
+		"CardSpec":     map[string]any{"template": "changelog"},
 		"cardTemplate": "changelog",
 		"cardTheme":    map[string]any{"accent": "#e11d48"},
-		"brandStyle":   map[string]any{"tone": "ruhig"},
+		"BRANDSTYLE":   map[string]any{"tone": "ruhig"},
 		"brandName":    "Zenit Hosting",
 		"brandDomain":  "zenit-hosting.de",
 		"seed":         7,
@@ -106,6 +106,26 @@ func TestStripInternalParamsStripsCardAndBrandKeys(t *testing.T) {
 	want := map[string]any{"seed": 7}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("StripInternalParams = %v, want %v", got, want)
+	}
+}
+
+func TestSocialCardRejectsDecompressionBombDimensions(t *testing.T) {
+	// Craft a minimal valid PNG IHDR claiming 10000x10000 pixels (exceeds 8192/40M cap).
+	ihdr := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x27, 0x10, // width = 10000
+		0x00, 0x00, 0x27, 0x10, // height = 10000
+		0x08, 0x02, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00,
+	}
+	p := NewSocialCard(ProviderConfig{})
+	if _, err := p.GenerateImage(context.Background(), ImageRequest{
+		Prompt:      "Test",
+		SourceImage: ihdr,
+		SourceMIME:  "image/png",
+	}); err == nil {
+		t.Fatalf("expected oversized SourceImage dimensions to be rejected")
 	}
 }
 

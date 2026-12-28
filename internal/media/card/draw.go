@@ -24,10 +24,12 @@ func fillRectAlpha(dst *image.RGBA, r image.Rectangle, c color.RGBA, alpha float
 	}
 	alpha = min(1, alpha)
 	inv := 1 - alpha
+	minX := dst.Bounds().Min.X
+	minY := dst.Bounds().Min.Y
 	for y := r.Min.Y; y < r.Max.Y; y++ {
-		row := y * dst.Stride
+		row := (y - minY) * dst.Stride
 		for x := r.Min.X; x < r.Max.X; x++ {
-			off := row + x*4
+			off := row + (x-minX)*4
 			dst.Pix[off] = uint8(float64(dst.Pix[off])*inv + float64(c.R)*alpha)
 			dst.Pix[off+1] = uint8(float64(dst.Pix[off+1])*inv + float64(c.G)*alpha)
 			dst.Pix[off+2] = uint8(float64(dst.Pix[off+2])*inv + float64(c.B)*alpha)
@@ -169,17 +171,22 @@ func drawPanel(dst *image.RGBA, r image.Rectangle, radius float64, fill, border 
 	strokeRoundedRect(dst, r, radius, 1.0, border, 1.0)
 }
 
-// fillTopAccentBar draws a solid horizontal accent bar clipped cleanly to the
-// rounded top corners of panelRect so zero notched corner steps appear.
+// fillTopAccentBar draws a solid horizontal accent bar clipped cleanly inside
+// the 1px rounded border of panelRect so zero notched corner steps appear.
 func fillTopAccentBar(dst *image.RGBA, panelRect image.Rectangle, radius float64, barH int, c color.RGBA) {
-	bar := image.Rect(panelRect.Min.X, panelRect.Min.Y, panelRect.Max.X, panelRect.Min.Y+barH)
+	inner := image.Rect(panelRect.Min.X+1, panelRect.Min.Y+1, panelRect.Max.X-1, panelRect.Max.Y-1)
+	if inner.Empty() || barH <= 0 {
+		return
+	}
+	innerRad := max(0, radius-1)
+	bar := image.Rect(inner.Min.X, inner.Min.Y, inner.Max.X, inner.Min.Y+barH)
 	clipped := bar.Intersect(dst.Bounds())
 	if clipped.Empty() {
 		return
 	}
 	for y := clipped.Min.Y; y < clipped.Max.Y; y++ {
 		for x := clipped.Min.X; x < clipped.Max.X; x++ {
-			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, panelRect, radius)
+			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, inner, innerRad)
 			if d <= 0.5 {
 				cov := max(0, min(1, 0.5-d))
 				blendPixel(dst, x, y, c, cov)
@@ -188,17 +195,22 @@ func fillTopAccentBar(dst *image.RGBA, panelRect image.Rectangle, radius float64
 	}
 }
 
-// fillLeftAccentBar draws a solid vertical accent bar clipped cleanly to the
-// rounded left corners of panelRect so zero notched corner steps appear.
+// fillLeftAccentBar draws a solid vertical accent bar clipped cleanly inside
+// the 1px rounded border of panelRect so zero notched corner steps appear.
 func fillLeftAccentBar(dst *image.RGBA, panelRect image.Rectangle, radius float64, barW int, c color.RGBA) {
-	bar := image.Rect(panelRect.Min.X, panelRect.Min.Y, panelRect.Min.X+barW, panelRect.Max.Y)
+	inner := image.Rect(panelRect.Min.X+1, panelRect.Min.Y+1, panelRect.Max.X-1, panelRect.Max.Y-1)
+	if inner.Empty() || barW <= 0 {
+		return
+	}
+	innerRad := max(0, radius-1)
+	bar := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+barW, inner.Max.Y)
 	clipped := bar.Intersect(dst.Bounds())
 	if clipped.Empty() {
 		return
 	}
 	for y := clipped.Min.Y; y < clipped.Max.Y; y++ {
 		for x := clipped.Min.X; x < clipped.Max.X; x++ {
-			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, panelRect, radius)
+			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, inner, innerRad)
 			if d <= 0.5 {
 				cov := max(0, min(1, 0.5-d))
 				blendPixel(dst, x, y, c, cov)
@@ -306,9 +318,15 @@ func blendPixel(dst *image.RGBA, x, y int, c color.RGBA, alpha float64) {
 }
 
 func coverResize(src image.Image, w, h int) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return image.NewRGBA(image.Rect(0, 0, 0, 0))
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if src == nil {
+		return dst
+	}
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	if sw <= 0 || sh <= 0 {
 		return dst
 	}
@@ -316,11 +334,11 @@ func coverResize(src image.Image, w, h int) *image.RGBA {
 	dstRatio := float64(w) / float64(h)
 	crop := sb
 	if srcRatio > dstRatio {
-		newW := int(float64(sh) * dstRatio)
+		newW := max(1, min(sw, int(float64(sh)*dstRatio)))
 		off := (sw - newW) / 2
 		crop = image.Rect(sb.Min.X+off, sb.Min.Y, sb.Min.X+off+newW, sb.Max.Y)
 	} else {
-		newH := int(float64(sw) / dstRatio)
+		newH := max(1, min(sh, int(float64(sw)/dstRatio)))
 		off := (sh - newH) / 2
 		crop = image.Rect(sb.Min.X, sb.Min.Y+off, sb.Max.X, sb.Min.Y+off+newH)
 	}

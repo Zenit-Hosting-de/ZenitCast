@@ -114,6 +114,21 @@ func TestValidateInstagramPublicURLReadyFixesFalsePositive(t *testing.T) {
 			t.Fatalf("expected no %s with MediaPublicURLReady=true, got %+v", meta.IssueMediaInvalid, ws)
 		}
 	}
+	// Also verify Facebook Page validation does not emit false-positive invalid-media when MediaPublicURLReady=true.
+	fbSvc := &Service{opts: Options{
+		Config:   testConfig(),
+		Registry: publish.NewRegistry(conn),
+	}}
+	fbWarnings := fbSvc.ValidateWithOptions(ctx, draft, ValidateOptions{
+		LocalOnly:           true,
+		SkipStore:           true,
+		MediaPublicURLReady: true,
+	})
+	for _, w := range fbWarnings {
+		if w.Code == meta.IssueMediaInvalid {
+			t.Fatalf("expected no %s for Facebook Page with MediaPublicURLReady=true, got %+v", meta.IssueMediaInvalid, fbWarnings)
+		}
+	}
 }
 
 func TestEnrichBrandVisualStyleRespectsUseImportedStyle(t *testing.T) {

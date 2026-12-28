@@ -100,6 +100,8 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 
 // ValidateLocal computes draft warnings without querying the store or remote
 // platform endpoints. It can be passed to review.Options.ValidateLocal.
+// Note: when callers know ZENITCAST_PUBLIC_URL is valid HTTPS, prefer
+// ValidateWithOptions with LocalOnly: true, SkipStore: true, MediaPublicURLReady: true.
 func (s *Service) ValidateLocal(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 	return s.ValidateWithOptions(ctx, d, ValidateOptions{LocalOnly: true, SkipStore: true})
 }
@@ -114,17 +116,24 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 	if len(atts) > 0 {
 		content.Media = make([]publish.MediaAttachment, len(atts))
 		for i, a := range atts {
-			var publicURL string
+			var publicURL, localPath string
 			if opts.MediaURLFunc != nil && a.AssetID != uuid.Nil {
 				publicURL = strings.TrimSpace(opts.MediaURLFunc(a))
 			} else if opts.MediaPublicURLReady && a.AssetID != uuid.Nil {
 				publicURL = "https://media.zenitcast.invalid/api/media/public/" + a.AssetID.String()
+			}
+			// Mark ready attached assets with a non-URL path sentinel so
+			// Facebook Page validation knows the asset will be loaded as binary
+			// Data by MediaLoader at publish time.
+			if opts.MediaPublicURLReady && a.AssetID != uuid.Nil && d.Platform == domain.PlatformMeta {
+				localPath = "/media/ready/" + a.AssetID.String()
 			}
 			content.Media[i] = publish.MediaAttachment{
 				Kind:       string(a.Kind),
 				MIMEType:   a.MIMEType,
 				AltText:    a.AltText,
 				Transcript: a.Transcript,
+				Path:       localPath,
 				PublicURL:  publicURL,
 				Width:      a.Width,
 				Height:     a.Height,

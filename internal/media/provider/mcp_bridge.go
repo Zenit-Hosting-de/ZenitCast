@@ -170,7 +170,7 @@ func (b *MCPBridge) GenerateImage(ctx context.Context, req ImageRequest) (Output
 		return Output{}, err
 	}
 	args := b.baseArgs()
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		args[k] = v
 	}
 	promptArg := strings.TrimSpace(b.cfg.Mapping.PromptArg)
@@ -200,7 +200,7 @@ func (b *MCPBridge) GenerateVideo(ctx context.Context, req VideoRequest) (Output
 		return Output{}, err
 	}
 	args := b.baseArgs()
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		args[k] = v
 	}
 	promptArg := strings.TrimSpace(b.cfg.Mapping.PromptArg)
@@ -247,7 +247,7 @@ func (b *MCPBridge) GenerateAudio(ctx context.Context, req AudioRequest) (Output
 		return Output{}, err
 	}
 	args := b.baseArgs()
-	for k, v := range req.Params {
+	for k, v := range StripInternalParams(req.Params) {
 		args[k] = v
 	}
 	promptArg := strings.TrimSpace(b.cfg.Mapping.PromptArg)
