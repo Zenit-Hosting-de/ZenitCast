@@ -1054,14 +1054,12 @@ export class InstagramOneClickWizard implements OnInit {
         !page.alreadyConnectedInstagram &&
         selected.has(selectionKey(page.pageId, 'instagram'))
       ) {
-        const imageUrl = safeHttpsUrl(page.profilePictureUrl) ?? undefined;
         items.push({
           pageId: page.pageId,
           target: 'instagram',
           displayName: page.instagramUsername
             ? `@${page.instagramUsername}`
             : page.instagramName || page.pageName,
-          ...(imageUrl ? { imageUrl } : {}),
         });
       }
       if (!page.alreadyConnectedPage && selected.has(selectionKey(page.pageId, 'page'))) {

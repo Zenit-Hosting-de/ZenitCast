@@ -348,7 +348,6 @@ describe('InstagramOneClickWizard', () => {
           pageId: 'page-1',
           target: 'instagram',
           displayName: '@zenit_studio',
-          imageUrl: 'https://cdn.example.com/zenit.jpg',
         },
         {
           pageId: 'page-1',

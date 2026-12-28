@@ -80,12 +80,12 @@ func TestBuildSignedMediaPublicURLFormatsAndSignature(t *testing.T) {
 			wantFmt:    "orig",
 		},
 		{
-			name:       "webp image stays orig",
+			name:       "webp image transcodes to jpeg",
 			base:       "https://cast.example.com",
 			assetID:    assetID.String(),
 			mimeType:   "image/webp",
 			wantPrefix: "https://cast.example.com/api/media/public/" + assetID.String(),
-			wantFmt:    "orig",
+			wantFmt:    "jpeg",
 		},
 	}
 

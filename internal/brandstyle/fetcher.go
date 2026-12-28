@@ -3,6 +3,9 @@ package brandstyle
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +79,7 @@ type AccountRecord struct {
 	Status      string
 	Settings    json.RawMessage
 	Credentials json.RawMessage
+	AppSecret   string // optional Meta app secret for appsecret_proof
 }
 
 type metaSettings struct {
@@ -89,6 +93,7 @@ type metaSettings struct {
 type metaCredentials struct {
 	PageAccessToken string `json:"pageAccessToken,omitempty"`
 	AccessToken     string `json:"accessToken,omitempty"`
+	AppSecret       string `json:"appSecret,omitempty"`
 }
 
 type blueskySettings struct {
@@ -190,9 +195,38 @@ func clampLimit(limit int) int {
 	return limit
 }
 
+func appSecretProof(appSecret, token string) string {
+	mac := hmac.New(sha256.New, []byte(appSecret))
+	mac.Write([]byte(token))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func appendAppSecretProof(rawURL, appSecret, token string) string {
+	appSecret = strings.TrimSpace(appSecret)
+	token = strings.TrimSpace(token)
+	if appSecret == "" || token == "" {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := u.Query()
+	q.Set("appsecret_proof", appSecretProof(appSecret, token))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // FetchPosts retrieves recent posts and up to MaxDownloadedImages images for
 // the given account. It returns the posts, source platform label, and handle.
 func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, string, error) {
+	posts, sourcePlatform, handle, _, _, err := f.FetchPostsDetailed(ctx, acc, limit)
+	return posts, sourcePlatform, handle, err
+}
+
+// FetchPostsDetailed retrieves recent posts, profile bio (when available), and
+// non-fatal warnings encountered while fetching extra pages, bio, or media.
+func (f *fetcher) FetchPostsDetailed(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, string, string, []string, error) {
 	limit = clampLimit(limit)
 	platform := strings.ToLower(strings.TrimSpace(acc.Platform))
 
@@ -200,6 +234,8 @@ func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) 
 		posts          []FetchedPost
 		sourcePlatform string
 		handle         string
+		profileBio     string
+		warnings       []string
 		err            error
 	)
 
@@ -208,15 +244,15 @@ func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) 
 		var s metaSettings
 		if len(bytes.TrimSpace(acc.Settings)) > 0 {
 			if err := json.Unmarshal(acc.Settings, &s); err != nil {
-				return nil, "", "", errors.New("Meta-Kontoeinstellungen konnten nicht gelesen werden")
+				return nil, "", "", "", nil, errors.New("Meta-Kontoeinstellungen konnten nicht gelesen werden")
 			}
 		}
 		if strings.EqualFold(strings.TrimSpace(s.Target), "instagram") {
 			sourcePlatform = "instagram"
-			posts, handle, err = f.fetchInstagram(ctx, acc, s, limit)
+			posts, handle, profileBio, warnings, err = f.fetchInstagram(ctx, acc, s, limit)
 		} else {
 			sourcePlatform = "facebook"
-			posts, handle, err = f.fetchFacebookPage(ctx, acc, s, limit)
+			posts, handle, warnings, err = f.fetchFacebookPage(ctx, acc, s, limit)
 		}
 	case "bluesky":
 		sourcePlatform = "bluesky"
@@ -225,173 +261,269 @@ func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) 
 		sourcePlatform = "mastodon"
 		posts, handle, err = f.fetchMastodon(ctx, acc, limit)
 	default:
-		return nil, "", "", fmt.Errorf("plattform %q wird für den Stil-Import noch nicht unterstützt", acc.Platform)
+		return nil, "", "", "", nil, fmt.Errorf("plattform %q wird für den Stil-Import noch nicht unterstützt", acc.Platform)
 	}
 	if err != nil {
-		return nil, sourcePlatform, handle, err
+		return nil, sourcePlatform, handle, profileBio, warnings, err
 	}
 
 	f.downloadImages(ctx, posts)
-	return posts, sourcePlatform, handle, nil
+	return posts, sourcePlatform, handle, profileBio, warnings, nil
 }
 
-func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, error) {
+func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, string, []string, error) {
 	var c metaCredentials
 	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
-		return nil, "", errors.New("Instagram-Zugangsdaten konnten nicht gelesen werden")
+		return nil, "", "", nil, errors.New("Instagram-Zugangsdaten konnten nicht gelesen werden")
 	}
 	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
 	if token == "" {
-		return nil, "", errors.New("für diesen Instagram-Account fehlt ein gültiges Access-Token")
+		return nil, "", "", nil, errors.New("für diesen Instagram-Account fehlt ein gültiges Access-Token")
 	}
 	igUserID := strings.TrimSpace(s.InstagramUserID)
 	if igUserID == "" {
-		return nil, "", errors.New("für diesen Instagram-Account fehlt die Instagram-User-ID in den Kontoeinstellungen")
+		return nil, "", "", nil, errors.New("für diesen Instagram-Account fehlt die Instagram-User-ID in den Kontoeinstellungen")
+	}
+	appSecret := firstNonEmpty(acc.AppSecret, c.AppSecret)
+	var warnings []string
+
+	// Best-effort profile bio fetch.
+	profileBio := ""
+	bioURL := appendAppSecretProof(
+		fmt.Sprintf("%s/%s/%s?fields=biography,username,name,followers_count,media_count", f.graphBaseURL, GraphAPIVersion, url.PathEscape(igUserID)),
+		appSecret,
+		token,
+	)
+	var bioResp struct {
+		Biography string `json:"biography"`
+		Username  string `json:"username"`
+	}
+	if err := f.getJSON(ctx, bioURL, token, &bioResp); err == nil {
+		profileBio = strings.TrimSpace(bioResp.Biography)
+	} else {
+		warnings = append(warnings, "Profil-Bio konnte nicht abgerufen werden (wird übersprungen).")
 	}
 
 	q := url.Values{}
 	q.Set("fields", "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink,children{id,media_type,media_url,thumbnail_url}")
 	q.Set("limit", strconv.Itoa(limit))
-	endpoint := fmt.Sprintf("%s/%s/%s/media?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(igUserID), q.Encode())
+	endpoint := appendAppSecretProof(
+		fmt.Sprintf("%s/%s/%s/media?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(igUserID), q.Encode()),
+		appSecret,
+		token,
+	)
+	baseParsed, _ := url.Parse(f.graphBaseURL)
 
-	var payload struct {
-		Data []struct {
-			ID               string `json:"id"`
-			Caption          string `json:"caption"`
-			MediaType        string `json:"media_type"`
-			MediaProductType string `json:"media_product_type"`
-			MediaURL         string `json:"media_url"`
-			ThumbnailURL     string `json:"thumbnail_url"`
-			Timestamp        string `json:"timestamp"`
-			LikeCount        int64  `json:"like_count"`
-			CommentsCount    int64  `json:"comments_count"`
-			Permalink        string `json:"permalink"`
-			Children         struct {
-				Data []struct {
-					ID           string `json:"id"`
-					MediaType    string `json:"media_type"`
-					MediaURL     string `json:"media_url"`
-					ThumbnailURL string `json:"thumbnail_url"`
-				} `json:"data"`
-			} `json:"children"`
-		} `json:"data"`
+	type igChild struct {
+		ID           string `json:"id"`
+		MediaType    string `json:"media_type"`
+		MediaURL     string `json:"media_url"`
+		ThumbnailURL string `json:"thumbnail_url"`
 	}
-	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
-		return nil, "", fmt.Errorf("Instagram-Beiträge konnten nicht abgerufen werden: %w", err)
+	type igMediaItem struct {
+		ID               string `json:"id"`
+		Caption          string `json:"caption"`
+		MediaType        string `json:"media_type"`
+		MediaProductType string `json:"media_product_type"`
+		MediaURL         string `json:"media_url"`
+		ThumbnailURL     string `json:"thumbnail_url"`
+		Timestamp        string `json:"timestamp"`
+		LikeCount        int64  `json:"like_count"`
+		CommentsCount    int64  `json:"comments_count"`
+		Permalink        string `json:"permalink"`
+		Children         struct {
+			Data []igChild `json:"data"`
+		} `json:"children"`
+	}
+	type igMediaPage struct {
+		Data   []igMediaItem `json:"data"`
+		Paging struct {
+			Next string `json:"next"`
+		} `json:"paging"`
 	}
 
-	posts := make([]FetchedPost, 0, len(payload.Data))
-	for _, item := range payload.Data {
-		mediaType := normalizeMetaMediaType(item.MediaType, item.MediaURL, item.ThumbnailURL)
-		isReel := strings.EqualFold(strings.TrimSpace(item.MediaProductType), "REELS") ||
-			strings.EqualFold(strings.TrimSpace(item.MediaType), "REELS")
-		imageURL := strings.TrimSpace(item.MediaURL)
-		if mediaType == "video" {
-			imageURL = strings.TrimSpace(item.ThumbnailURL)
-		} else if imageURL == "" {
-			imageURL = strings.TrimSpace(item.ThumbnailURL)
+	posts := make([]FetchedPost, 0, limit)
+	seenIDs := make(map[string]bool)
+	nextURL := endpoint
+	for page := 0; page < 5 && nextURL != "" && len(posts) < limit; page++ {
+		var payload igMediaPage
+		if err := f.getJSON(ctx, nextURL, token, &payload); err != nil {
+			if page == 0 {
+				return nil, "", "", nil, fmt.Errorf("Instagram-Beiträge konnten nicht abgerufen werden: %w", err)
+			}
+			warnings = append(warnings, "Weitere Instagram-Seiten (paging.next) konnten nicht vollständig geladen werden.")
+			break
 		}
+		for _, item := range payload.Data {
+			if len(posts) >= limit {
+				break
+			}
+			if item.ID != "" && seenIDs[item.ID] {
+				continue
+			}
+			if item.ID != "" {
+				seenIDs[item.ID] = true
+			}
+			mediaType := normalizeMetaMediaType(item.MediaType, item.MediaURL, item.ThumbnailURL)
+			isReel := strings.EqualFold(strings.TrimSpace(item.MediaProductType), "REELS") ||
+				strings.EqualFold(strings.TrimSpace(item.MediaType), "REELS")
+			imageURL := strings.TrimSpace(item.MediaURL)
+			if mediaType == "video" || isReel {
+				imageURL = strings.TrimSpace(item.ThumbnailURL)
+			} else if imageURL == "" {
+				imageURL = strings.TrimSpace(item.ThumbnailURL)
+			}
 
-		var (
-			slideCount     int
-			extraImageURLs []string
-		)
-		if mediaType == "carousel" && len(item.Children.Data) > 0 {
-			slideCount = len(item.Children.Data)
-			for _, child := range item.Children.Data {
-				childMediaType := normalizeMetaMediaType(child.MediaType, child.MediaURL, child.ThumbnailURL)
-				childURL := ""
-				if childMediaType == "video" {
-					childURL = strings.TrimSpace(child.ThumbnailURL)
-				} else {
-					childURL = firstNonEmpty(child.MediaURL, child.ThumbnailURL)
-				}
-				if childURL == "" {
-					continue
-				}
-				if imageURL == "" {
-					imageURL = childURL
-					continue
-				}
-				if childURL == imageURL || containsString(extraImageURLs, childURL) {
-					continue
-				}
-				if len(extraImageURLs) < 2 {
-					extraImageURLs = append(extraImageURLs, childURL)
+			var (
+				slideCount     int
+				extraImageURLs []string
+			)
+			if mediaType == "carousel" && len(item.Children.Data) > 0 {
+				slideCount = len(item.Children.Data)
+				for _, child := range item.Children.Data {
+					childMediaType := normalizeMetaMediaType(child.MediaType, child.MediaURL, child.ThumbnailURL)
+					childURL := ""
+					if childMediaType == "video" {
+						childURL = strings.TrimSpace(child.ThumbnailURL)
+					} else {
+						childURL = firstNonEmpty(child.MediaURL, child.ThumbnailURL)
+					}
+					if childURL == "" {
+						continue
+					}
+					if imageURL == "" {
+						imageURL = childURL
+						continue
+					}
+					if childURL == imageURL || containsString(extraImageURLs, childURL) {
+						continue
+					}
+					// Up to 3 extra slides (+ 1 primary = 4 total carousel slides).
+					if len(extraImageURLs) < 3 {
+						extraImageURLs = append(extraImageURLs, childURL)
+					}
 				}
 			}
-		}
 
-		posts = append(posts, FetchedPost{
-			ID:             item.ID,
-			Caption:        strings.TrimSpace(item.Caption),
-			MediaType:      mediaType,
-			ImageURL:       imageURL,
-			Permalink:      sanitizeHTTPURL(item.Permalink),
-			Likes:          item.LikeCount,
-			Comments:       item.CommentsCount,
-			Timestamp:      parseSocialTime(item.Timestamp),
-			IsReel:         isReel,
-			SlideCount:     slideCount,
-			ExtraImageURLs: extraImageURLs,
-		})
+			posts = append(posts, FetchedPost{
+				ID:             item.ID,
+				Caption:        strings.TrimSpace(item.Caption),
+				MediaType:      mediaType,
+				ImageURL:       imageURL,
+				Permalink:      sanitizeHTTPURL(item.Permalink),
+				Likes:          item.LikeCount,
+				Comments:       item.CommentsCount,
+				Timestamp:      parseSocialTime(item.Timestamp),
+				IsReel:         isReel,
+				SlideCount:     slideCount,
+				ExtraImageURLs: extraImageURLs,
+			})
+		}
+		candidateNext := strings.TrimSpace(payload.Paging.Next)
+		if candidateNext == "" || candidateNext == nextURL {
+			break
+		}
+		parsedNext, err := url.Parse(candidateNext)
+		if err != nil || !sameOrigin(baseParsed, parsedNext) {
+			break
+		}
+		nextURL = appendAppSecretProof(candidateNext, appSecret, token)
 	}
-	handle := strings.TrimPrefix(strings.TrimSpace(s.InstagramUsername), "@")
+
+	handle := strings.TrimPrefix(strings.TrimSpace(firstNonEmpty(s.InstagramUsername, bioResp.Username)), "@")
 	if handle == "" {
 		handle = strings.TrimSpace(acc.DisplayName)
 	}
-	return posts, handle, nil
+	return posts, handle, profileBio, warnings, nil
 }
 
-func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, error) {
+func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, []string, error) {
 	var c metaCredentials
 	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
-		return nil, "", errors.New("Facebook-Zugangsdaten konnten nicht gelesen werden")
+		return nil, "", nil, errors.New("Facebook-Zugangsdaten konnten nicht gelesen werden")
 	}
 	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
 	if token == "" {
-		return nil, "", errors.New("für diese Facebook-Seite fehlt ein gültiges Access-Token")
+		return nil, "", nil, errors.New("für diese Facebook-Seite fehlt ein gültiges Access-Token")
 	}
 	pageID := strings.TrimSpace(s.PageID)
 	if pageID == "" {
-		return nil, "", errors.New("für diese Facebook-Seite fehlt die Page-ID in den Kontoeinstellungen")
+		return nil, "", nil, errors.New("für diese Facebook-Seite fehlt die Page-ID in den Kontoeinstellungen")
 	}
+	appSecret := firstNonEmpty(acc.AppSecret, c.AppSecret)
+	var warnings []string
 
 	q := url.Values{}
 	q.Set("fields", "id,message,created_time,permalink_url,full_picture")
 	q.Set("limit", strconv.Itoa(limit))
-	endpoint := fmt.Sprintf("%s/%s/%s/posts?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(pageID), q.Encode())
+	endpoint := appendAppSecretProof(
+		fmt.Sprintf("%s/%s/%s/posts?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(pageID), q.Encode()),
+		appSecret,
+		token,
+	)
+	baseParsed, _ := url.Parse(f.graphBaseURL)
 
-	var payload struct {
-		Data []struct {
-			ID           string `json:"id"`
-			Message      string `json:"message"`
-			CreatedTime  string `json:"created_time"`
-			PermalinkURL string `json:"permalink_url"`
-			FullPicture  string `json:"full_picture"`
-		} `json:"data"`
+	type fbItem struct {
+		ID           string `json:"id"`
+		Message      string `json:"message"`
+		CreatedTime  string `json:"created_time"`
+		PermalinkURL string `json:"permalink_url"`
+		FullPicture  string `json:"full_picture"`
 	}
-	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
-		return nil, "", fmt.Errorf("Facebook-Beiträge konnten nicht abgerufen werden: %w", err)
+	type fbPage struct {
+		Data   []fbItem `json:"data"`
+		Paging struct {
+			Next string `json:"next"`
+		} `json:"paging"`
 	}
 
-	posts := make([]FetchedPost, 0, len(payload.Data))
-	for _, item := range payload.Data {
-		mediaType := "text"
-		if strings.TrimSpace(item.FullPicture) != "" {
-			mediaType = "image"
+	posts := make([]FetchedPost, 0, limit)
+	seenIDs := make(map[string]bool)
+	nextURL := endpoint
+	for page := 0; page < 5 && nextURL != "" && len(posts) < limit; page++ {
+		var payload fbPage
+		if err := f.getJSON(ctx, nextURL, token, &payload); err != nil {
+			if page == 0 {
+				return nil, "", nil, fmt.Errorf("Facebook-Beiträge konnten nicht abgerufen werden: %w", err)
+			}
+			warnings = append(warnings, "Weitere Facebook-Seiten (paging.next) konnten nicht vollständig geladen werden.")
+			break
 		}
-		posts = append(posts, FetchedPost{
-			ID:        item.ID,
-			Caption:   strings.TrimSpace(item.Message),
-			MediaType: mediaType,
-			ImageURL:  strings.TrimSpace(item.FullPicture),
-			Permalink: sanitizeHTTPURL(item.PermalinkURL),
-			Timestamp: parseSocialTime(item.CreatedTime),
-		})
+		for _, item := range payload.Data {
+			if len(posts) >= limit {
+				break
+			}
+			if item.ID != "" && seenIDs[item.ID] {
+				continue
+			}
+			if item.ID != "" {
+				seenIDs[item.ID] = true
+			}
+			mediaType := "text"
+			if strings.TrimSpace(item.FullPicture) != "" {
+				mediaType = "image"
+			}
+			posts = append(posts, FetchedPost{
+				ID:        item.ID,
+				Caption:   strings.TrimSpace(item.Message),
+				MediaType: mediaType,
+				ImageURL:  strings.TrimSpace(item.FullPicture),
+				Permalink: sanitizeHTTPURL(item.PermalinkURL),
+				Timestamp: parseSocialTime(item.CreatedTime),
+			})
+		}
+		candidateNext := strings.TrimSpace(payload.Paging.Next)
+		if candidateNext == "" || candidateNext == nextURL {
+			break
+		}
+		parsedNext, err := url.Parse(candidateNext)
+		if err != nil || !sameOrigin(baseParsed, parsedNext) {
+			break
+		}
+		nextURL = appendAppSecretProof(candidateNext, appSecret, token)
 	}
 	handle := firstNonEmpty(s.PageName, acc.DisplayName)
-	return posts, handle, nil
+	return posts, handle, warnings, nil
 }
 
 func (f *fetcher) fetchBluesky(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, error) {
@@ -710,7 +842,7 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 		downloaded++
 	}
 
-	// If budget remains after primary images, fetch up to 1 extra slide per top carousel.
+	// If budget remains after primary images, fetch up to 3 extra slides per top carousel (4 total).
 	for _, idx := range order {
 		if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
 			return
@@ -718,9 +850,10 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 		if posts[idx].MediaType != "carousel" || len(posts[idx].ExtraImageURLs) == 0 {
 			continue
 		}
+		addedForCarousel := 0
 		for _, rawURL := range posts[idx].ExtraImageURLs {
-			if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
-				return
+			if addedForCarousel >= 3 || dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
+				break
 			}
 			safeURL := sanitizeHTTPURL(rawURL)
 			if safeURL == "" {
@@ -733,7 +866,7 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 			}
 			posts[idx].ExtraImages = append(posts[idx].ExtraImages, data)
 			downloaded++
-			break
+			addedForCarousel++
 		}
 	}
 }

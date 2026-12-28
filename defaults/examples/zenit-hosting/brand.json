@@ -1,16 +1,18 @@
 {
   "name": "Zenit Hosting",
-  "description": "Zenit Hosting ist ein deutscher Hoster für Gameserver, VServer und Webhosting. Unsere Community besteht vor allem aus Gamerinnen, Gamern, Server-Admins und kleinen Projekten, die zuverlässige Technik ohne Konzern-Gefühl suchen.",
+  "description": "Zenit Hosting vermietet Gameserver, VServer und Webhosting aus Nürnberg. Unsere Community besteht aus Spielerinnen, Spielern, Server-Admins und Projekten, die verlässliche Technik mit klaren Zahlen suchen.",
   "language": "de",
-  "tone": "locker, kompetent und Gamer-nah: wie ein erfahrener Mitspieler, der sich mit Technik auskennt. Humor ja, Cringe nein.",
+  "tone": "sachlich, ruhig, kompetent und direkt in der du-Form. Konkrete Werte statt Werbesprache.",
   "address": "du",
   "guidelines": [
-    "Sprich die Community immer mit „du“ bzw. „ihr“ an.",
-    "Technische Details stimmen: keine erfundenen Zahlen, Preise oder Spezifikationen.",
-    "Gaming-Begriffe sind willkommen (z. B. Lag, Slots, Mods, Wipe), aber nicht in jedem Satz.",
-    "Ein Beitrag hat eine klare Kernaussage und höchstens einen Link.",
-    "Emojis sparsam einsetzen: höchstens zwei pro Beitrag.",
-    "Bei Störungen oder Wartungen sachlich, transparent und ohne Witze schreiben."
+    "Sprich die Community aktiv in der du-Form an.",
+    "Nenne echte Zahlen mit Einheit statt Adjektiven oder Superlativen.",
+    "Erfinde keine Preise, Rabatte, Gutscheincodes oder Spezifikationen.",
+    "Verwende normale Groß- und Kleinschreibung, keine Versal-Labels in Überschriften oder Badges.",
+    "Verzichte auf Emojis und auf Gedankenstriche als Satzbau.",
+    "Nutze das deutsche Zahlenformat mit Komma als Dezimalzeichen und geschütztem Leerzeichen vor Einheit oder Währung (zum Beispiel 1,98 € oder 100 %).",
+    "Ein Beitrag hat genau eine Kernaussage und höchstens einen Link.",
+    "Bei Störungen oder Wartungen sachlich, klar und mit Zeitfenster informieren."
   ],
   "forbiddenPhrases": [
     "billig",
@@ -19,6 +21,9 @@
     "garantiert ausfallsicher",
     "unbegrenzt",
     "der beste Hoster",
+    "blitzschnell",
+    "Enterprise-Hardware",
+    "Keine Kompromisse",
     "Sehr geehrte",
     "Wir freuen uns, Ihnen",
     "Schnäppchen",
@@ -33,7 +38,7 @@
   "products": [
     {
       "name": "Gameserver",
-      "description": "Gameserver für Minecraft, Rust, ARK, Valheim, Palworld und viele weitere Spiele, mit Webinterface, Mod-Support und DDoS-Schutz.",
+      "description": "Gameserver für Minecraft, Rust, ARK, Valheim, Palworld und weitere Spiele mit Webinterface, Mod-Unterstützung und DDoS-Schutz aus Nürnberg.",
       "url": "https://zenit-hosting.de/gameserver",
       "keywords": [
         "minecraft",
@@ -47,7 +52,7 @@
     },
     {
       "name": "VServer",
-      "description": "Virtuelle Server mit Root-Zugriff, NVMe-Speicher und freier Wahl des Betriebssystems, z. B. für Bots, Voice-Server oder eigene Projekte.",
+      "description": "Virtuelle Server mit Root-Zugriff, NVMe-Speicher und freier Wahl des Betriebssystems für Bots, Voice-Server und eigene Projekte.",
       "url": "https://zenit-hosting.de/vserver",
       "keywords": [
         "vps",
@@ -59,7 +64,7 @@
     },
     {
       "name": "Webhosting",
-      "description": "Webhosting für Clan-Seiten, Foren, Blogs und Projekt-Websites, inklusive SSL-Zertifikat und E-Mail-Postfächern.",
+      "description": "Webhosting für Clan-Seiten, Foren, Blogs und Projekt-Websites inklusive SSL-Zertifikat und E-Mail-Postfächern.",
       "url": "https://zenit-hosting.de/webhosting",
       "keywords": [
         "website",
@@ -71,19 +76,73 @@
     }
   ],
   "ctas": [
-    "Jetzt Server mieten",
-    "Schau mal rein",
-    "Komm auf unseren Discord",
-    "Probier's aus"
+    "Server erstellen",
+    "Details ansehen",
+    "Tarife vergleichen",
+    "Changelog lesen"
   ],
   "examples": [
     {
       "platform": "discord",
-      "text": "Neues Update für eure Minecraft-Server ist live 🎮 Ab sofort könnt ihr Modpacks direkt im Webinterface installieren, ohne FTP-Gefummel. Alle Details findest du hier: {{link}}"
+      "text": "Neues Update für deine Minecraft-Server ist live. Ab sofort installierst du Modpacks direkt im Webinterface, ohne manuellen FTP-Upload. Alle Änderungen findest du unter {{link}}"
     },
     {
       "platform": "mastodon",
-      "text": "Kurzer Hinweis: Heute Nacht von 2 bis 3 Uhr warten wir die Netzwerk-Hardware in unserem Rechenzentrum. Gameserver können in dieser Zeit kurz nicht erreichbar sein. Danke für eure Geduld! {{link}} #ZenitHosting"
+      "text": "Wartungshinweis: Heute Nacht von 02:00 bis 03:00 Uhr warten wir die Netzwerk-Hardware am Standort Nürnberg. Gameserver sind in diesem Zeitraum kurz nicht erreichbar. Details: {{link}} #ZenitHosting"
     }
-  ]
+  ],
+  "contentPillars": [
+    {
+      "id": "changelog",
+      "name": "Plattform- und Changelog-Updates",
+      "description": "Veröffentlichte Änderungen am Webinterface, an der Plattform und an unterstützten Spielen auf Basis des Changelogs.",
+      "cadenceWeight": 3,
+      "preferredMediaProvider": "social-card",
+      "preferredCardTemplate": "changelog",
+      "enabled": true
+    },
+    {
+      "id": "hardware",
+      "name": "Hardware und Technik-Fakten",
+      "description": "Konkrete Angaben zu CPU, Takt, Arbeitsspeicher, NVMe-Speicher, Anbindung, DDoS-Schutz und Standort Nürnberg.",
+      "cadenceWeight": 2,
+      "preferredMediaProvider": "social-card",
+      "preferredCardTemplate": "hardware",
+      "enabled": true
+    },
+    {
+      "id": "guides",
+      "name": "Spiele-Guides und Server-Tipps",
+      "description": "Praktische Anleitungen zur Einrichtung, Pflege und Optimierung von Gameservern, Mods und VServern.",
+      "cadenceWeight": 3,
+      "preferredMediaProvider": "ai",
+      "preferredCardTemplate": "tip",
+      "enabled": true
+    },
+    {
+      "id": "promo",
+      "name": "Aktionen und Rabatte",
+      "description": "Freigegebene Rabattaktionen und zeitlich begrenzte Angebote, ausschließlich bei aktiver Backend-Kampagne.",
+      "cadenceWeight": 1,
+      "preferredMediaProvider": "social-card",
+      "preferredCardTemplate": "discount",
+      "requireLiveContextTag": "promo",
+      "enabled": true
+    },
+    {
+      "id": "community",
+      "name": "Community und FAQ",
+      "description": "Antworten auf häufige Fragen, Hinweise für Server-Admins und Einblicke aus dem Alltag bei Zenit Hosting.",
+      "cadenceWeight": 2,
+      "preferredMediaProvider": "social-card",
+      "preferredCardTemplate": "spotlight",
+      "enabled": true
+    }
+  ],
+  "styleRules": {
+    "forbidEmojis": true,
+    "forbidEmDash": true,
+    "forbidAllCapsLabels": true,
+    "requireGermanNumberFormat": true
+  }
 }

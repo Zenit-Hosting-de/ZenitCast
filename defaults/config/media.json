@@ -55,11 +55,17 @@
       "defaultVoiceId": "",
       "timeoutSeconds": 120,
       "allowPrivate": false
+    },
+    "social-card": {
+      "enabled": true,
+      "defaultImageModel": "zenit-card-v1",
+      "timeoutSeconds": 30,
+      "allowPrivate": false
     }
   },
   "mcpServers": [],
   "routing": {
-    "image": ["gemini", "antigravity", "openai", "openart"],
+    "image": ["gemini", "antigravity", "openai", "openart", "social-card"],
     "video": ["gemini", "openart", "openai"],
     "imageToVideo": ["openart", "gemini"],
     "audioTts": ["elevenlabs", "openai"],

@@ -90,7 +90,12 @@
         "autoSchedule": { "type": "boolean", "default": false }
       }
     },
-    "brandStyle": { "$ref": "#/$defs/brandStyle" }
+    "brandStyle": { "$ref": "#/$defs/brandStyle" },
+    "brandStylePresets": {
+      "type": "array",
+      "maxItems": 25,
+      "items": { "$ref": "#/$defs/brandStylePreset" }
+    }
   },
   "$defs": {
     "provider": {
@@ -100,6 +105,7 @@
         "enabled": { "type": "boolean", "default": false },
         "baseUrl": { "type": "string", "maxLength": 2000 },
         "defaultImageModel": { "type": "string", "maxLength": 200 },
+        "defaultVisionModel": { "type": "string", "maxLength": 200 },
         "defaultVideoModel": { "type": "string", "maxLength": 200 },
         "defaultAudioModel": { "type": "string", "maxLength": 200 },
         "defaultVoiceId": { "type": "string", "maxLength": 200 },
@@ -246,6 +252,19 @@
         "imageCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "videoCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "carouselCount": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    },
+    "brandStylePreset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "profile"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "profile": { "$ref": "#/$defs/brandStyle" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       }
     },
     "brandStyleSample": {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	_ "golang.org/x/image/webp"
 	"image"
 	"image/draw"
 	_ "image/gif"
@@ -839,7 +840,7 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 
 	if format == "jpeg" {
 		switch baseMIME {
-		case "image/png", "image/gif":
+		case "image/png", "image/gif", "image/webp":
 			if r.Method == http.MethodHead {
 				w.Header().Set("Content-Type", "image/jpeg")
 				w.WriteHeader(http.StatusOK)

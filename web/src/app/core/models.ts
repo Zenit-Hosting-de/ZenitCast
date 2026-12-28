@@ -963,6 +963,7 @@ export interface AutopilotRunRequest {
   mediaKind?: AutopilotMediaKind;
   includeAudio?: boolean;
   topicHint?: string;
+  pillarId?: string;
 }
 
 export type GoogleAuthMode = 'oauth' | 'api-key' | 'none';
@@ -1239,6 +1240,30 @@ export interface StyleImportRequest {
   manualCaptions?: string[];
   styleNotes?: string;
   useVision?: boolean;
+}
+
+export interface BrandStyleImportResponse {
+  profile: BrandStyleProfile;
+  warnings?: string[];
+  visionError?: string;
+}
+
+export interface BrandStylePreset {
+  id: string;
+  name: string;
+  description?: string;
+  profile: BrandStyleProfile;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BrandStylePresetsResponse {
+  presets: BrandStylePreset[];
+  configVersion: number;
+}
+
+export interface BrandStylePresetSaveResponse extends BrandStylePresetsResponse {
+  preset: BrandStylePreset;
 }
 
 export interface SaveStyleRequest {
@@ -1740,4 +1765,31 @@ export interface CommunityDiscordDMTestResult {
 export interface CommunityDiscordReactTestResult {
   ok: boolean;
   applied: string[];
+}
+
+export type PillarMediaProvider = 'social-card' | 'ai' | 'auto';
+
+export interface ContentPillar {
+  id: string;
+  name: string;
+  description?: string;
+  cadenceWeight?: number;
+  preferredMediaProvider?: PillarMediaProvider;
+  preferredCardTemplate?: string;
+  requireLiveContextTag?: string;
+  targetPlatforms?: string[];
+  enabled?: boolean;
+}
+
+export interface BrandStyleRules {
+  forbidEmojis?: boolean;
+  forbidEmDash?: boolean;
+  forbidAllCapsLabels?: boolean;
+  requireGermanNumberFormat?: boolean;
+}
+
+export interface SourceSyncWebhookStatus {
+  configured: boolean;
+  webhookUrl?: string;
+  sourcesCount: number;
 }

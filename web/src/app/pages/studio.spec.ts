@@ -319,6 +319,7 @@ async function setup(
   const fake = fakeFetch({
     'GET /api/media/setup-guide': () => jsonResponse(opts.guide ?? sampleGuide),
     'GET /api/media/style': () => jsonResponse(opts.styleState ?? sampleStyleState),
+    'GET /api/media/style/presets': () => jsonResponse({ presets: [], configVersion: 1 }),
     'GET /api/media/settings': () => jsonResponse(opts.settings ?? sampleSettings),
     ...opts.routes,
   });
@@ -1182,5 +1183,143 @@ describe('StudioPage', () => {
     const badges = [...el.querySelectorAll('z-badge')].map((b) => b.textContent?.trim());
     expect(el.textContent).toContain('Antigravity CLI');
     expect(badges).toContain('CLI');
+  });
+
+  it('imports website design tokens and surfaces warnings and visionError', async () => {
+    const importedWebsite: BrandStyleProfile = {
+      ...importedProfile,
+      sourcePlatform: 'website',
+      sourceHandle: 'zenit-hosting.de',
+      colorRoles: { background: '#060608', surface: '#0E0E11', accent: '#E11D48', text: '#F2F2F3' },
+    };
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/media/style/import-url': () =>
+          jsonResponse({
+            profile: importedWebsite,
+            warnings: ['og:image konnte nicht geladen werden.'],
+            visionError: 'Vision timeout',
+          }),
+      },
+    });
+
+    clickTab(el, 'Stil-Import (Instagram & Konten)');
+    await settle(fixture);
+
+    const urlInput = el.querySelector<HTMLInputElement>('#style-import-url')!;
+    urlInput.value = 'https://zenit-hosting.de';
+    urlInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const btn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Design-Tokens importieren'),
+    )!;
+    btn.click();
+    await settle(fixture);
+
+    const req = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/media/style/import-url',
+    );
+    expect(req).toBeTruthy();
+    expect(el.textContent).toContain('og:image konnte nicht geladen werden.');
+    expect(el.textContent).toContain('Vision timeout');
+    expect(el.textContent).toContain('zenit-hosting.de');
+  });
+
+  it('validates hashtags against schema regex and resets colorRoleErrors on manual import', async () => {
+    const { fixture, el } = await setup({
+      styleState: { ...sampleStyleState, profile: importedProfile },
+      routes: {
+        'POST /api/media/style/import': () => jsonResponse({ profile: importedProfile }),
+      },
+    });
+
+    clickTab(el, 'Stil-Import (Instagram & Konten)');
+    await settle(fixture);
+
+    const accentInput = el.querySelector<HTMLInputElement>('#style-color-role-accent')!;
+    accentInput.value = 'invalid-hex';
+    accentInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Bitte #RRGGBB eingeben oder leer lassen.');
+
+    const captionInput = el.querySelector<HTMLTextAreaElement>('#style-manual-captions')!;
+    captionInput.value = 'Testcaption #zenit';
+    captionInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const btn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Captions analysieren'),
+    )!;
+    btn.click();
+    await settle(fixture);
+
+    expect(el.textContent).not.toContain('Bitte #RRGGBB eingeben oder leer lassen.');
+
+    const tagInput = el.querySelector<HTMLInputElement>('#style-hashtags')!;
+    tagInput.value = 'good_tag, bad-tag!';
+    tagInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Ungültiger Hashtag');
+  });
+
+  it('uses updated schema min/max bounds for lookbackDays, maxImageMB, and maxAssetsPerDraft', async () => {
+    const { fixture, el } = await setup();
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+
+    expect(el.querySelector<HTMLInputElement>('#cfg-ap-lookback')?.min).toBe('7');
+    expect(el.querySelector<HTMLInputElement>('#cfg-max-image')?.max).toBe('256');
+    expect(el.querySelector<HTMLInputElement>('#cfg-max-assets')?.max).toBe('100');
+  });
+
+  it('saves, loads, and deletes style presets', async () => {
+    const preset = {
+      id: 'zenit-dark',
+      name: 'Zenit Dark',
+      description: 'Dark-Tech',
+      profile: importedProfile,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const { fixture, el, requests } = await setup({
+      styleState: { ...sampleStyleState, profile: importedProfile },
+      routes: {
+        'POST /api/media/style/presets': () =>
+          jsonResponse({ preset, presets: [preset], configVersion: 2 }),
+        'DELETE /api/media/style/presets/zenit-dark': () =>
+          jsonResponse({ presets: [], configVersion: 3 }),
+      },
+    });
+
+    clickTab(el, 'Stil-Import (Instagram & Konten)');
+    await settle(fixture);
+
+    const nameInput = el.querySelector<HTMLInputElement>('#style-preset-name')!;
+    nameInput.value = 'Zenit Dark';
+    nameInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const saveBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Als Preset speichern'),
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/media/style/presets'),
+    ).toBe(true);
+    expect(el.textContent).toContain('Zenit Dark');
+
+    const delBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Löschen',
+    )!;
+    delBtn.click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/style/presets/zenit-dark'),
+    ).toBe(true);
   });
 });

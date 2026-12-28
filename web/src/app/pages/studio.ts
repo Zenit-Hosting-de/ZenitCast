@@ -40,6 +40,7 @@ import {
   AutopilotMediaKind,
   BackendDataRequirement,
   BrandColorRoles,
+  BrandStylePreset,
   BrandStyleProfile,
   MediaConfigDoc,
   MediaProviderConfigDoc,
@@ -76,6 +77,7 @@ const CATEGORY_ORDER: { key: string; label: string }[] = [
 ];
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const HASHTAG_RE = /^#?[\p{L}\p{N}_]+$/u;
 
 const VISION_PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Gemini',
@@ -737,6 +739,19 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
               </z-alert>
             }
 
+            @if (importWarnings().length > 0 || importVisionError()) {
+              <z-alert status="warning" icon="warning" title="Hinweise zum Stil-Import">
+                @if (importVisionError()) {
+                  <p class="app-text">
+                    <strong>Vision-KI:</strong> {{ importVisionError() }}
+                  </p>
+                }
+                @for (w of importWarnings(); track $index) {
+                  <p class="app-text">{{ w }}</p>
+                }
+              </z-alert>
+            }
+
             <z-panel title="Aus verbundenem Konto importieren" headingLevel="2">
               <div class="app-content">
                 <div class="z-cluster">
@@ -849,6 +864,79 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 }
 
                 <z-disclosure
+                  title="Screenshots / Bilder hochladen (Vision-KI)"
+                  summary="1–6 PNG-, JPEG- oder WebP-Bilder analysieren (max. 8 MiB je Bild)"
+                >
+                  <div class="app-form">
+                    <z-field
+                      label="Screenshots oder Referenzbilder"
+                      for="style-upload-images"
+                      hint="Erlaubt sind PNG, JPEG und WebP (SVG/HTML wird aus Sicherheitsgründen abgewiesen)."
+                    >
+                      <input
+                        id="style-upload-images"
+                        type="file"
+                        multiple
+                        accept="image/png,image/jpeg,image/webp"
+                        [disabled]="!canImport() || importing()"
+                        (change)="onUploadFilesSelected($event)"
+                      />
+                    </z-field>
+                    @if (selectedUploadFiles().length > 0) {
+                      <p class="app-text z-muted">
+                        {{ selectedUploadFiles().length }} Datei(en) ausgewählt:
+                        {{ uploadFileNames() }}
+                      </p>
+                    }
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        type="button"
+                        [loading]="importing()"
+                        [disabled]="!canImport() || importing() || selectedUploadFiles().length === 0"
+                        (click)="importFromImages()"
+                      >
+                        Bilder analysieren
+                      </button>
+                    </div>
+                  </div>
+                </z-disclosure>
+
+                <z-disclosure
+                  title="Website &amp; Design-Tokens importieren"
+                  summary="CSS-Variablen, Schriften, theme-color und og:image einer Website auslesen"
+                >
+                  <div class="app-form">
+                    <z-field
+                      label="Website-URL"
+                      for="style-import-url"
+                      hint="z. B. https://zenit-hosting.de (private/lokale Adressen werden blockiert)."
+                    >
+                      <input
+                        zInput
+                        id="style-import-url"
+                        type="url"
+                        [value]="styleImportUrl()"
+                        [disabled]="!canImport() || importing()"
+                        (input)="styleImportUrl.set($any($event.target).value)"
+                        placeholder="https://zenit-hosting.de"
+                      />
+                    </z-field>
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        type="button"
+                        [loading]="importing()"
+                        [disabled]="!canImport() || importing() || !styleImportUrl().trim()"
+                        (click)="importFromWebsite()"
+                      >
+                        Design-Tokens importieren
+                      </button>
+                    </div>
+                  </div>
+                </z-disclosure>
+
+                <z-disclosure
                   title="Manueller Stil-Import (Beispiel-Captions)"
                   summary="Ohne Konto-Zugriff eigene Texte analysieren"
                 >
@@ -891,6 +979,108 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                     </div>
                   </div>
                 </z-disclosure>
+              </div>
+            </z-panel>
+
+            <z-panel title="Stil-Presets &amp; JSON-Austausch" headingLevel="2">
+              <div class="app-content">
+                @if (presetError()) {
+                  <z-alert role="alert" status="danger" icon="error" title="Preset-Fehler">
+                    {{ presetError() }}
+                  </z-alert>
+                }
+                @if (presets().length === 0) {
+                  <p class="app-text z-subtle">
+                    Noch keine Stil-Presets gespeichert. Speichere das aktive Profil unten als
+                    wiederverwendbares Preset oder importiere eine JSON-Datei.
+                  </p>
+                } @else {
+                  <div class="studio-account-list">
+                    @for (preset of presets(); track preset.id) {
+                      <div class="studio-account-card">
+                        <span>
+                          <strong>{{ preset.name }}</strong>
+                          @if (preset.description) {
+                            <span class="z-muted"> · {{ preset.description }}</span>
+                          }
+                        </span>
+                        <span class="z-cluster">
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!canImport()"
+                            (click)="applyPreset(preset)"
+                          >
+                            Laden
+                          </button>
+                          @if (isAdmin()) {
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [disabled]="presetBusy()"
+                              (click)="deletePreset(preset)"
+                            >
+                              Löschen
+                            </button>
+                          }
+                        </span>
+                      </div>
+                    }
+                  </div>
+                }
+
+                <div class="app-row app-row--top">
+                  @if (isAdmin() && styleDraft()) {
+                    <z-field label="Neues Preset-Name" for="style-preset-name">
+                      <input
+                        zInput
+                        id="style-preset-name"
+                        [value]="presetName()"
+                        (input)="presetName.set($any($event.target).value)"
+                        placeholder="z. B. Zenit Dark-Tech"
+                      />
+                    </z-field>
+                    <z-field label="Beschreibung (optional)" for="style-preset-desc">
+                      <input
+                        zInput
+                        id="style-preset-desc"
+                        [value]="presetDescription()"
+                        (input)="presetDescription.set($any($event.target).value)"
+                        placeholder="z. B. Produktupdates & Changelogs"
+                      />
+                    </z-field>
+                    <button
+                      zBtn="secondary"
+                      type="button"
+                      [loading]="presetBusy()"
+                      [disabled]="presetBusy() || !presetName().trim()"
+                      (click)="saveCurrentAsPreset()"
+                    >
+                      Als Preset speichern
+                    </button>
+                  }
+                </div>
+
+                <div class="z-cluster">
+                  @if (styleDraft()) {
+                    <button zBtn="ghost" size="sm" type="button" (click)="exportStyleJson()">
+                      Profil als JSON exportieren
+                    </button>
+                  }
+                  @if (canImport()) {
+                    <label class="z-muted" for="style-json-import">
+                      JSON importieren:
+                      <input
+                        id="style-json-import"
+                        type="file"
+                        accept="application/json,.json"
+                        (change)="importStyleJson($event)"
+                      />
+                    </label>
+                  }
+                </div>
               </div>
             </z-panel>
 
@@ -1087,7 +1277,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         <z-select>
                           <select
                             id="style-aspect-ratio"
-                            [value]="draft.preferredAspectRatio ?? '4:5'"
+                            [value]="draft.preferredAspectRatio || '4:5'"
                             [disabled]="!canImport()"
                             (change)="
                               updateStyleField('preferredAspectRatio', $any($event.target).value)
@@ -1105,7 +1295,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         <z-select>
                           <select
                             id="style-media-kind"
-                            [value]="draft.preferredMediaKind ?? 'image'"
+                            [value]="draft.preferredMediaKind || 'image'"
                             [disabled]="!canImport()"
                             (change)="
                               updateStyleField('preferredMediaKind', $any($event.target).value)
@@ -1145,7 +1335,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         <z-select>
                           <select
                             id="style-emoji-usage"
-                            [value]="draft.emojiUsage ?? 'Sparsam'"
+                            [value]="draft.emojiUsage || 'Keine'"
                             [disabled]="!canImport()"
                             (change)="updateStyleField('emojiUsage', $any($event.target).value)"
                           >
@@ -1171,10 +1361,12 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       label="Marken-Hashtags"
                       for="style-hashtags"
                       hint="Kommagetrennt, z. B. zenitcast, cloud, hosting"
+                      [error]="hashtagError()"
                     >
                       <input
                         zInput
                         id="style-hashtags"
+                        [invalid]="!!hashtagError()"
                         [value]="draft.signatureHashtags.join(', ')"
                         [readOnly]="!canImport()"
                         (input)="updateStyleHashtags($any($event.target).value)"
@@ -1696,7 +1888,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       <input
                         zInput
                         type="number"
-                        min="1"
+                        min="7"
                         max="365"
                         step="1"
                         id="cfg-ap-lookback"
@@ -1913,7 +2105,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         zInput
                         type="number"
                         min="1"
-                        max="100"
+                        max="256"
                         step="1"
                         id="cfg-max-image"
                         [value]="settingsForm().maxImageMB"
@@ -1952,7 +2144,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         zInput
                         type="number"
                         min="1"
-                        max="50"
+                        max="100"
                         step="1"
                         id="cfg-max-assets"
                         [value]="settingsForm().maxAssetsPerDraft"
@@ -2163,10 +2355,15 @@ export class StudioPage implements OnInit {
   protected readonly useVision = signal(true);
   protected readonly styleNotes = signal('');
   protected readonly manualCaptions = signal('');
+  protected readonly selectedUploadFiles = signal<File[]>([]);
+  protected readonly styleImportUrl = signal('');
   protected readonly importing = signal(false);
   protected readonly importError = signal('');
+  protected readonly importWarnings = signal<string[]>([]);
+  protected readonly importVisionError = signal('');
   protected readonly styleSaveError = signal('');
   protected readonly colorError = signal('');
+  protected readonly hashtagError = signal('');
   protected readonly colorRoleErrors = signal<Partial<Record<keyof BrandColorRoles, string>>>({});
   protected readonly styleDraft = signal<BrandStyleProfile | null>(null);
   protected readonly hasUnsavedStylePreview = signal(false);
@@ -2174,6 +2371,23 @@ export class StudioPage implements OnInit {
   protected readonly applyToDefaults = signal(true);
   protected readonly applyToAutopilot = signal(true);
   protected readonly savingStyle = signal(false);
+
+  // Style presets state
+  protected readonly presetsRes = resource({
+    loader: () => this.api.listBrandStylePresets(),
+  });
+  protected readonly presets = computed<BrandStylePreset[]>(
+    () => resourceValue(this.presetsRes)?.presets ?? [],
+  );
+  protected readonly presetName = signal('');
+  protected readonly presetDescription = signal('');
+  protected readonly presetBusy = signal(false);
+  protected readonly presetError = signal('');
+  protected readonly uploadFileNames = computed(() =>
+    this.selectedUploadFiles()
+      .map((f) => f.name)
+      .join(', '),
+  );
 
   // Settings form state
   protected readonly settingsForm = signal<SettingsFormState>(DEFAULT_SETTINGS_FORM);
@@ -2460,6 +2674,8 @@ export class StudioPage implements OnInit {
     }
     this.importing.set(true);
     this.importError.set('');
+    this.importWarnings.set([]);
+    this.importVisionError.set('');
     try {
       const notes = this.styleNotes().trim();
       const res = await this.api.importMediaStyle({
@@ -2468,10 +2684,66 @@ export class StudioPage implements OnInit {
         styleNotes: notes || undefined,
         useVision: this.styleState()?.visionReady ? this.useVision() : false,
       });
-      this.styleDraft.set(cloneProfile(res.profile));
-      this.colorRoleErrors.set({});
-      this.hasUnsavedStylePreview.set(true);
+      this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Markenstil analysiert. Prüfe die Vorschau und speichere sie.');
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.importError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.importing.set(false);
+    }
+  }
+
+  protected onUploadFilesSelected(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    const files = input?.files ? Array.from(input.files).slice(0, 6) : [];
+    this.selectedUploadFiles.set(files);
+  }
+
+  protected async importFromImages(): Promise<void> {
+    const files = this.selectedUploadFiles();
+    if (files.length === 0 || this.importing()) {
+      return;
+    }
+    this.importing.set(true);
+    this.importError.set('');
+    this.importWarnings.set([]);
+    this.importVisionError.set('');
+    try {
+      const notes = this.styleNotes().trim();
+      const res = await this.api.importBrandStyleImages(files, {
+        styleNotes: notes || undefined,
+        useVision: this.styleState()?.visionReady ? this.useVision() : false,
+      });
+      this.applyImportedStyle(res.profile, res.warnings, res.visionError);
+      this.toast.success('Bilder analysiert. Prüfe die Vorschau und speichere sie.');
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.importError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.importing.set(false);
+    }
+  }
+
+  protected async importFromWebsite(): Promise<void> {
+    const url = this.styleImportUrl().trim();
+    if (!url || this.importing()) {
+      return;
+    }
+    this.importing.set(true);
+    this.importError.set('');
+    this.importWarnings.set([]);
+    this.importVisionError.set('');
+    try {
+      const notes = this.styleNotes().trim();
+      const res = await this.api.importBrandStyleURL(url, {
+        styleNotes: notes || undefined,
+        useVision: this.styleState()?.visionReady ? this.useVision() : false,
+      });
+      this.applyImportedStyle(res.profile, res.warnings, res.visionError);
+      this.toast.success('Website-Design-Tokens importiert. Prüfe die Vorschau.');
     } catch (err) {
       const msg = actionErrorMessage(err);
       this.importError.set(msg);
@@ -2492,14 +2764,15 @@ export class StudioPage implements OnInit {
     }
     this.importing.set(true);
     this.importError.set('');
+    this.importWarnings.set([]);
+    this.importVisionError.set('');
     try {
       const notes = this.styleNotes().trim();
       const res = await this.api.importMediaStyle({
         manualCaptions: captions,
         styleNotes: notes || undefined,
       });
-      this.styleDraft.set(cloneProfile(res.profile));
-      this.hasUnsavedStylePreview.set(true);
+      this.applyImportedStyle(res.profile, res.warnings, res.visionError);
       this.toast.success('Beispiel-Captions analysiert. Prüfe die Vorschau.');
     } catch (err) {
       const msg = actionErrorMessage(err);
@@ -2507,6 +2780,109 @@ export class StudioPage implements OnInit {
       this.toast.error(msg);
     } finally {
       this.importing.set(false);
+    }
+  }
+
+  private applyImportedStyle(
+    profile: BrandStyleProfile,
+    warnings?: string[],
+    visionError?: string,
+  ): void {
+    this.styleDraft.set(cloneProfile(profile));
+    this.colorRoleErrors.set({});
+    this.hashtagError.set('');
+    this.importWarnings.set(warnings ?? []);
+    this.importVisionError.set(visionError ?? '');
+    this.hasUnsavedStylePreview.set(true);
+  }
+
+  protected applyPreset(preset: BrandStylePreset): void {
+    this.applyImportedStyle(preset.profile);
+    this.toast.success(`Preset „${preset.name}“ in die Vorschau geladen.`);
+  }
+
+  protected async saveCurrentAsPreset(): Promise<void> {
+    const draft = this.styleDraft();
+    const name = this.presetName().trim();
+    if (!draft || !name || !this.isAdmin() || this.presetBusy()) {
+      return;
+    }
+    this.presetBusy.set(true);
+    this.presetError.set('');
+    try {
+      const res = await this.api.saveBrandStylePreset({
+        name,
+        description: this.presetDescription().trim() || undefined,
+        profile: draft,
+      });
+      this.presetName.set('');
+      this.presetDescription.set('');
+      this.presetsRes.set({ presets: res.presets, configVersion: res.configVersion });
+      this.toast.success(`Stil-Preset „${res.preset.name}“ gespeichert.`);
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.presetError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.presetBusy.set(false);
+    }
+  }
+
+  protected async deletePreset(preset: BrandStylePreset): Promise<void> {
+    if (!this.isAdmin() || this.presetBusy()) {
+      return;
+    }
+    this.presetBusy.set(true);
+    this.presetError.set('');
+    try {
+      const res = await this.api.deleteBrandStylePreset(preset.id);
+      this.presetsRes.set({ presets: res.presets, configVersion: res.configVersion });
+      this.toast.success(`Stil-Preset „${preset.name}“ gelöscht.`);
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.presetError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.presetBusy.set(false);
+    }
+  }
+
+  protected exportStyleJson(): void {
+    const draft = this.styleDraft();
+    if (!draft) {
+      return;
+    }
+    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `brandstyle-${(draft.sourceHandle || 'export').replace(/[^a-z0-9_-]/gi, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  protected async importStyleJson(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) {
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as BrandStyleProfile;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.colorPalette)) {
+        throw new Error('Ungültige Stil-JSON-Datei (colorPalette fehlt).');
+      }
+      this.applyImportedStyle(parsed);
+      this.toast.success('Stil-JSON in die Vorschau geladen.');
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.importError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      if (input) {
+        input.value = '';
+      }
     }
   }
 
@@ -2520,6 +2896,12 @@ export class StudioPage implements OnInit {
 
   protected updateStyleHashtags(raw: string): void {
     const tags = splitList(raw).map((t) => t.replace(/^#+/, '').toLowerCase());
+    const invalid = tags.find((t) => !HASHTAG_RE.test(t));
+    this.hashtagError.set(
+      invalid
+        ? `Ungültiger Hashtag „${invalid}“ (nur Buchstaben, Ziffern und Unterstriche).`
+        : '',
+    );
     this.updateStyleField('signatureHashtags', tags);
   }
 
@@ -2624,6 +3006,12 @@ export class StudioPage implements OnInit {
     }
     if (Object.keys(this.colorRoleErrors()).length > 0) {
       const msg = 'Bitte alle Farbrollen als gültigen Hex-Code (#RRGGBB) angeben oder leer lassen.';
+      this.styleSaveError.set(msg);
+      this.toast.error(msg);
+      return;
+    }
+    if (this.hashtagError()) {
+      const msg = this.hashtagError();
       this.styleSaveError.set(msg);
       this.toast.error(msg);
       return;
@@ -2810,12 +3198,12 @@ export class StudioPage implements OnInit {
     }
     const checks: [number, number, number, string][] = [
       [form.retentionDays, 1, 3650, 'Aufbewahrungsdauer (Tage)'],
-      [form.autopilotLookbackDays, 1, 365, 'Rückblick-Zeitraum (Tage)'],
+      [form.autopilotLookbackDays, 7, 365, 'Rückblick-Zeitraum (Tage)'],
       [form.autopilotMaxPostsPerDay, 1, 10, 'Max. Posts pro Tag'],
-      [form.maxImageMB, 1, 100, 'Max. Bildgröße (MB)'],
+      [form.maxImageMB, 1, 256, 'Max. Bildgröße (MB)'],
       [form.maxVideoMB, 1, 2000, 'Max. Videogröße (MB)'],
       [form.maxAudioMB, 1, 500, 'Max. Audiogröße (MB)'],
-      [form.maxAssetsPerDraft, 1, 50, 'Max. Medien pro Entwurf'],
+      [form.maxAssetsPerDraft, 1, 100, 'Max. Medien pro Entwurf'],
     ];
     for (const [val, min, max, label] of checks) {
       if (!Number.isFinite(val) || !Number.isInteger(val) || val < min || val > max) {

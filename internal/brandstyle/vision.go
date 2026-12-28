@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	_ "golang.org/x/image/webp"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -93,6 +94,7 @@ type VisionRequest struct {
 	StyleNotes     string
 	SourcePlatform string
 	SourceHandle   string
+	ProfileBio     string
 }
 
 // VisionResult holds structured visual-design analysis returned by Vision-AI.
@@ -503,7 +505,7 @@ func (v *visionClient) callOpenAI(ctx context.Context, client *http.Client, cfg 
 			"type": "image_url",
 			"image_url": map[string]any{
 				"url":    "data:image/jpeg;base64," + b64,
-				"detail": "low",
+				"detail": "high",
 			},
 		})
 	}
@@ -855,6 +857,11 @@ func buildVisionPrompt(req VisionRequest, imageCount int) string {
 		sb.WriteString(")")
 	}
 	sb.WriteString(".\n")
+	if bio := strings.TrimSpace(req.ProfileBio); bio != "" {
+		sb.WriteString("Account bio: ")
+		sb.WriteString(bio)
+		sb.WriteString("\n")
+	}
 	if len(req.Palette) > 0 {
 		sb.WriteString("Locally measured dominant hex palette: ")
 		sb.WriteString(strings.Join(req.Palette, ", "))

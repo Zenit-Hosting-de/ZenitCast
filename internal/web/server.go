@@ -247,6 +247,8 @@ type Server struct {
 	communityTestLimiter     *mediaLimiter
 	publicMediaLimitOnce     sync.Once
 	publicMediaLimiter       *mediaLimiter
+	webhookLimitOnce         sync.Once
+	webhookLimiter           *mediaLimiter
 	discordCacheMu           sync.Mutex
 	discordCache             discordStatusCache
 	discordCacheGen          uint64
@@ -345,7 +347,7 @@ func (s *Server) chain(h http.Handler) http.Handler {
 // rejected by checkOrigin (login CSRF).
 func csrfExempt(checked, plain http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup" || r.URL.Path == "/api/discord/interactions") {
+		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup" || r.URL.Path == "/api/discord/interactions" || r.URL.Path == "/api/webhooks/source-sync") {
 			plain.ServeHTTP(w, r)
 			return
 		}

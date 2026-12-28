@@ -260,8 +260,8 @@ func TestVisionOpenAIRequestResponse(t *testing.T) {
 	if !strings.HasPrefix(uStr, "data:image/jpeg;base64,") {
 		t.Fatalf("expected jpeg data URI, got prefix %q", uStr[:minInt(len(uStr), 40)])
 	}
-	if imgURL["detail"] != "low" {
-		t.Fatalf("expected detail=low, got %v", imgURL["detail"])
+	if imgURL["detail"] != "high" {
+		t.Fatalf("expected detail=high, got %v", imgURL["detail"])
 	}
 	if res.Provider != "openai" || res.LayoutPattern != "Split-Screen" || res.ColorRoles == nil || res.ColorRoles.Accent != "#00AA88" {
 		t.Fatalf("unexpected result: %+v", res)

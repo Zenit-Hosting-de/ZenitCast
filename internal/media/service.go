@@ -34,7 +34,7 @@ const (
 )
 
 // Known built-in provider IDs (in display order).
-var builtinProviderOrder = []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "custom"}
+var builtinProviderOrder = []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "custom", "social-card"}
 
 // Config mirrors settings.MediaConfig without importing internal/settings so
 // internal/media stays decoupled and cross-platform.
@@ -491,6 +491,10 @@ func (s *Service) TestProvider(ctx context.Context, providerID string) (res doma
 		p, err = s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
 	case "antigravity":
 		authMode = "cli"
+		res.AuthMode = authMode
+		p, err = s.buildProvider(providerID, pc, "")
+	case "social-card":
+		authMode = "none"
 		res.AuthMode = authMode
 		p, err = s.buildProvider(providerID, pc, "")
 	case "custom":
@@ -1022,6 +1026,23 @@ func (s *Service) Capabilities(ctx context.Context) CapabilitiesResponse {
 }
 
 func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig) domain.MediaProviderInfo {
+	if id == "social-card" {
+		p, err := s.buildProvider(id, pc, "")
+		if err != nil {
+			return domain.MediaProviderInfo{
+				ID:          id,
+				DisplayName: id,
+				Enabled:     pc.Enabled,
+				Configured:  false,
+				AuthType:    "none",
+				Error:       redactSecrets(err.Error()),
+			}
+		}
+		info := capabilitiesToDomain(p.Capabilities(), pc.Enabled, true, "")
+		info.AuthType = "none"
+		return info
+	}
+
 	if id == "antigravity" {
 		p, err := s.buildProvider(id, pc, "")
 		if err != nil {
@@ -1819,7 +1840,7 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 			}
 			reg.Register(p)
 			continue
-		case "antigravity":
+		case "antigravity", "social-card":
 			p, err := s.buildProvider(id, pc, "")
 			if err != nil {
 				s.log.Warn("build media provider failed", "provider", id, "err", redactSecrets(err.Error()))
@@ -1938,6 +1959,8 @@ func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, ac
 		return provider.NewElevenLabs(pCfg, opts...), nil
 	case "custom":
 		return provider.NewCustom(pCfg, opts...), nil
+	case "social-card":
+		return provider.NewSocialCard(pCfg, opts...), nil
 	default:
 		return nil, fmt.Errorf("%w: unknown provider %q", provider.ErrNotConfigured, id)
 	}

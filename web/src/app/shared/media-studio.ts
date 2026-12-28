@@ -225,6 +225,17 @@ const AUDIO_MODE_LABEL: Record<Exclude<MediaAudioMode, 'none'>, string> = {
 };
 
 const DEFAULT_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:5', '4:3'];
+const SOCIAL_CARD_ASPECT_RATIOS = ['4:5', '1:1', '9:16', '16:9'];
+const SOCIAL_CARD_TEMPLATES: { value: string; label: string }[] = [
+  { value: 'changelog', label: 'Changelog' },
+  { value: 'hardware', label: 'Hardware & Technik' },
+  { value: 'pricing', label: 'Preise & Tarife' },
+  { value: 'discount', label: 'Rabatt & Aktion' },
+  { value: 'tip', label: 'Tipp & Guide' },
+  { value: 'status', label: 'Status & Wartung' },
+  { value: 'spotlight', label: 'Spotlight / Ankündigung' },
+  { value: 'quote', label: 'Zitat' },
+];
 
 const DEFAULT_NANO_BANANA_MODELS = [
   'gemini-nano-banana-3',
@@ -1131,6 +1142,24 @@ function formatFileSize(bytes: number): string {
                   </z-field>
                 }
 
+                @if (isSocialCardProvider()) {
+                  <z-field label="Karten-Vorlage" for="ms-card-template">
+                    <z-select>
+                      <select
+                        id="ms-card-template"
+                        [value]="cardTemplate()"
+                        (change)="cardTemplate.set($any($event.target).value)"
+                      >
+                        @for (tpl of socialCardTemplates; track tpl.value) {
+                          <option [value]="tpl.value" [selected]="cardTemplate() === tpl.value">
+                            {{ tpl.label }}
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+
                 @if (mode() !== 'audio') {
                   <z-field label="Seitenverhältnis" for="ms-aspect">
                     <z-select>
@@ -1942,7 +1971,9 @@ export class MediaStudio {
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly mode = signal<StudioMode>('image');
   protected readonly defaultAspectRatios = DEFAULT_ASPECT_RATIOS;
+  protected readonly socialCardTemplates = SOCIAL_CARD_TEMPLATES;
   protected readonly visualPresets = VISUAL_PRESETS;
+  protected readonly cardTemplate = signal('spotlight');
   protected readonly visualPreset = signal<VisualRealismPreset>('photorealistic');
   private visualPresetOverridden = false;
   protected readonly targetValue = signal('');
@@ -2288,7 +2319,14 @@ export class MediaStudio {
     return models.includes(current) ? current : models[0];
   });
 
+  protected readonly isSocialCardProvider = computed(
+    () => this.mode() === 'image' && this.activeProvider()?.id === 'social-card',
+  );
+
   protected readonly aspectRatioOptions = computed(() => {
+    if (this.isSocialCardProvider()) {
+      return SOCIAL_CARD_ASPECT_RATIOS;
+    }
     const ratios = this.activeProvider()?.aspectRatios ?? [];
     return ratios.length > 0 ? ratios : DEFAULT_ASPECT_RATIOS;
   });
@@ -3114,10 +3152,12 @@ export class MediaStudio {
     if (currentMode !== 'audio') {
       req.negativePrompt = this.negativePrompt().trim() || undefined;
       req.aspectRatio = this.aspectRatio() || undefined;
+      const params: Record<string, unknown> = {};
+      if (this.isSocialCardProvider()) {
+        params['cardTemplate'] = this.cardTemplate();
+      }
       if (this.visualPreset()) {
-        const params: Record<string, unknown> = {
-          visualPreset: this.visualPreset(),
-        };
+        params['visualPreset'] = this.visualPreset();
         if (
           currentMode === 'video' &&
           this.aspectRatio() === '9:16' &&
@@ -3125,6 +3165,8 @@ export class MediaStudio {
         ) {
           params['reelMode'] = true;
         }
+      }
+      if (Object.keys(params).length > 0) {
         req.params = params;
       }
     }

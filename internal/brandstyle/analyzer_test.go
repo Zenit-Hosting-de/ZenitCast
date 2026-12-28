@@ -555,9 +555,9 @@ func TestAnalyzeMediaMix_ReelsExtraImagesAndTopSamples(t *testing.T) {
 	if p.ImageCount != 1 || p.VideoCount != 1 || p.CarouselCount != 1 {
 		t.Fatalf("unexpected media mix counts: img=%d vid=%d car=%d", p.ImageCount, p.VideoCount, p.CarouselCount)
 	}
-	// Primary (car-1, img-1) + max 2 extra slides from car-1 = 4 analyzed images.
-	if p.AnalyzedImages != 4 {
-		t.Fatalf("expected 4 analyzed images (2 primary + 2 extra capped), got %d", p.AnalyzedImages)
+	// Primary (car-1, img-1) + max 3 extra slides from car-1 = 5 analyzed images.
+	if p.AnalyzedImages != 5 {
+		t.Fatalf("expected 5 analyzed images (2 primary + 3 extra capped), got %d", p.AnalyzedImages)
 	}
 	if !strings.Contains(p.VideoStyle, "Reels") {
 		t.Fatalf("expected VideoStyle to mention Reels, got %q", p.VideoStyle)

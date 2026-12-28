@@ -98,7 +98,7 @@ var (
 		"physically plausible motion",
 	}
 
-	reGraphicSignal = regexp.MustCompile(`(?i)\b(vector|infographic|icons?|illustrations?|illustrated|typography|graphic\s+card|diagrams?)\b`)
+	reGraphicSignal = regexp.MustCompile(`(?i)(?:\b(?:vector|infographic|icons?|illustrations?|illustrated|typography|graphic\s+card|diagrams?|[a-zäöüß-]*karte|social-card|grafik|diagramm|preisliste|changelog|übersicht|layout|screenshot)\b|ui-)`)
 	reFlatWord      = regexp.MustCompile(`(?i)\bflat\b`)
 	reFlatPhotoTerm = regexp.MustCompile(`(?i)\bflat[\s-]+(lay|surface|ground|horizon|roof|bread)\b`)
 
@@ -205,8 +205,10 @@ func ExtractReelMode(params map[string]any) bool {
 	return ok && v
 }
 
-// StripInternalParams returns a shallow copy of params without "visualPreset" and "reelMode".
-// It returns nil if params is empty or contains only internal keys.
+// StripInternalParams returns a shallow copy of params without internal keys
+// ("visualPreset", "reelMode", and any "card*" or "brand*" keys) so external
+// AI providers never receive local renderer directives. It returns nil if
+// params is empty or contains only internal keys.
 func StripInternalParams(params map[string]any) map[string]any {
 	if len(params) == 0 {
 		return nil
@@ -214,6 +216,12 @@ func StripInternalParams(params map[string]any) map[string]any {
 	out := maps.Clone(params)
 	delete(out, internalParamVisualPreset)
 	delete(out, internalParamReelMode)
+	for k := range out {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "card") || strings.HasPrefix(lk, "brand") {
+			delete(out, k)
+		}
+	}
 	if len(out) == 0 {
 		return nil
 	}

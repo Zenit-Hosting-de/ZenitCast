@@ -78,9 +78,11 @@ func countHashtags(rendered string, tags []string) int {
 
 // ValidateOptions configures ValidateWithOptions.
 type ValidateOptions struct {
-	LocalOnly bool
-	Post      *domain.Post
-	SkipStore bool
+	LocalOnly           bool
+	Post                *domain.Post
+	SkipStore           bool
+	MediaPublicURLReady bool
+	MediaURLFunc        func(domain.MediaAttachment) string
 }
 
 // Validate computes the warnings of a draft: forbidden brand phrases in the
@@ -112,11 +114,18 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 	if len(atts) > 0 {
 		content.Media = make([]publish.MediaAttachment, len(atts))
 		for i, a := range atts {
+			var publicURL string
+			if opts.MediaURLFunc != nil && a.AssetID != uuid.Nil {
+				publicURL = strings.TrimSpace(opts.MediaURLFunc(a))
+			} else if opts.MediaPublicURLReady && a.AssetID != uuid.Nil {
+				publicURL = "https://media.zenitcast.invalid/api/media/public/" + a.AssetID.String()
+			}
 			content.Media[i] = publish.MediaAttachment{
 				Kind:       string(a.Kind),
 				MIMEType:   a.MIMEType,
 				AltText:    a.AltText,
 				Transcript: a.Transcript,
+				PublicURL:  publicURL,
 				Width:      a.Width,
 				Height:     a.Height,
 				DurationMS: a.DurationMS,
@@ -143,6 +152,7 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 	}
 	cfg := s.opts.Config
 	out := brand.NewChecker(cfg.Brand().ForbiddenPhrases).Check(rendered)
+	out = append(out, brand.CheckStyleRules(rendered, cfg.Brand().StyleRules)...)
 	if s.platformDisabled(d.Platform) {
 		out = append(out, domain.Warning{Code: WarningPlatformDisabled,
 			Message: "Die Plattform ist deaktiviert. Aktiviere sie, bevor du den Entwurf freigibst oder einplanst."})

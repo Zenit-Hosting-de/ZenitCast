@@ -43,10 +43,54 @@ type Config struct {
 	// after generation.
 	ForbiddenPhrases []string `json:"forbiddenPhrases"`
 	// DefaultHashtags without or with leading '#'.
-	DefaultHashtags []string  `json:"defaultHashtags"`
-	Products        []Product `json:"products"`
-	CTAs            []string  `json:"ctas"`
-	Examples        []Example `json:"examples"`
+	DefaultHashtags []string        `json:"defaultHashtags"`
+	Products        []Product       `json:"products"`
+	CTAs            []string        `json:"ctas"`
+	Examples        []Example       `json:"examples"`
+	ContentPillars  []ContentPillar `json:"contentPillars,omitempty"`
+	StyleRules      StyleRules      `json:"styleRules,omitempty"`
+}
+
+// Preferred media provider values for a content pillar.
+const (
+	PillarMediaSocialCard = "social-card"
+	PillarMediaAI         = "ai"
+	PillarMediaAuto       = "auto"
+)
+
+// ContentPillar defines a recurring content theme with cadence weighting and
+// media defaults for autopilot rotation.
+type ContentPillar struct {
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Description            string   `json:"description,omitempty"`
+	CadenceWeight          int      `json:"cadenceWeight,omitempty"`
+	PreferredMediaProvider string   `json:"preferredMediaProvider,omitempty"`
+	PreferredCardTemplate  string   `json:"preferredCardTemplate,omitempty"`
+	RequireLiveContextTag  string   `json:"requireLiveContextTag,omitempty"`
+	TargetPlatforms        []string `json:"targetPlatforms,omitempty"`
+	Enabled                *bool    `json:"enabled,omitempty"`
+}
+
+// IsEnabled reports whether the pillar participates in rotation (defaults to true).
+func (p ContentPillar) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
+}
+
+// Weight returns the effective positive cadence weight (defaults to 1).
+func (p ContentPillar) Weight() int {
+	if p.CadenceWeight <= 0 {
+		return 1
+	}
+	return p.CadenceWeight
+}
+
+// StyleRules configures deterministic language and formatting checks.
+type StyleRules struct {
+	ForbidEmojis              bool `json:"forbidEmojis,omitempty"`
+	ForbidEmDash              bool `json:"forbidEmDash,omitempty"`
+	ForbidAllCapsLabels       bool `json:"forbidAllCapsLabels,omitempty"`
+	RequireGermanNumberFormat bool `json:"requireGermanNumberFormat,omitempty"`
 }
 
 // Product is something the brand offers, with its landing page.
@@ -106,6 +150,22 @@ func Render(c Config) string {
 		fmt.Fprintf(&b, "Sprache: %s\n", lang)
 	}
 	writeList(&b, "Richtlinien", c.Guidelines)
+	var styleHints []string
+	if c.StyleRules.ForbidEmojis {
+		styleHints = append(styleHints, "keine Emojis")
+	}
+	if c.StyleRules.ForbidEmDash {
+		styleHints = append(styleHints, "keine Gedankenstriche als Satzbau")
+	}
+	if c.StyleRules.ForbidAllCapsLabels {
+		styleHints = append(styleHints, "keine Versal-Labels, normale Groß- und Kleinschreibung")
+	}
+	if c.StyleRules.RequireGermanNumberFormat {
+		styleHints = append(styleHints, "deutsches Zahlenformat mit Komma und Leerzeichen vor Einheit/Währung (z. B. 1,98 € oder 100 %)")
+	}
+	if len(styleHints) > 0 {
+		fmt.Fprintf(&b, "Formale Stilregeln: %s.\n", strings.Join(styleHints, "; "))
+	}
 	// Same list the checker uses: without duplicate variants and without
 	// phrases that are invisible after normalisation.
 	if phrases := c.Checker().display; len(phrases) > 0 {

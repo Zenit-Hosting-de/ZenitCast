@@ -33,26 +33,37 @@ type ImportRequest struct {
 	ManualCaptions []string
 	StyleNotes     string
 	UseVision      *bool
+	AppSecret      string // optional Meta app secret for appsecret_proof
+}
+
+// ImportResult wraps an imported BrandStyleProfile with non-fatal warnings and
+// an optional sanitized Vision-AI error message so failures remain visible.
+type ImportResult struct {
+	Profile     domain.BrandStyleProfile `json:"profile"`
+	Warnings    []string                 `json:"warnings,omitempty"`
+	VisionError string                   `json:"visionError,omitempty"`
 }
 
 // Options configure a brand style Service.
 type Options struct {
-	Accounts     AccountResolver
-	GraphBaseURL string
-	HTTPClient   *http.Client // optional override for tests only
-	Now          func() time.Time
-	Vision       VisionAnalyzer
-	Logger       *slog.Logger
+	Accounts          AccountResolver
+	GraphBaseURL      string
+	HTTPClient        *http.Client // optional override for tests only
+	WebsiteHTTPClient *http.Client // optional override for website token tests only
+	Now               func() time.Time
+	Vision            VisionAnalyzer
+	Logger            *slog.Logger
 }
 
 // Service coordinates listing eligible accounts, fetching recent posts, and
 // running the pure-Go brand style analyzer.
 type Service struct {
-	accounts AccountResolver
-	fetcher  *fetcher
-	vision   VisionAnalyzer
-	log      *slog.Logger
-	now      func() time.Time
+	accounts      AccountResolver
+	fetcher       *fetcher
+	websiteClient *http.Client
+	vision        VisionAnalyzer
+	log           *slog.Logger
+	now           func() time.Time
 }
 
 // NewService constructs a brand style import Service. When opts.HTTPClient is
@@ -67,11 +78,12 @@ func NewService(opts Options) *Service {
 		log = slog.Default()
 	}
 	return &Service{
-		accounts: opts.Accounts,
-		fetcher:  newFetcher(opts.HTTPClient, opts.GraphBaseURL),
-		vision:   opts.Vision,
-		log:      log,
-		now:      nowFn,
+		accounts:      opts.Accounts,
+		fetcher:       newFetcher(opts.HTTPClient, opts.GraphBaseURL),
+		websiteClient: opts.WebsiteHTTPClient,
+		vision:        opts.Vision,
+		log:           log,
+		now:           nowFn,
 	}
 }
 
@@ -126,7 +138,7 @@ func (s *Service) ListEligibleAccounts(ctx context.Context) ([]domain.StyleImpor
 const (
 	maxManualCaptions     = 50
 	maxManualCaptionRunes = 4000
-	maxStyleNotesRunes    = 1000
+	maxStyleNotesRunes    = 2000
 )
 
 func sanitizeManualCaptions(in []string) []string {
@@ -167,31 +179,49 @@ func sanitizeStyleNotes(raw string) string {
 // ImportFromAccount analyzes posts fetched from req.AccountID or falls back to
 // req.ManualCaptions / req.StyleNotes when req.AccountID is nil.
 func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (domain.BrandStyleProfile, error) {
+	res, err := s.ImportFromAccountDetailed(ctx, req)
+	if err != nil {
+		return domain.BrandStyleProfile{}, err
+	}
+	return res.Profile, nil
+}
+
+// ImportFromAccountDetailed performs the same analysis as ImportFromAccount and
+// also returns non-fatal warnings and any Vision-AI error message.
+func (s *Service) ImportFromAccountDetailed(ctx context.Context, req ImportRequest) (ImportResult, error) {
 	styleNotes := sanitizeStyleNotes(req.StyleNotes)
 	if req.AccountID == nil {
 		captions := sanitizeManualCaptions(req.ManualCaptions)
 		if len(captions) == 0 && styleNotes == "" {
-			return domain.BrandStyleProfile{}, errors.New("bitte ein Konto auswählen oder mindestens einen Beispieltext bzw. Stilhinweis angeben")
+			return ImportResult{}, errors.New("bitte ein Konto auswählen oder mindestens einen Beispieltext bzw. Stilhinweis angeben")
 		}
-		return AnalyzeManual(captions, styleNotes, s.now()), nil
+		return ImportResult{
+			Profile: AnalyzeManual(captions, styleNotes, s.now()),
+		}, nil
 	}
 
 	if s.accounts == nil {
-		return domain.BrandStyleProfile{}, errors.New("kein Konten-Resolver konfiguriert")
+		return ImportResult{}, errors.New("kein Konten-Resolver konfiguriert")
 	}
 
 	acc, err := s.accounts.ResolveAccount(ctx, *req.AccountID)
 	if err != nil {
-		return domain.BrandStyleProfile{}, err
+		return ImportResult{}, err
+	}
+	if strings.TrimSpace(req.AppSecret) != "" && strings.TrimSpace(acc.AppSecret) == "" {
+		acc.AppSecret = strings.TrimSpace(req.AppSecret)
 	}
 
-	posts, sourcePlatform, handle, err := s.fetcher.FetchPosts(ctx, acc, req.Limit)
+	posts, sourcePlatform, handle, profileBio, fetchWarnings, err := s.fetcher.FetchPostsDetailed(ctx, acc, req.Limit)
 	if err != nil {
-		return domain.BrandStyleProfile{}, err
+		return ImportResult{}, err
 	}
 	if len(posts) == 0 {
-		return domain.BrandStyleProfile{}, errors.New("es wurden keine Beiträge zum Analysieren gefunden")
+		return ImportResult{}, errors.New("es wurden keine Beiträge zum Analysieren gefunden")
 	}
+
+	warnings := append([]string(nil), fetchWarnings...)
+	var visionErrMsg string
 
 	profile := Analyze(posts, styleNotes, s.now())
 	useVision := req.UseVision == nil || *req.UseVision
@@ -203,26 +233,35 @@ func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (dom
 				StyleNotes:     styleNotes,
 				SourcePlatform: sourcePlatform,
 				SourceHandle:   handle,
+				ProfileBio:     profileBio,
 			})
 			if verr == nil {
 				profile = MergeVision(profile, vr, styleNotes)
 			} else {
+				visionErrMsg = sanitizeErrorForLog(verr)
+				warnings = append(warnings, "Vision-KI-Analyse fehlgeschlagen: "+truncateRunes(visionErrMsg, 220))
 				log := s.log
 				if log == nil {
 					log = slog.Default()
 				}
 				log.Warn("brand style vision analysis failed; falling back to local profile",
 					"platform", sourcePlatform,
-					"error", sanitizeErrorForLog(verr),
+					"error", visionErrMsg,
 				)
 			}
+		} else {
+			warnings = append(warnings, "Vision-KI ist derzeit nicht konfiguriert; es wurde nur die lokale Analyse verwendet.")
 		}
 	}
 	idCopy := *req.AccountID
 	profile.SourceAccountID = &idCopy
 	profile.SourcePlatform = sourcePlatform
 	profile.SourceHandle = handle
-	return profile, nil
+	return ImportResult{
+		Profile:     profile,
+		Warnings:    warnings,
+		VisionError: visionErrMsg,
+	}, nil
 }
 
 func hasDownloadedImages(posts []FetchedPost) bool {

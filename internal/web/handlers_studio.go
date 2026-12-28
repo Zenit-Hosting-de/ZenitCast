@@ -3,8 +3,13 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -21,20 +26,29 @@ import (
 const (
 	styleImportRatePerMin = 10
 	styleImportBurst      = 3
+	styleImportTimeout    = 90 * time.Second
 
-	auditActionBrandStyleImport    = "media.style.import"
-	auditActionBrandStyleUpdate    = "media.style.update"
-	auditActionMediaSettingsUpdate = "media.settings.update"
-	auditTargetBrandStyle          = "media_style"
-	auditTargetMediaSettings       = "media_settings"
+	auditActionBrandStyleImport       = "media.style.import"
+	auditActionBrandStyleUpdate       = "media.style.update"
+	auditActionBrandStylePresetSave   = "media.style.preset.save"
+	auditActionBrandStylePresetDelete = "media.style.preset.delete"
+	auditActionMediaSettingsUpdate    = "media.settings.update"
+	auditTargetBrandStyle             = "media_style"
+	auditTargetMediaSettings          = "media_settings"
 
-	defaultStyleImportLimit = 12
-	maxStyleImportLimit     = 25
-	maxManualCaptions       = 25
-	maxManualCaptionRunes   = 4000
-	maxStyleNotesRunes      = 2000
-	maxSettingsCommentRunes = 500
+	defaultStyleImportLimit      = 12
+	maxStyleImportLimit          = 25
+	maxManualCaptions            = 25
+	maxManualCaptionRunes        = 4000
+	maxStyleNotesRunes           = 2000
+	maxSettingsCommentRunes      = 500
+	maxBrandStylePresets         = 25
+	maxBrandStylePresetNameRunes = 120
+	maxBrandStylePresetDescRunes = 500
+	maxStyleImagesMultipartBytes = int64(brandstyle.MaxUploadImages*brandstyle.MaxUploadImageBytes + (2 << 20))
 )
+
+var presetIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 var validAspectRatios = map[string]bool{
 	"1:1":  true,
@@ -240,7 +254,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Title:          "Markenstil importieren",
 			Status:         styleStepStatus,
 			Summary:        styleSummary,
-			Route:          "/media-ai",
+			Route:          "/studio?tab=style",
 			OptimalDefault: "Letzte 12 Beiträge analysieren (Farbpalette, Format, Tonalität, Hashtags)",
 		},
 		{
@@ -248,7 +262,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Title:          "Google Flow (Bild- & Video-KI) verbinden",
 			Status:         googleStepStatus,
 			Summary:        googleSummary,
-			Route:          "/media-ai",
+			Route:          "/studio?tab=settings",
 			OptimalDefault: "Nano Banana 3 (gemini-nano-banana-3) & Veo 3.1 (veo-3.1-generate-preview)",
 		},
 		{
@@ -256,7 +270,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Title:          "S3 60-Tage-Speicher & Täglicher Autopilot",
 			Status:         autonomousStepStatus,
 			Summary:        autonomousSummary,
-			Route:          "/media-ai",
+			Route:          "/studio?tab=settings",
 			OptimalDefault: "Hybrid-S3 (eu-central-1, 60 Tage) & Autopilot täglich 09:00 Uhr",
 		},
 	}
@@ -351,7 +365,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Configured:       styleImported,
 			Source:           "Konfiguration (media.brandStyle)",
 			KeyName:          "media.brandStyle",
-			WhereToGet:       "Im Studio-Assistenten auf /media-ai aus deinen letzten Beiträgen oder Captions importieren.",
+			WhereToGet:       "Im Studio (/studio?tab=style) aus deinen letzten Beiträgen, Screenshots oder Website-Tokens importieren.",
 			HowBackendUsesIt: "Reichert Bild-/Video-Prompts sowie den Tages-Autopilot mit Farben, Lichtstimmung, Tonalität und Hashtags an.",
 			OptimalDefault:   "12 Beiträge importieren und auf Standardwerte + Autopilot anwenden",
 		},
@@ -479,7 +493,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Configured:       autopilotEnabled,
 			Source:           "Konfiguration (media.autopilot)",
 			KeyName:          "media.autopilot.enabled / dailyTime",
-			WhereToGet:       "Direkt in den optimierten Einstellungen auf /media-ai aktivierbar.",
+			WhereToGet:       "Direkt in den optimierten Einstellungen im Studio (/studio?tab=settings) aktivierbar.",
 			HowBackendUsesIt: "Erstellt einmal täglich automatisch eine Post-Idee inkl. Entwurf und KI-Medien aus den Top-Insights.",
 			OptimalDefault:   "09:00 Uhr, Lookback 60 Tage, 1 Beitrag/Tag, Audio optional (false)",
 		},
@@ -519,10 +533,32 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// visionStatusProvider is implemented by brandstyle.Service to report whether
-// an optional Vision analyzer is configured.
+// Optional capability interfaces implemented by *brandstyle.Service.
 type visionStatusProvider interface {
 	VisionStatus(ctx context.Context) (bool, string)
+}
+
+type detailedStyleImporter interface {
+	ImportFromAccountDetailed(ctx context.Context, req brandstyle.ImportRequest) (brandstyle.ImportResult, error)
+}
+
+type imagesStyleImporter interface {
+	ImportFromImages(ctx context.Context, req brandstyle.ImagesImportRequest) (brandstyle.ImportResult, error)
+}
+
+type websiteStyleImporter interface {
+	ImportFromWebsite(ctx context.Context, req brandstyle.WebsiteImportRequest) (brandstyle.ImportResult, error)
+}
+
+func (s *Server) metaAppSecret(ctx context.Context) string {
+	if !s.hasVaultStore() {
+		return ""
+	}
+	mc, err := s.vault.OAuthClient(ctx, domain.PlatformMeta)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(mc.ClientSecret)
 }
 
 // getMediaStyle serves GET /api/media/style.
@@ -623,17 +659,34 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := s.opts.BrandStyle.ImportFromAccount(r.Context(), brandstyle.ImportRequest{
+	importCtx, cancel := context.WithTimeout(r.Context(), styleImportTimeout)
+	defer cancel()
+
+	importReq := brandstyle.ImportRequest{
 		AccountID:      parsedID,
 		Limit:          limit,
 		ManualCaptions: captions,
 		StyleNotes:     styleNotes,
 		UseVision:      in.UseVision,
-	})
+	}
+	if parsedID != nil {
+		importReq.AppSecret = s.metaAppSecret(importCtx)
+	}
+
+	var result brandstyle.ImportResult
+	var err error
+	if di, ok := s.opts.BrandStyle.(detailedStyleImporter); ok {
+		result, err = di.ImportFromAccountDetailed(importCtx, importReq)
+	} else {
+		var p domain.BrandStyleProfile
+		p, err = s.opts.BrandStyle.ImportFromAccount(importCtx, importReq)
+		result.Profile = p
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(publish.Redact(err.Error()), 300), nil)
 		return
 	}
+	profile := result.Profile
 	targetID := "manual"
 	if parsedID != nil {
 		targetID = parsedID.String()
@@ -647,10 +700,431 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 			"analyzedImages":       profile.AnalyzedImages,
 			"visionAnalyzedImages": profile.VisionAnalyzedImages,
 			"visionProvider":       profile.VisionProvider,
+			"warningCount":         len(result.Warnings),
+			"hasVisionError":       result.VisionError != "",
 			"captionCount":         len(captions),
 			"hasStyleNotes":        styleNotes != "",
 		})
-	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+	resp := map[string]any{"profile": profile}
+	if len(result.Warnings) > 0 {
+		resp["warnings"] = result.Warnings
+	}
+	if result.VisionError != "" {
+		resp["visionError"] = publish.Redact(result.VisionError)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// importMediaStyleImages serves POST /api/media/style/import-images.
+// Accepts 1–6 multipart images (PNG, JPEG, WebP, max 8 MiB each, magic-byte validated).
+func (s *Server) importMediaStyleImages(w http.ResponseWriter, r *http.Request) {
+	if s.opts.BrandStyle == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	imp, ok := s.opts.BrandStyle.(imagesStyleImporter)
+	if !ok {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	if !s.allowStyleImport(w, r) {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxStyleImagesMultipartBytes)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		s.fail(w, r, invalid("images", "Upload konnte nicht gelesen werden (max. 6 Bilder je 8 MiB)."))
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	headers := r.MultipartForm.File["images"]
+	if len(headers) == 0 {
+		headers = r.MultipartForm.File["image"]
+	}
+	if len(headers) == 0 {
+		s.fail(w, r, invalid("images", "Lade mindestens 1 Bild (PNG, JPEG oder WebP) hoch."))
+		return
+	}
+	if len(headers) > brandstyle.MaxUploadImages {
+		s.fail(w, r, invalid("images", fmt.Sprintf("Es sind höchstens %d Bilder gleichzeitig erlaubt.", brandstyle.MaxUploadImages)))
+		return
+	}
+
+	styleNotes := strings.TrimSpace(r.FormValue("styleNotes"))
+	if utf8.RuneCountInString(styleNotes) > maxStyleNotesRunes {
+		s.fail(w, r, invalid("styleNotes", "Die Stil-Notizen sind zu lang (max. 2000 Zeichen)."))
+		return
+	}
+	var useVision *bool
+	if raw := strings.TrimSpace(strings.ToLower(r.FormValue("useVision"))); raw != "" {
+		b := raw == "true" || raw == "1" || raw == "yes"
+		useVision = &b
+	}
+
+	uploads := make([]brandstyle.UploadedImage, 0, len(headers))
+	for _, fh := range headers {
+		if fh.Size > brandstyle.MaxUploadImageBytes {
+			s.fail(w, r, invalid("images", fmt.Sprintf("%s überschreitet das Limit von 8 MiB.", fh.Filename)))
+			return
+		}
+		f, err := fh.Open()
+		if err != nil {
+			s.fail(w, r, invalid("images", "Eine hochgeladene Datei konnte nicht geöffnet werden."))
+			return
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, brandstyle.MaxUploadImageBytes+1))
+		_ = f.Close()
+		if rerr != nil {
+			s.fail(w, r, invalid("images", "Eine hochgeladene Datei konnte nicht gelesen werden."))
+			return
+		}
+		if len(data) > brandstyle.MaxUploadImageBytes {
+			s.fail(w, r, invalid("images", fmt.Sprintf("%s überschreitet das Limit von 8 MiB.", fh.Filename)))
+			return
+		}
+		if _, err := brandstyle.DetectAllowedImageMIME(data); err != nil {
+			s.fail(w, r, invalid("images", err.Error()))
+			return
+		}
+		uploads = append(uploads, brandstyle.UploadedImage{
+			Filename: fh.Filename,
+			Data:     data,
+		})
+	}
+
+	importCtx, cancel := context.WithTimeout(r.Context(), styleImportTimeout)
+	defer cancel()
+
+	result, err := imp.ImportFromImages(importCtx, brandstyle.ImagesImportRequest{
+		Images:     uploads,
+		StyleNotes: styleNotes,
+		UseVision:  useVision,
+	})
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(publish.Redact(err.Error()), 300), nil)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStyleImport, auditTargetBrandStyle, "upload",
+		map[string]any{
+			"sourcePlatform":       result.Profile.SourcePlatform,
+			"imageCount":           len(uploads),
+			"analyzedImages":       result.Profile.AnalyzedImages,
+			"visionAnalyzedImages": result.Profile.VisionAnalyzedImages,
+			"visionProvider":       result.Profile.VisionProvider,
+			"warningCount":         len(result.Warnings),
+			"hasVisionError":       result.VisionError != "",
+		})
+	resp := map[string]any{"profile": result.Profile}
+	if len(result.Warnings) > 0 {
+		resp["warnings"] = result.Warnings
+	}
+	if result.VisionError != "" {
+		resp["visionError"] = publish.Redact(result.VisionError)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// importMediaStyleURL serves POST /api/media/style/import-url.
+func (s *Server) importMediaStyleURL(w http.ResponseWriter, r *http.Request) {
+	if s.opts.BrandStyle == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	imp, ok := s.opts.BrandStyle.(websiteStyleImporter)
+	if !ok {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	if !s.allowStyleImport(w, r) {
+		return
+	}
+	var in struct {
+		URL        string `json:"url"`
+		StyleNotes string `json:"styleNotes"`
+		UseVision  *bool  `json:"useVision"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rawURL := strings.TrimSpace(in.URL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+		s.fail(w, r, invalid("url", "Gib eine gültige http(s)-Website-URL ohne Zugangsdaten an."))
+		return
+	}
+	styleNotes := strings.TrimSpace(in.StyleNotes)
+	if utf8.RuneCountInString(styleNotes) > maxStyleNotesRunes {
+		s.fail(w, r, invalid("styleNotes", "Die Stil-Notizen sind zu lang (max. 2000 Zeichen)."))
+		return
+	}
+
+	importCtx, cancel := context.WithTimeout(r.Context(), styleImportTimeout)
+	defer cancel()
+
+	result, err := imp.ImportFromWebsite(importCtx, brandstyle.WebsiteImportRequest{
+		URL:          parsed.String(),
+		StyleNotes:   styleNotes,
+		UseVision:    in.UseVision,
+		AllowPrivate: false,
+	})
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(publish.Redact(err.Error()), 300), nil)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStyleImport, auditTargetBrandStyle, "website",
+		map[string]any{
+			"sourcePlatform":       result.Profile.SourcePlatform,
+			"host":                 parsed.Hostname(),
+			"analyzedImages":       result.Profile.AnalyzedImages,
+			"visionAnalyzedImages": result.Profile.VisionAnalyzedImages,
+			"warningCount":         len(result.Warnings),
+			"hasVisionError":       result.VisionError != "",
+		})
+	resp := map[string]any{"profile": result.Profile}
+	if len(result.Warnings) > 0 {
+		resp["warnings"] = result.Warnings
+	}
+	if result.VisionError != "" {
+		resp["visionError"] = publish.Redact(result.VisionError)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func slugifyPresetID(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	prevDash := false
+	for _, r := range lower {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case r == 'ä':
+			b.WriteString("ae")
+			prevDash = false
+		case r == 'ö':
+			b.WriteString("oe")
+			prevDash = false
+		case r == 'ü':
+			b.WriteString("ue")
+			prevDash = false
+		case r == 'ß':
+			b.WriteString("ss")
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 60 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "preset-" + uuid.New().String()[:8]
+	}
+	return out
+}
+
+// listMediaStylePresets serves GET /api/media/style/presets.
+func (s *Server) listMediaStylePresets(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Settings == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	doc, err := s.opts.Settings.Get(r.Context(), settings.KeyMedia)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	cfg := s.opts.Settings.Media()
+	presets := cfg.BrandStylePresets
+	if presets == nil {
+		presets = []settings.BrandStylePreset{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"presets":       presets,
+		"configVersion": doc.Version,
+	})
+}
+
+// saveMediaStylePreset serves POST /api/media/style/presets.
+func (s *Server) saveMediaStylePreset(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Settings == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	var in struct {
+		ID          string                    `json:"id"`
+		Name        string                    `json:"name"`
+		Description string                    `json:"description"`
+		Profile     *domain.BrandStyleProfile `json:"profile"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxBrandStylePresetNameRunes || hasControlChar(name) {
+		s.fail(w, r, invalid("name", "Gib einen Namen (1–120 Zeichen) für das Stil-Preset an."))
+		return
+	}
+	desc := strings.TrimSpace(in.Description)
+	if utf8.RuneCountInString(desc) > maxBrandStylePresetDescRunes || hasControlChar(desc) {
+		s.fail(w, r, invalid("description", "Die Beschreibung darf höchstens 500 Zeichen lang sein."))
+		return
+	}
+	if in.Profile == nil {
+		s.fail(w, r, invalid("profile", "Gib das zu speichernde Stil-Profil an."))
+		return
+	}
+
+	id := strings.ToLower(strings.TrimSpace(in.ID))
+	if id == "" {
+		id = slugifyPresetID(name)
+	}
+	if !presetIDRe.MatchString(id) {
+		s.fail(w, r, invalid("id", "Die Preset-ID darf nur Kleinbuchstaben, Ziffern, Bindestriche und Unterstriche enthalten."))
+		return
+	}
+
+	doc, err := s.opts.Settings.Get(r.Context(), settings.KeyMedia)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var cfg settings.MediaConfig
+	if len(doc.Data) > 0 && string(doc.Data) != "null" {
+		if err := json.Unmarshal(doc.Data, &cfg); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	} else {
+		cfg = s.opts.Settings.Media()
+	}
+
+	now := s.now().UTC()
+	var savedPreset settings.BrandStylePreset
+	updated := false
+	for i := range cfg.BrandStylePresets {
+		if cfg.BrandStylePresets[i].ID == id {
+			savedPreset = settings.BrandStylePreset{
+				ID:          id,
+				Name:        name,
+				Description: desc,
+				Profile:     *in.Profile,
+				CreatedAt:   cfg.BrandStylePresets[i].CreatedAt,
+				UpdatedAt:   now,
+			}
+			cfg.BrandStylePresets[i] = savedPreset
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		if len(cfg.BrandStylePresets) >= maxBrandStylePresets {
+			s.fail(w, r, invalid("presets", fmt.Sprintf("Es sind höchstens %d Stil-Presets erlaubt.", maxBrandStylePresets)))
+			return
+		}
+		savedPreset = settings.BrandStylePreset{
+			ID:          id,
+			Name:        name,
+			Description: desc,
+			Profile:     *in.Profile,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		cfg.BrandStylePresets = append(cfg.BrandStylePresets, savedPreset)
+	}
+
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	saved, err := s.opts.Settings.Save(r.Context(), settings.KeyMedia, raw, doc.Version, auth.Actor(r.Context()), "Stil-Preset gespeichert: "+name)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStylePresetSave, auditTargetBrandStyle, id,
+		map[string]any{
+			"name":          name,
+			"updated":       updated,
+			"configVersion": saved.Version,
+		})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"preset":        savedPreset,
+		"presets":       cfg.BrandStylePresets,
+		"configVersion": saved.Version,
+	})
+}
+
+// deleteMediaStylePreset serves DELETE /api/media/style/presets/{id}.
+func (s *Server) deleteMediaStylePreset(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Settings == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if !presetIDRe.MatchString(id) {
+		s.fail(w, r, invalid("id", "Ungültige Preset-ID."))
+		return
+	}
+	doc, err := s.opts.Settings.Get(r.Context(), settings.KeyMedia)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var cfg settings.MediaConfig
+	if len(doc.Data) > 0 && string(doc.Data) != "null" {
+		if err := json.Unmarshal(doc.Data, &cfg); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	} else {
+		cfg = s.opts.Settings.Media()
+	}
+
+	next := make([]settings.BrandStylePreset, 0, len(cfg.BrandStylePresets))
+	found := false
+	for _, p := range cfg.BrandStylePresets {
+		if p.ID == id {
+			found = true
+			continue
+		}
+		next = append(next, p)
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "not_found", "Stil-Preset wurde nicht gefunden.", nil)
+		return
+	}
+	cfg.BrandStylePresets = next
+
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	saved, err := s.opts.Settings.Save(r.Context(), settings.KeyMedia, raw, doc.Version, auth.Actor(r.Context()), "Stil-Preset gelöscht: "+id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStylePresetDelete, auditTargetBrandStyle, id,
+		map[string]any{
+			"configVersion": saved.Version,
+		})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"presets":       cfg.BrandStylePresets,
+		"configVersion": saved.Version,
+	})
 }
 
 // putMediaStyle serves PUT /api/media/style and persists the imported profile

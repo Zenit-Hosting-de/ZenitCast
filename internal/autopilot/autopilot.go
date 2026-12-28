@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -68,6 +69,7 @@ type Config struct {
 	IncludeAudio       bool
 	AutoApprove        bool
 	AutoSchedule       bool
+	Pillars            []brand.ContentPillar
 }
 
 // RunRequest configures a manual autopilot execution via RunNow.
@@ -77,6 +79,7 @@ type RunRequest struct {
 	MediaKind    string   `json:"mediaKind,omitempty"`
 	IncludeAudio *bool    `json:"includeAudio,omitempty"`
 	TopicHint    string   `json:"topicHint,omitempty"`
+	PillarID     string   `json:"pillarId,omitempty"`
 }
 
 // InsightsReader reads a post popularity insights report.
@@ -90,6 +93,7 @@ type PlanRequest struct {
 	Platforms []string
 	Insights  domain.PostInsightsReport
 	Actor     string
+	Pillar    *brand.ContentPillar
 }
 
 // PlanResult captures the entities created by ContentPlanner.
@@ -126,28 +130,30 @@ type RunStore interface {
 
 // Options configures a Service instance.
 type Options struct {
-	Config    func() Config
-	Store     RunStore
-	Insights  InsightsReader
-	Planner   ContentPlanner
-	Media     MediaCreator
-	Scheduler DraftScheduler
-	Logger    *slog.Logger
-	Now       func() time.Time
-	Tick      time.Duration
+	Config      func() Config
+	Store       RunStore
+	Insights    InsightsReader
+	Planner     ContentPlanner
+	Media       MediaCreator
+	Scheduler   DraftScheduler
+	LiveContext LiveContextChecker
+	Logger      *slog.Logger
+	Now         func() time.Time
+	Tick        time.Duration
 }
 
 // Service orchestrates scheduled and manual daily autopilot runs.
 type Service struct {
-	cfgFn     func() Config
-	store     RunStore
-	insights  InsightsReader
-	planner   ContentPlanner
-	media     MediaCreator
-	scheduler DraftScheduler
-	logger    *slog.Logger
-	now       func() time.Time
-	tick      time.Duration
+	cfgFn       func() Config
+	store       RunStore
+	insights    InsightsReader
+	planner     ContentPlanner
+	media       MediaCreator
+	scheduler   DraftScheduler
+	liveContext LiveContextChecker
+	logger      *slog.Logger
+	now         func() time.Time
+	tick        time.Duration
 
 	mu      sync.Mutex
 	running bool
@@ -172,15 +178,16 @@ func New(opts Options) *Service {
 		tick = DefaultTick
 	}
 	return &Service{
-		cfgFn:     cfgFn,
-		store:     opts.Store,
-		insights:  opts.Insights,
-		planner:   opts.Planner,
-		media:     opts.Media,
-		scheduler: opts.Scheduler,
-		logger:    logger,
-		now:       nowFn,
-		tick:      tick,
+		cfgFn:       cfgFn,
+		store:       opts.Store,
+		insights:    opts.Insights,
+		planner:     opts.Planner,
+		media:       opts.Media,
+		scheduler:   opts.Scheduler,
+		liveContext: opts.LiveContext,
+		logger:      logger,
+		now:         nowFn,
+		tick:        tick,
 	}
 }
 
@@ -395,11 +402,22 @@ func (s *Service) executeLocked(
 		return run, err
 	}
 
+	pillar, perr := s.choosePillar(ctx, cfg, req.PillarID)
+	if perr != nil {
+		finish(domain.AutopilotRunFailed, "Säulenauswahl fehlgeschlagen", perr.Error())
+		return run, perr
+	}
+
 	preferred := cfg.PreferredMediaKind
 	if strings.TrimSpace(req.MediaKind) != "" {
 		preferred = req.MediaKind
 	}
 	selectedMedia := SelectBestMediaKind(report, preferred)
+	if pillar != nil && strings.TrimSpace(req.MediaKind) == "" && strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") {
+		if strings.EqualFold(strings.TrimSpace(pillar.PreferredMediaProvider), brand.PillarMediaSocialCard) && selectedMedia == "none" {
+			selectedMedia = "image"
+		}
+	}
 	run.SelectedMediaKind = selectedMedia
 
 	includeAudio := cfg.IncludeAudio
@@ -408,6 +426,9 @@ func (s *Service) executeLocked(
 	}
 
 	platforms := cleanStrings(cfg.TargetPlatforms)
+	if pillar != nil && len(cleanStrings(pillar.TargetPlatforms)) > 0 {
+		platforms = cleanStrings(pillar.TargetPlatforms)
+	}
 	if reqPlatforms := cleanStrings(req.Platforms); len(reqPlatforms) > 0 {
 		platforms = reqPlatforms
 	}
@@ -417,6 +438,7 @@ func (s *Service) executeLocked(
 		Platforms: platforms,
 		Insights:  report,
 		Actor:     actor,
+		Pillar:    pillar,
 	})
 	if err != nil {
 		summary := "Planung fehlgeschlagen"
@@ -473,7 +495,27 @@ func (s *Service) executeLocked(
 					finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
 					return run, err
 				}
-				assetIDs, merr := s.media.AttachDailyMedia(ctx, draftID, kind, includeAudio, actor)
+				var (
+					assetIDs []uuid.UUID
+					merr     error
+				)
+				if pmc, ok := s.media.(PillarMediaCreator); ok {
+					attachReq := MediaAttachRequest{
+						DraftID:      draftID,
+						Kind:         kind,
+						IncludeAudio: includeAudio,
+						Actor:        actor,
+					}
+					if pillar != nil {
+						attachReq.PreferredProvider = strings.ToLower(strings.TrimSpace(pillar.PreferredMediaProvider))
+						attachReq.PreferredCardTemplate = strings.ToLower(strings.TrimSpace(pillar.PreferredCardTemplate))
+						attachReq.PillarID = pillar.ID
+						attachReq.PillarName = pillar.Name
+					}
+					assetIDs, merr = pmc.AttachDailyMediaWithOptions(ctx, attachReq)
+				} else {
+					assetIDs, merr = s.media.AttachDailyMedia(ctx, draftID, kind, includeAudio, actor)
+				}
 				if merr != nil {
 					if err := ctx.Err(); err != nil {
 						finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
@@ -511,9 +553,9 @@ func (s *Service) executeLocked(
 		}
 	}
 
-	summary := strings.TrimSpace(plan.Summary)
-	if summary == "" {
-		summary = fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), selectedMedia)
+	summary := formatPillarSummary(pillar, strings.TrimSpace(plan.Summary))
+	if strings.TrimSpace(plan.Summary) == "" {
+		summary = formatPillarSummary(pillar, fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), selectedMedia))
 	}
 	if len(run.MediaAssetIDs) > 0 {
 		summary = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", summary, len(run.MediaAssetIDs))

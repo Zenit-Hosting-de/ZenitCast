@@ -71,32 +71,44 @@ var (
 	mediaAspectRatioPattern = regexp.MustCompile(`^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`)
 )
 
+// BrandStylePreset stores a named reusable BrandStyleProfile in MediaConfig.
+type BrandStylePreset struct {
+	ID          string                   `json:"id"`
+	Name        string                   `json:"name"`
+	Description string                   `json:"description,omitempty"`
+	Profile     domain.BrandStyleProfile `json:"profile"`
+	CreatedAt   time.Time                `json:"createdAt"`
+	UpdatedAt   time.Time                `json:"updatedAt"`
+}
+
 // MediaConfig is the "media" configuration document: AI media providers,
 // MCP servers, routing chains, generation/retention defaults, object storage,
 // daily autopilot settings and an optional imported brand style profile.
 type MediaConfig struct {
-	Providers  map[string]MediaProviderConfig `json:"providers"`
-	MCPServers []MCPServerConfig              `json:"mcpServers"`
-	Routing    MediaRoutingConfig             `json:"routing"`
-	Defaults   MediaDefaultsConfig            `json:"defaults"`
-	Storage    MediaStorageConfig             `json:"storage,omitempty"`
-	Autopilot  MediaAutopilotConfig           `json:"autopilot,omitempty"`
-	BrandStyle *domain.BrandStyleProfile      `json:"brandStyle,omitempty"`
+	Providers         map[string]MediaProviderConfig `json:"providers"`
+	MCPServers        []MCPServerConfig              `json:"mcpServers"`
+	Routing           MediaRoutingConfig             `json:"routing"`
+	Defaults          MediaDefaultsConfig            `json:"defaults"`
+	Storage           MediaStorageConfig             `json:"storage,omitempty"`
+	Autopilot         MediaAutopilotConfig           `json:"autopilot,omitempty"`
+	BrandStyle        *domain.BrandStyleProfile      `json:"brandStyle,omitempty"`
+	BrandStylePresets []BrandStylePreset             `json:"brandStylePresets,omitempty"`
 }
 
 // MediaProviderConfig configures one built-in or custom media provider.
 // Credentials (API keys) are kept outside this document.
 type MediaProviderConfig struct {
-	Enabled           bool   `json:"enabled"`
-	BaseURL           string `json:"baseUrl,omitempty"`
-	DefaultImageModel string `json:"defaultImageModel,omitempty"`
-	DefaultVideoModel string `json:"defaultVideoModel,omitempty"`
-	DefaultAudioModel string `json:"defaultAudioModel,omitempty"`
-	DefaultVoiceID    string `json:"defaultVoiceId,omitempty"`
-	GCPProjectID      string `json:"gcpProjectId,omitempty"`
-	GCPLocation       string `json:"gcpLocation,omitempty"`
-	TimeoutSeconds    int    `json:"timeoutSeconds,omitempty"`
-	AllowPrivate      bool   `json:"allowPrivate,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	BaseURL            string `json:"baseUrl,omitempty"`
+	DefaultImageModel  string `json:"defaultImageModel,omitempty"`
+	DefaultVisionModel string `json:"defaultVisionModel,omitempty"`
+	DefaultVideoModel  string `json:"defaultVideoModel,omitempty"`
+	DefaultAudioModel  string `json:"defaultAudioModel,omitempty"`
+	DefaultVoiceID     string `json:"defaultVoiceId,omitempty"`
+	GCPProjectID       string `json:"gcpProjectId,omitempty"`
+	GCPLocation        string `json:"gcpLocation,omitempty"`
+	TimeoutSeconds     int    `json:"timeoutSeconds,omitempty"`
+	AllowPrivate       bool   `json:"allowPrivate,omitempty"`
 }
 
 // MCPServerConfig configures an MCP server exposing media generation tools.
@@ -233,10 +245,15 @@ func OptimalMediaConfig() MediaConfig {
 				Enabled:        false,
 				TimeoutSeconds: 120,
 			},
+			"social-card": {
+				Enabled:           true,
+				DefaultImageModel: "zenit-card-v1",
+				TimeoutSeconds:    30,
+			},
 		},
 		MCPServers: []MCPServerConfig{},
 		Routing: MediaRoutingConfig{
-			Image:        []string{"gemini", "antigravity", "openai", "openart"},
+			Image:        []string{"gemini", "antigravity", "openai", "openart", "social-card"},
 			Video:        []string{"gemini", "openart", "openai"},
 			ImageToVideo: []string{"openart", "gemini"},
 			AudioTTS:     []string{"elevenlabs", "openai"},

@@ -18,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/community"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
@@ -182,13 +183,20 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		registry = defaultRegistry(vault, cfg, communitySvc.DefaultDiscordPostOptions)
 	}
 
+	mediaPublicURLReady := kr != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.PublicURL)), "https://")
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{
 		Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
-			return pipe.Validate(ctx, d)
+			return pipe.ValidateWithOptions(ctx, d, pipeline.ValidateOptions{
+				MediaPublicURLReady: mediaPublicURLReady,
+			})
 		},
 		ValidateLocal: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
-			return pipe.ValidateLocal(ctx, d)
+			return pipe.ValidateWithOptions(ctx, d, pipeline.ValidateOptions{
+				LocalOnly:           true,
+				SkipStore:           true,
+				MediaPublicURLReady: mediaPublicURLReady,
+			})
 		},
 	})
 	discordBotSvc := web.NewDiscordBotService(web.DiscordBotServiceDeps{
@@ -323,14 +331,17 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	})
 	autopilotSvc := autopilot.New(autopilot.Options{
 		Config: func() autopilot.Config {
-			return autopilotConfigFromSettings(cfgSvc.Media().Autopilot, cfgSvc.General().Timezone)
+			ac := autopilotConfigFromSettings(cfgSvc.Media().Autopilot, cfgSvc.General().Timezone)
+			ac.Pillars = append([]brand.ContentPillar(nil), cfgSvc.Brand().ContentPillars...)
+			return ac
 		},
-		Store:     st,
-		Insights:  insightsSvc,
-		Planner:   &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
-		Media:     &autopilotMedia{media: mediaSvc},
-		Scheduler: &autopilotScheduler{rv: rv, sched: sched},
-		Logger:    log,
+		Store:       st,
+		Insights:    insightsSvc,
+		LiveContext: &autopilotLiveContext{st: st, community: communitySvc},
+		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
+		Media:       &autopilotMedia{media: mediaSvc, cfg: cfgSvc, publicURL: cfg.PublicURL},
+		Scheduler:   &autopilotScheduler{rv: rv, sched: sched},
+		Logger:      log,
 	})
 
 	server, err := web.New(web.Options{
@@ -527,41 +538,47 @@ func visionConfigResolver(cfgSvc *settings.Service, vault *web.Vault, googleOAut
 		}
 		mc := cfgSvc.Media()
 
-		// Priority 1: Gemini (Google OAuth token or API key).
+		// Priority 1: Gemini (Google OAuth token or API key), only when enabled.
 		gemCfg := mc.Providers["gemini"]
-		gemKey, _ := vault.MediaProviderKey(ctx, "gemini")
-		gemKey = strings.TrimSpace(gemKey)
-		var bearer string
-		if googleOAuth != nil && (strings.TrimSpace(gemCfg.GCPProjectID) != "" || gemKey == "") {
-			if has, _ := googleOAuth.HasGoogleOAuthToken(ctx); has {
-				if tok, err := googleOAuth.GoogleOAuthToken(ctx); err == nil {
-					bearer = strings.TrimSpace(tok.AccessToken)
+		if gemCfg.Enabled {
+			gemKey, _ := vault.MediaProviderKey(ctx, "gemini")
+			gemKey = strings.TrimSpace(gemKey)
+			var bearer string
+			if googleOAuth != nil && (strings.TrimSpace(gemCfg.GCPProjectID) != "" || gemKey == "") {
+				if has, _ := googleOAuth.HasGoogleOAuthToken(ctx); has {
+					if tok, err := googleOAuth.GoogleOAuthToken(ctx); err == nil {
+						bearer = strings.TrimSpace(tok.AccessToken)
+					}
 				}
 			}
-		}
-		if bearer != "" || gemKey != "" {
-			return brandstyle.VisionConfig{
-				Provider:     "gemini",
-				BearerToken:  bearer,
-				APIKey:       gemKey,
-				BaseURL:      gemCfg.BaseURL,
-				GCPProjectID: gemCfg.GCPProjectID,
-				GCPLocation:  gemCfg.GCPLocation,
-				AllowPrivate: gemCfg.AllowPrivate,
-			}, nil
+			if bearer != "" || gemKey != "" {
+				return brandstyle.VisionConfig{
+					Provider:     "gemini",
+					BearerToken:  bearer,
+					APIKey:       gemKey,
+					BaseURL:      gemCfg.BaseURL,
+					GCPProjectID: gemCfg.GCPProjectID,
+					GCPLocation:  gemCfg.GCPLocation,
+					Model:        strings.TrimSpace(gemCfg.DefaultVisionModel),
+					AllowPrivate: gemCfg.AllowPrivate,
+				}, nil
+			}
 		}
 
-		// Priority 2: OpenAI (API key).
+		// Priority 2: OpenAI (API key), only when enabled.
 		oaCfg := mc.Providers["openai"]
-		oaKey, _ := vault.MediaProviderKey(ctx, "openai")
-		oaKey = strings.TrimSpace(oaKey)
-		if oaKey != "" {
-			return brandstyle.VisionConfig{
-				Provider:     "openai",
-				APIKey:       oaKey,
-				BaseURL:      oaCfg.BaseURL,
-				AllowPrivate: oaCfg.AllowPrivate,
-			}, nil
+		if oaCfg.Enabled {
+			oaKey, _ := vault.MediaProviderKey(ctx, "openai")
+			oaKey = strings.TrimSpace(oaKey)
+			if oaKey != "" {
+				return brandstyle.VisionConfig{
+					Provider:     "openai",
+					APIKey:       oaKey,
+					BaseURL:      oaCfg.BaseURL,
+					Model:        strings.TrimSpace(oaCfg.DefaultVisionModel),
+					AllowPrivate: oaCfg.AllowPrivate,
+				}, nil
+			}
 		}
 
 		return brandstyle.VisionConfig{}, nil
@@ -578,10 +595,20 @@ type autopilotPlanner struct {
 func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.PlanRequest) (autopilot.PlanResult, error) {
 	title := strings.TrimSpace(req.TopicHint)
 	if title == "" {
-		title = "Tagesimpuls " + time.Now().Format("2006-01-02")
+		if req.Pillar != nil && strings.TrimSpace(req.Pillar.Name) != "" {
+			title = strings.TrimSpace(req.Pillar.Name) + " " + time.Now().Format("2006-01-02")
+		} else {
+			title = "Tagesimpuls " + time.Now().Format("2006-01-02")
+		}
 	}
 	angle := strings.TrimSpace(strings.Join(req.Insights.Recommendations, " "))
 	notes := "Automatisch erstellt vom Tages-Autopilot."
+	if req.Pillar != nil {
+		notes += " Inhaltssäule: " + strings.TrimSpace(req.Pillar.Name) + "."
+		if d := strings.TrimSpace(req.Pillar.Description); d != "" {
+			notes += " Schwerpunkt: " + d
+		}
+	}
 	if len(req.Insights.TopHashtags) > 0 {
 		limit := len(req.Insights.TopHashtags)
 		if limit > 5 {
@@ -756,43 +783,150 @@ func waitForAutopilotDrafts(ctx context.Context, st draftWaitStore, postID uuid.
 	}
 }
 
+type autopilotLiveContext struct {
+	st        *store.Store
+	community *community.Service
+}
+
+func (l *autopilotLiveContext) HasLiveContext(ctx context.Context, tag string) (bool, error) {
+	needle := strings.ToLower(strings.TrimSpace(tag))
+	if needle == "" {
+		return true, nil
+	}
+	now := time.Now().UTC()
+	isPromo := needle == "promo" || needle == "promotion" || needle == "rabatt" || needle == "discount"
+	if isPromo && l.community != nil {
+		vouchers, err := l.community.ListVouchers(ctx, true)
+		if err != nil {
+			return false, err
+		}
+		for _, v := range vouchers {
+			if v.IsAvailableAt(now) {
+				return true, nil
+			}
+		}
+	}
+	if l.st != nil {
+		contexts, err := l.st.ListSourceContexts(ctx, true)
+		if err != nil {
+			return false, err
+		}
+		for _, sc := range contexts {
+			for _, e := range sc.Entries {
+				if !e.Active(now) {
+					continue
+				}
+				hay := strings.ToLower(e.ID + " " + e.Title + " " + e.Text)
+				if strings.Contains(hay, needle) {
+					return true, nil
+				}
+				if isPromo && (strings.Contains(hay, "rabatt") || strings.Contains(hay, "gutschein") || strings.Contains(hay, "aktion")) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+func extractBrandDomain(bc brand.Config, publicURL string) string {
+	for _, prod := range bc.Products {
+		raw := strings.TrimSpace(prod.URL)
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
+		}
+	}
+	if raw := strings.TrimSpace(publicURL); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			return strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
+		}
+	}
+	return ""
+}
+
 type autopilotMedia struct {
-	media *media.Service
+	media     *media.Service
+	cfg       *settings.Service
+	publicURL string
 }
 
 func (m *autopilotMedia) AttachDailyMedia(ctx context.Context, draftID uuid.UUID, kind domain.MediaKind, includeAudio bool, actor string) ([]uuid.UUID, error) {
-	if !kind.Valid() {
+	return m.AttachDailyMediaWithOptions(ctx, autopilot.MediaAttachRequest{
+		DraftID:      draftID,
+		Kind:         kind,
+		IncludeAudio: includeAudio,
+		Actor:        actor,
+	})
+}
+
+func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req autopilot.MediaAttachRequest) ([]uuid.UUID, error) {
+	if !req.Kind.Valid() {
 		return nil, nil
 	}
-	sugg, err := m.media.SuggestPrompt(ctx, draftID, media.PromptSuggestInput{
-		Kind:             kind,
-		IncludeVoiceover: includeAudio,
+	sugg, err := m.media.SuggestPrompt(ctx, req.DraftID, media.PromptSuggestInput{
+		Kind:             req.Kind,
+		IncludeVoiceover: req.IncludeAudio,
 	})
 	if err != nil {
 		return nil, err
 	}
-	res, err := m.media.Generate(ctx, draftID, media.GenerateInput{
-		Kind:            kind,
+
+	params := map[string]any{}
+	if tpl := strings.TrimSpace(req.PreferredCardTemplate); tpl != "" {
+		params["cardTemplate"] = tpl
+	}
+	if m.cfg != nil {
+		mc := m.cfg.Media()
+		if mc.BrandStyle != nil {
+			params["brandStyle"] = mc.BrandStyle
+		}
+		bc := m.cfg.Brand()
+		if name := strings.TrimSpace(bc.Name); name != "" {
+			params["brandName"] = name
+		}
+		if dom := extractBrandDomain(bc, m.publicURL); dom != "" {
+			params["brandDomain"] = dom
+		}
+	}
+
+	genIn := media.GenerateInput{
+		Kind:            req.Kind,
 		Prompt:          sugg.Prompt,
 		NegativePrompt:  sugg.NegativePrompt,
 		AltText:         sugg.AltText,
 		AspectRatio:     sugg.AspectRatio,
 		DurationSeconds: sugg.DurationSeconds,
-	}, actor)
+		Params:          params,
+	}
+
+	prefProvider := strings.ToLower(strings.TrimSpace(req.PreferredProvider))
+	if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard {
+		genIn.Provider = brand.PillarMediaSocialCard
+	}
+
+	res, err := m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
+	if err != nil && req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaAI {
+		// Fall back to deterministic social-card rendering if AI image providers fail.
+		genIn.Provider = brand.PillarMediaSocialCard
+		res, err = m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
+	}
 	if err != nil {
 		return nil, err
 	}
 	ids := []uuid.UUID{res.Asset.ID}
-	if includeAudio && kind != domain.MediaKindAudio {
+	if req.IncludeAudio && req.Kind != domain.MediaKindAudio {
 		audioPrompt := strings.TrimSpace(sugg.VoiceoverScript)
 		if audioPrompt == "" {
 			audioPrompt = sugg.Prompt
 		}
-		if audioRes, err := m.media.Generate(ctx, draftID, media.GenerateInput{
+		if audioRes, err := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
 			Kind:      domain.MediaKindAudio,
 			Prompt:    audioPrompt,
 			AudioMode: domain.AudioModeTTS,
-		}, actor); err == nil {
+		}, req.Actor); err == nil {
 			ids = append(ids, audioRes.Asset.ID)
 		}
 	}
@@ -1179,7 +1313,7 @@ func buildSignedMediaPublicURL(publicBase string, kr *crypto.Keyring, assetID, m
 		return ""
 	}
 	format := "orig"
-	if mime == "image/png" || mime == "image/gif" {
+	if mime == "image/png" || mime == "image/gif" || mime == "image/webp" {
 		format = "jpeg"
 	}
 	canonicalID := id.String()

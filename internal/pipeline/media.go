@@ -217,6 +217,9 @@ func (s *Service) enrichBrandVisualStyle(base string, kind domain.MediaKind) str
 	if style == "" {
 		style = strings.TrimSpace(mediaCfg.Defaults.BrandVisualStyle)
 	}
+	if !mediaCfg.Autopilot.UseImportedStyle {
+		return style
+	}
 	bs := mediaCfg.BrandStyle
 	if bs == nil {
 		return style

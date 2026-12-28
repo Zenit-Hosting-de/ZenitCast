@@ -11,6 +11,9 @@ import {
   AutopilotRun,
   AutopilotRunRequest,
   AutopilotStatus,
+  BrandStyleImportResponse,
+  BrandStylePresetSaveResponse,
+  BrandStylePresetsResponse,
   BrandStyleProfile,
   BrandStyleState,
   BulkApproveResult,
@@ -106,6 +109,7 @@ import {
   SourceContext,
   SourceInput,
   SourceItem,
+  SourceSyncWebhookStatus,
   SourceType,
   StorageCredentialsRequest,
   StorageProbeResult,
@@ -276,6 +280,15 @@ export class Api {
   }
   sourceContext(id: string, signal?: AbortSignal): Promise<SourceContext> {
     return this.http.get(`/sources/${enc(id)}/context`, { signal });
+  }
+  sourceSyncWebhookStatus(signal?: AbortSignal): Promise<SourceSyncWebhookStatus> {
+    return this.http.get('/webhooks/source-sync/status', { signal });
+  }
+  setSourceSyncWebhookSecret(secret: string): Promise<void> {
+    return this.http.put('/webhooks/source-sync/secret', { secret });
+  }
+  deleteSourceSyncWebhookSecret(): Promise<void> {
+    return this.http.delete('/webhooks/source-sync/secret');
   }
   sourceItems(id: string, limit = 20, signal?: AbortSignal): Promise<SourceItem[]> {
     return this.http.get(`/sources/${enc(id)}/items`, { query: { limit }, signal });
@@ -639,8 +652,48 @@ export class Api {
   mediaStyle(signal?: AbortSignal): Promise<BrandStyleState> {
     return this.http.get('/media/style', { signal });
   }
-  importMediaStyle(body: StyleImportRequest): Promise<{ profile: BrandStyleProfile }> {
+  importMediaStyle(body: StyleImportRequest): Promise<BrandStyleImportResponse> {
     return this.http.post('/media/style/import', body);
+  }
+  importBrandStyleImages(
+    files: File[],
+    opts?: { styleNotes?: string; useVision?: boolean },
+  ): Promise<BrandStyleImportResponse> {
+    const form = new FormData();
+    for (const file of files) {
+      form.append('images', file, file.name);
+    }
+    if (opts?.styleNotes) {
+      form.append('styleNotes', opts.styleNotes);
+    }
+    if (opts?.useVision !== undefined) {
+      form.append('useVision', String(opts.useVision));
+    }
+    return this.http.post('/media/style/import-images', undefined, { form });
+  }
+  importBrandStyleURL(
+    url: string,
+    opts?: { styleNotes?: string; useVision?: boolean },
+  ): Promise<BrandStyleImportResponse> {
+    return this.http.post('/media/style/import-url', {
+      url,
+      styleNotes: opts?.styleNotes,
+      useVision: opts?.useVision,
+    });
+  }
+  listBrandStylePresets(signal?: AbortSignal): Promise<BrandStylePresetsResponse> {
+    return this.http.get('/media/style/presets', { signal });
+  }
+  saveBrandStylePreset(body: {
+    id?: string;
+    name: string;
+    description?: string;
+    profile: BrandStyleProfile;
+  }): Promise<BrandStylePresetSaveResponse> {
+    return this.http.post('/media/style/presets', body);
+  }
+  deleteBrandStylePreset(id: string): Promise<BrandStylePresetsResponse> {
+    return this.http.delete(`/media/style/presets/${enc(id)}`);
   }
   saveMediaStyle(
     body: SaveStyleRequest,

@@ -1,0 +1,381 @@
+package card
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+func TestEmbeddedFontsParseAndCoverGermanGlyphs(t *testing.T) {
+	if UsingFallbackFonts() {
+		t.Fatalf("expected embedded SIL OFL fonts to load without fallback")
+	}
+	requiredRunes := []rune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789äöüÄÖÜß€„“–…·/:,-+%")
+	var buf sfnt.Buffer
+	for _, path := range FontFiles() {
+		raw, err := embeddedFonts.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read embedded font %s: %v", path, err)
+		}
+		f, err := opentype.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse embedded font %s: %v", path, err)
+		}
+		var missing []string
+		for _, r := range requiredRunes {
+			idx, err := f.GlyphIndex(&buf, r)
+			if err != nil || idx == 0 {
+				missing = append(missing, string(r))
+			}
+		}
+		if len(missing) > 0 {
+			t.Errorf("font %s is missing glyphs: %v", path, missing)
+		}
+	}
+}
+
+func TestStripEmojisPreservesGermanAndNewlines(t *testing.T) {
+	in := "Neu 🚀: ÄÖÜ äöüß 1,98 € „schnell“ – inkl. DDoS-Schutz!\nZweite Zeile ✅🔥"
+	got := StripEmojis(in)
+	for _, want := range []string{"ÄÖÜ", "äöüß", "1,98 €", "„schnell“", "–", "\nZweite Zeile"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("StripEmojis lost %q; got %q", want, got)
+		}
+	}
+	for _, bad := range []rune{'🚀', '✅', '🔥'} {
+		if strings.ContainsRune(got, bad) {
+			t.Errorf("StripEmojis kept emoji %q in %q", bad, got)
+		}
+	}
+}
+
+func TestWrapTextCompoundsAndNewlines(t *testing.T) {
+	fs, err := loadFonts()
+	if err != nil {
+		t.Fatalf("loadFonts: %v", err)
+	}
+	face := mustFace(fs.bodyRegular, 22)
+	defer face.Close()
+
+	// Explicit newline preserved.
+	lines := wrapText(face, "Erste Zeile\nZweite Zeile", 600, 4)
+	if len(lines) != 2 || lines[0] != "Erste Zeile" || lines[1] != "Zweite Zeile" {
+		t.Fatalf("newline not preserved: %#v", lines)
+	}
+
+	// German compound with hyphen / en-dash / slash breaks cleanly at delimiter.
+	compound := "Hochverfügbarkeits-Cluster/DDoS–Schutz-Architektur"
+	wrapped := wrapText(face, compound, 240, 4)
+	if len(wrapped) < 2 {
+		t.Fatalf("expected German compound to wrap across multiple lines, got %#v", wrapped)
+	}
+	for _, ln := range wrapped {
+		if measureText(face, ln) > 240 {
+			t.Errorf("wrapped line %q exceeds maxWidth 240 (got %d)", ln, measureText(face, ln))
+		}
+	}
+}
+
+func TestWCAGContrastSafeguard(t *testing.T) {
+	// Default Zenit theme must already pass WCAG AA >= 4.5 for text/muted/subtle/onAccent.
+	zenit := resolvePalette(DefaultZenitTheme())
+	checks := []struct {
+		name string
+		fg   color.RGBA
+		bg   color.RGBA
+		min  float64
+	}{
+		{"text on surface", zenit.text, zenit.surface, 4.5},
+		{"text on surfaceRaised", zenit.text, zenit.surfaceRaised, 4.5},
+		{"muted on surface", zenit.muted, zenit.surface, 4.5},
+		{"subtle on surface", zenit.subtle, zenit.surface, 4.5},
+		{"accentText on surface", zenit.accentText, zenit.surface, 4.5},
+		{"onAccent on accent", zenit.onAccent, zenit.accent, 4.5},
+	}
+	for _, c := range checks {
+		ratio := ContrastRatio(c.fg, c.bg)
+		if ratio < c.min {
+			t.Errorf("Zenit default %s contrast = %.2f, want >= %.2f", c.name, ratio, c.min)
+		}
+	}
+
+	// Custom light theme with deliberately poor low-contrast text gets auto-corrected.
+	lightBS := &domain.BrandStyleProfile{
+		ColorRoles: &domain.BrandColorRoles{
+			Background: "#f8fafc",
+			Surface:    "#ffffff",
+			Accent:     "#facc15", // bright yellow — white text would fail contrast!
+			Text:       "#e2e8f0", // very light gray on white — fails contrast!
+		},
+	}
+	lightTheme := ThemeFromBrandStyle(DefaultZenitTheme(), lightBS)
+	lp := resolvePalette(lightTheme)
+	if !lp.isLight {
+		t.Fatalf("expected light theme detection")
+	}
+	if r := ContrastRatio(lp.text, lp.surface); r < 4.5 {
+		t.Errorf("light theme text contrast = %.2f, want >= 4.5", r)
+	}
+	if r := ContrastRatio(lp.onAccent, lp.accent); r < 4.5 {
+		t.Errorf("light theme onAccent contrast = %.2f, want >= 4.5", r)
+	}
+	if r := ContrastRatio(lp.muted, lp.surface); r < 4.5 {
+		t.Errorf("light theme muted contrast = %.2f, want >= 4.5", r)
+	}
+}
+
+func TestRenderAllTemplatesAndAspectRatios(t *testing.T) {
+	specs := map[string]Spec{
+		TemplateChangelog: {
+			Template:      TemplateChangelog,
+			Version:       "v2.4.0",
+			ChangelogSlug: "2026-12-update",
+			Headline:      "Schnellere Backups & neue Mod-Verwaltung",
+			Subline:       "Alle Änderungen für dein Panel und deine Game-Server im Überblick.",
+			Entries: []ChangelogEntry{
+				{Category: "Neu", Text: "Inkrementelle NVMe-Snapshots mit 1-Klick-Wiederherstellung"},
+				{Category: "Verbessert", Text: "SFTP-Durchsatz um bis zu 35 % gesteigert"},
+				{Category: "Behoben", Text: "Zeitstempel in der Konsolen-Ansicht für MEZ/MESZ korrigiert"},
+				{Category: "Sicherheit", Text: "TLS-1.3-Standard für alle API-Endpunkte verschärft"},
+			},
+			CTA: "Changelog lesen",
+		},
+		TemplateHardware: {
+			Template: TemplateHardware,
+			Headline: "Dedicated Performance in Frankfurt",
+			Subline:  "Echte Eckdaten ohne Marketing-Floskeln.",
+			Location: "Frankfurt am Main, DE · AS215364",
+			Specs: []SpecItem{
+				{Label: "CPU", Value: "Ryzen 9 9950X"},
+				{Label: "Takt", Value: "bis 5,7 GHz"},
+				{Label: "RAM", Value: "DDR5 ECC"},
+				{Label: "NVMe", Value: "PCIe 5.0 RAID-1"},
+				{Label: "Netz", Value: "10 Gbit/s"},
+				{Label: "DDoS", Value: "L3–L7 Filter"},
+			},
+			CTA: "Server konfigurieren",
+		},
+		TemplatePricing: {
+			Template:  TemplatePricing,
+			Headline:  "Minecraft Hosting Starter",
+			Subline:   "Ohne Mindestlaufzeit direkt startklar für Paper, Fabric oder Forge.",
+			Price:     "ab 1,98 €",
+			PriceUnit: "/ Monat",
+			PriceNote: "inkl. MwSt. · monatlich kündbar · sofort aktiv",
+			Highlights: []string{
+				"Dedicated Ryzen-CPU-Leistung ohne verstecktes Overbooking",
+				"Automatische tägliche Backups auf separatem Storage",
+				"DDoS-Schutz dauerhaft inklusive",
+			},
+			CTA: "Tarif ansehen",
+		},
+		TemplateDiscount: {
+			Template:    TemplateDiscount,
+			Headline:    "Winter-Aktion auf Game-Server",
+			Subline:     "Gilt für alle neuen Tarife ab 4 GB RAM.",
+			MetricValue: "20 %",
+			MetricLabel: "auf den ersten Monat",
+			PromoCode:   "ZENIT20",
+			ValidUntil:  "Gültig bis 31.12.2026",
+			CTA:         "Code einlösen",
+		},
+		TemplateTip: {
+			Template: TemplateTip,
+			Headline: "TPS-Einbrüche bei Minecraft-Modpacks sauber beheben",
+			Subline:  "Vier konkrete Schritte für ruhige 20 TPS auch mit vielen Spielern.",
+			Highlights: []string{
+				"Chunks vorab mit Chunky vorgenerieren, um IO-Spitzen zu vermeiden",
+				"Aikar's Flags korrekt an den gebuchten RAM anpassen",
+				"Mit Spark ein 60-Sekunden-Profil unter echter Last erstellen",
+				"Sichtweite auf 8–10 Chunks begrenzen",
+			},
+			CTA: "Guide im Wiki",
+		},
+		TemplateStatus: {
+			Template:     TemplateStatus,
+			StatusKind:   "maintenance",
+			StatusWindow: "29.12.2026 · 02:00–04:00 MEZ",
+			Headline:     "Geplante Wartung am Standort Frankfurt",
+			Subline:      "Wir aktualisieren den Core-Router für noch stabilere Latenzen.",
+			Highlights: []string{
+				"Kurze Unterbrechungen von unter 5 Minuten möglich",
+				"Alle laufenden Server starten danach automatisch weiter",
+			},
+			CTA: "Statusseite",
+		},
+		TemplateSpotlight: {
+			Template: TemplateSpotlight,
+			Headline: "Neues Panel-Design mit „Dark-Tech“-Oberfläche",
+			Subline:  "Weniger Ablenkung, klarere Zahlen und deutlich schnellere Navigation für deinen Alltag.",
+			Highlights: []string{
+				"Klare Monospace-Typografie für IPs, Ports und Ressourcen",
+				"Vollständige Tastaturnavigation und verbesserte Kontraste",
+				"Mobile Ansicht komplett überarbeitet",
+			},
+			CTA: "Jetzt ansehen",
+		},
+		TemplateQuote: {
+			Template:    TemplateQuote,
+			QuoteText:   "„Seit dem Wechsel zu Zenit laufen unsere Community-Events ohne einen einzigen spürbaren Lag.“",
+			QuoteAuthor: "Lukas M.",
+			QuoteRole:   "Admin · Nordlicht SMP (120 aktive Spieler)",
+			CTA:         "Erfahrungen lesen",
+		},
+	}
+
+	ratios := []string{"4:5", "1:1", "9:16", "16:9"}
+	theme := DefaultZenitTheme()
+
+	for _, tpl := range AllTemplates {
+		baseSpec, ok := specs[tpl]
+		if !ok {
+			t.Fatalf("missing test spec for template %q", tpl)
+		}
+		for _, ar := range ratios {
+			sp := baseSpec
+			sp.AspectRatio = ar
+			res, err := Render(sp, theme)
+			if err != nil {
+				t.Fatalf("Render(%s, %s): %v", tpl, ar, err)
+			}
+			wantW, wantH := DimensionsForAspectRatio(ar)
+			if res.Width != wantW || res.Height != wantH {
+				t.Errorf("Render(%s, %s) dims = %dx%d, want %dx%d", tpl, ar, res.Width, res.Height, wantW, wantH)
+			}
+			if res.MIMEType != "image/png" {
+				t.Errorf("Render(%s, %s) mime = %q, want image/png", tpl, ar, res.MIMEType)
+			}
+			img, err := png.Decode(bytes.NewReader(res.Data))
+			if err != nil {
+				t.Fatalf("decode png (%s, %s): %v", tpl, ar, err)
+			}
+			if img.Bounds().Dx() != wantW || img.Bounds().Dy() != wantH {
+				t.Errorf("decoded (%s, %s) bounds = %v, want %dx%d", tpl, ar, img.Bounds(), wantW, wantH)
+			}
+		}
+	}
+
+	// Alias "promo" normalizes to "discount".
+	promoRes, err := Render(Spec{Template: "promo", AspectRatio: "4:5", MetricValue: "15 %", Headline: "Test"}, theme)
+	if err != nil {
+		t.Fatalf("Render(promo): %v", err)
+	}
+	if promoRes.Spec.Template != TemplateDiscount {
+		t.Errorf("promo normalized to %q, want %q", promoRes.Spec.Template, TemplateDiscount)
+	}
+
+	// Header collision protection test (very long badge + very long brand name).
+	longTheme := DefaultZenitTheme()
+	longTheme.BrandName = "Zenit Hosting Infrastruktur GmbH Deutschland"
+	if _, err := Render(Spec{
+		Template:    TemplateChangelog,
+		AspectRatio: "1:1",
+		Badge:       "Sehr langes Changelog-Release-Badge",
+		Version:     "v2026.12.28-rc1",
+		Headline:    "Kollisionsschutz im Header",
+		OutputMIME:  "image/jpeg",
+	}, longTheme); err != nil {
+		t.Fatalf("Render collision test: %v", err)
+	}
+
+	// Save visual inspection samples (not inside repo!).
+	sampleDir := "/tmp/zenit-card-samples"
+	if err := os.MkdirAll(sampleDir, 0o755); err == nil {
+		for _, tpl := range AllTemplates {
+			sp := specs[tpl]
+			sp.AspectRatio = "4:5"
+			if tpl == TemplateDiscount || tpl == TemplateChangelog {
+				for _, ar := range []string{"4:5", "1:1", "9:16", "16:9"} {
+					spCopy := sp
+					spCopy.AspectRatio = ar
+					if res, err := Render(spCopy, theme); err == nil {
+						name := tpl + "-" + strings.ReplaceAll(ar, ":", "x") + ".png"
+						_ = os.WriteFile(filepath.Join(sampleDir, name), res.Data, 0o644)
+					}
+				}
+				continue
+			}
+			if res, err := Render(sp, theme); err == nil {
+				_ = os.WriteFile(filepath.Join(sampleDir, tpl+"-4x5.png"), res.Data, 0o644)
+			}
+		}
+		// One hybrid sample over a detailed server-rack/geometric scene so scrim clarity is visible.
+		scene := image.NewRGBA(image.Rect(0, 0, 1080, 1350))
+		fillRect(scene, scene.Bounds(), color.RGBA{18, 22, 34, 255})
+		for gx := 0; gx < 1080; gx += 135 {
+			fillRect(scene, image.Rect(gx, 0, gx+2, 1350), color.RGBA{72, 84, 118, 255})
+		}
+		for gy := 0; gy < 1350; gy += 90 {
+			fillRect(scene, image.Rect(0, gy, 1080, gy+2), color.RGBA{60, 70, 98, 255})
+		}
+		// Bright server rack indicator bays and diagonal light beams.
+		for row := 0; row < 12; row++ {
+			ry := 60 + row*104
+			fillRect(scene, image.Rect(90, ry, 480, ry+54), color.RGBA{46, 56, 82, 255})
+			fillRect(scene, image.Rect(560, ry, 990, ry+54), color.RGBA{56, 42, 62, 255})
+			for led := 0; led < 8; led++ {
+				fillCircle(scene, float64(130+led*44), float64(ry+27), 8, color.RGBA{225, 45, 79, 255})
+				fillCircle(scene, float64(600+led*48), float64(ry+27), 8, color.RGBA{108, 182, 255, 255})
+			}
+		}
+		hybrid := specs[TemplateSpotlight]
+		hybrid.AspectRatio = "4:5"
+		hybrid.BackgroundImage = scene
+		if res, err := Render(hybrid, theme); err == nil {
+			_ = os.WriteFile(filepath.Join(sampleDir, "spotlight-hybrid-4x5.png"), res.Data, 0o644)
+		}
+	}
+}
+
+func TestRenderHybridBackgroundScrim(t *testing.T) {
+	// Pure white background image must be darkened significantly by scrim so text stays legible.
+	white := image.NewRGBA(image.Rect(0, 0, 400, 400))
+	fillRect(white, white.Bounds(), color.RGBA{255, 255, 255, 255})
+
+	res, err := Render(Spec{
+		Template:        TemplateSpotlight,
+		AspectRatio:     "1:1",
+		Headline:        "Hybrid-Modus über hellem Foto",
+		BackgroundImage: white,
+	}, DefaultZenitTheme())
+	if err != nil {
+		t.Fatalf("Render hybrid: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(res.Data))
+	if err != nil {
+		t.Fatalf("decode hybrid png: %v", err)
+	}
+	// Outer background pixel (top-left corner) should be dark due to ~78% #060608 scrim.
+	r, g, b, _ := img.At(10, 10).RGBA()
+	sample := color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}
+	whiteText := color.RGBA{0xf2, 0xf2, 0xf3, 255}
+	if ratio := ContrastRatio(whiteText, sample); ratio < 4.5 {
+		t.Errorf("hybrid scrim contrast = %.2f (bg=%v), want >= 4.5", ratio, sample)
+	}
+}
+
+func TestSpecFromPrompt(t *testing.T) {
+	sp := SpecFromPrompt("Release v3.1 🚀\nDas steckt im neuen Update.\n- Neu: Schnelleres Backup\n- Behoben: Zeitzone", "16:9", "changelog")
+	if sp.Template != TemplateChangelog {
+		t.Errorf("template = %q, want changelog", sp.Template)
+	}
+	if sp.AspectRatio != "16:9" {
+		t.Errorf("aspectRatio = %q, want 16:9", sp.AspectRatio)
+	}
+	if len(sp.Entries) != 2 || sp.Entries[0].Category != "Neu" || sp.Entries[1].Category != "Behoben" {
+		t.Errorf("unexpected changelog entries: %#v", sp.Entries)
+	}
+	if strings.Contains(sp.Headline, "🚀") {
+		t.Errorf("expected emoji stripped from headline: %q", sp.Headline)
+	}
+}

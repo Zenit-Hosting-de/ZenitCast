@@ -3,6 +3,7 @@ package brandstyle
 import (
 	"bytes"
 	"fmt"
+	_ "golang.org/x/image/webp"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -163,7 +164,7 @@ const (
 	// decompression bombs (small compressed payloads expanding to huge bitmaps).
 	maxImageDimension     = 4096
 	maxImagePixels        = 16_000_000
-	maxExtraImagesPerPost = 2
+	maxExtraImagesPerPost = 3
 )
 
 func decodeGuardedImage(raw []byte) (image.Image, int, int, bool) {
@@ -266,7 +267,7 @@ func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 			res.aspectByIdx[idx] = ratio
 		}
 
-		// Analyze up to 2 extra carousel/slide images for richer color & layout signal.
+		// Analyze up to 3 extra carousel/slide images (4 total slides) for richer color & layout signal.
 		extraLimit := min(maxExtraImagesPerPost, len(p.ExtraImages))
 		for i := 0; i < extraLimit; i++ {
 			if extraImg, _, _, ok := decodeGuardedImage(p.ExtraImages[i]); ok {

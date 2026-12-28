@@ -123,6 +123,11 @@ func (s *Server) routes() {
 	s.handle("GET /api/media/setup-guide", anyUser, s.mediaSetupGuide)
 	s.handle("GET /api/media/style", anyUser, s.getMediaStyle)
 	s.handle("POST /api/media/style/import", editor, s.importMediaStyle)
+	s.handle("POST /api/media/style/import-images", editor, s.importMediaStyleImages)
+	s.handle("POST /api/media/style/import-url", editor, s.importMediaStyleURL)
+	s.handle("GET /api/media/style/presets", anyUser, s.listMediaStylePresets)
+	s.handle("POST /api/media/style/presets", admin, s.saveMediaStylePreset)
+	s.handle("DELETE /api/media/style/presets/{id}", admin, s.deleteMediaStylePreset)
 	s.handle("PUT /api/media/style", admin, s.putMediaStyle)
 	s.handle("GET /api/media/settings", anyUser, s.getMediaSettings)
 	s.handle("PUT /api/media/settings", admin, s.putMediaSettings)
@@ -224,6 +229,12 @@ func (s *Server) routes() {
 	s.handle("PUT /api/community/backend/key", admin, s.putCommunityBackendKey)
 	s.handle("POST /api/community/backend/test", admin, s.testCommunityBackend)
 	s.handle("POST /api/community/backend/sync", editor, s.syncCommunityBackend)
+
+	// Authenticated source-sync push webhook.
+	s.handle("POST /api/webhooks/source-sync", public, s.sourceSyncWebhook)
+	s.handle("GET /api/webhooks/source-sync/status", admin, s.sourceSyncWebhookStatus)
+	s.handle("PUT /api/webhooks/source-sync/secret", admin, s.putSourceSyncWebhookSecret)
+	s.handle("DELETE /api/webhooks/source-sync/secret", admin, s.deleteSourceSyncWebhookSecret)
 
 	// Campaigns, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)

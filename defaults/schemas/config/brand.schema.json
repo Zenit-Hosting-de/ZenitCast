@@ -54,6 +54,36 @@
           "text": { "type": "string", "maxLength": 10000 }
         }
       }
+    },
+    "contentPillars": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "maxLength": 64 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "description": { "type": "string", "maxLength": 500 },
+          "cadenceWeight": { "type": "integer", "minimum": 1, "maximum": 20 },
+          "preferredMediaProvider": { "enum": ["social-card", "ai", "auto"] },
+          "preferredCardTemplate": { "type": "string", "maxLength": 64 },
+          "requireLiveContextTag": { "type": "string", "maxLength": 64 },
+          "targetPlatforms": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 20 },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
+    "styleRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forbidEmojis": { "type": "boolean" },
+        "forbidEmDash": { "type": "boolean" },
+        "forbidAllCapsLabels": { "type": "boolean" },
+        "requireGermanNumberFormat": { "type": "boolean" }
+      }
     }
   }
 }

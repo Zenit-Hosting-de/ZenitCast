@@ -54,6 +54,10 @@ func TestFetchInstagram_BearerOnlyAndDownloadsImages(t *testing.T) {
 	var apiCalled atomic.Bool
 	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalled.Store(true)
+		if r.URL.Path == "/v24.0/178414000000" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"username": "zenitbrand"})
+			return
+		}
 		if r.URL.Path != "/v24.0/178414000000/media" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
@@ -694,7 +698,7 @@ func TestFetcher_ResilienceEdgeCases(t *testing.T) {
 		if utf8.RuneCountInString(caps[0]) != maxManualCaptionRunes {
 			t.Fatalf("caption runes = %d, want %d", utf8.RuneCountInString(caps[0]), maxManualCaptionRunes)
 		}
-		notes := sanitizeStyleNotes("Zeile 1\n\x00\tZeile 2   " + strings.Repeat("x", 1500))
+		notes := sanitizeStyleNotes("Zeile 1\n\x00\tZeile 2   " + strings.Repeat("x", 2500))
 		if strings.ContainsAny(notes, "\n\r\t\x00") {
 			t.Fatalf("style notes still contain control chars: %q", notes)
 		}
@@ -725,7 +729,7 @@ func TestFetchInstagram_CarouselChildrenAndReels(t *testing.T) {
 			_, _ = w.Write(img1)
 		case "/slide2-thumb.png":
 			_, _ = w.Write(img2)
-		case "/slide3.png":
+		case "/slide3.png", "/slide4.png":
 			_, _ = w.Write(img3)
 		case "/reel-thumb.png", "/vid-thumb.png":
 			_, _ = w.Write(img1)
@@ -802,16 +806,17 @@ func TestFetchInstagram_CarouselChildrenAndReels(t *testing.T) {
 	if car.ImageURL != cdnSrv.URL+"/slide1.png" {
 		t.Fatalf("carousel primary ImageURL = %q, want %q", car.ImageURL, cdnSrv.URL+"/slide1.png")
 	}
-	if len(car.ExtraImageURLs) != 2 ||
+	if len(car.ExtraImageURLs) != 3 ||
 		car.ExtraImageURLs[0] != cdnSrv.URL+"/slide2-thumb.png" ||
-		car.ExtraImageURLs[1] != cdnSrv.URL+"/slide3.png" {
+		car.ExtraImageURLs[1] != cdnSrv.URL+"/slide3.png" ||
+		car.ExtraImageURLs[2] != cdnSrv.URL+"/slide4.png" {
 		t.Fatalf("unexpected ExtraImageURLs: %#v", car.ExtraImageURLs)
 	}
 	if len(car.ImageBytes) == 0 {
 		t.Fatal("expected carousel primary ImageBytes downloaded")
 	}
-	if len(car.ExtraImages) != 1 || len(car.ExtraImages[0]) == 0 {
-		t.Fatalf("expected 1 extra carousel slide downloaded, got %d", len(car.ExtraImages))
+	if len(car.ExtraImages) != 3 || len(car.ExtraImages[0]) == 0 {
+		t.Fatalf("expected 3 extra carousel slides downloaded, got %d", len(car.ExtraImages))
 	}
 
 	reel := posts[1]
