@@ -1168,7 +1168,7 @@ function formatFileSize(bytes: number): string {
                         [value]="effectiveAspectRatio()"
                         (change)="aspectRatio.set($any($event.target).value)"
                       >
-                        @for (ratio of aspectRatioOptions(); track $index) {
+                        @for (ratio of aspectRatioOptions(); track ratio) {
                           <option [value]="ratio" [selected]="effectiveAspectRatio() === ratio">
                             {{ ratio }}
                           </option>
