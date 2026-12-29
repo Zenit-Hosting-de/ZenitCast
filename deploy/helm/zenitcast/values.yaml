@@ -100,9 +100,9 @@ app:
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
+      memory: 256Mi
     limits:
-      memory: 512Mi
+      memory: 1Gi
   # -- How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h).
   publishMaxLateness: ""
   # -- Optional PodDisruptionBudget for the app (created only when enabled and replicaCount > 1).

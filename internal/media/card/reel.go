@@ -3,11 +3,12 @@ package card
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,72 +150,46 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		durations = []float64{2.8, 3.6, 2.4}
 	}
 
+	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
+	durFrames := make([]int, len(scenes))
+	totalFrames := 0
+	for i := range scenes {
+		durFrames[i] = max(fadeFrames+1, int(math.Round(durations[i]*reelFPS)))
+		totalFrames += durFrames[i]
+		if i > 0 {
+			totalFrames -= fadeFrames
+		}
+	}
+	totalDur := float64(totalFrames) / float64(reelFPS)
+
 	tmpDir, err := os.MkdirTemp("", "zenit-reel-*")
 	if err != nil {
 		return ReelResult{}, fmt.Errorf("card: create reel temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	args := make([]string, 0, 48)
-	args = append(args, "-y", "-hide_banner", "-loglevel", "error")
-
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	for i, img := range scenes {
-		path := filepath.Join(tmpDir, fmt.Sprintf("scene_%d.png", i))
-		f, err := os.Create(path)
-		if err != nil {
-			return ReelResult{}, fmt.Errorf("card: create scene png: %w", err)
-		}
-		if err := enc.Encode(f, img); err != nil {
-			_ = f.Close()
-			return ReelResult{}, fmt.Errorf("card: encode scene png: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			return ReelResult{}, fmt.Errorf("card: close scene png: %w", err)
-		}
-		args = append(args,
-			"-loop", "1",
-			"-t", strconv.FormatFloat(durations[i], 'f', 2, 64),
-			"-framerate", strconv.Itoa(reelFPS),
-			"-i", path,
-		)
+	// Generate the subtle dark-tech ambient pulse audio bed directly in Go as
+	// 48kHz 16-bit stereo PCM WAV. Using ffmpeg's lavfi aevalsrc alongside a
+	// rawvideo pipe balloons ffmpeg RSS by ~560 MB; a small WAV keeps it ~320 MB.
+	audioPath := filepath.Join(tmpDir, "ambient.wav")
+	if err := writeAmbientPulseWAV(audioPath, totalDur); err != nil {
+		return ReelResult{}, fmt.Errorf("card: write ambient wav: %w", err)
 	}
-
-	// Calculate xfade timeline offsets and total duration.
-	totalDur := durations[0]
-	var filterParts []string
-	for i := range scenes {
-		filterParts = append(filterParts, fmt.Sprintf("[%d:v]format=yuv420p,setsar=1[v%d]", i, i))
-	}
-	prev := "v0"
-	for i := 1; i < len(scenes); i++ {
-		offset := totalDur - reelFadeSecs
-		outLabel := fmt.Sprintf("x%d", i)
-		trans := "smoothleft"
-		if i == len(scenes)-1 {
-			trans = "fade"
-		}
-		filterParts = append(filterParts, fmt.Sprintf("[%s][v%d]xfade=transition=%s:duration=%.2f:offset=%.2f[%s]", prev, i, trans, reelFadeSecs, offset, outLabel))
-		prev = outLabel
-		totalDur = offset + durations[i]
-	}
-
-	// Subtle dark-tech ambient pulse audio bed so Instagram Graph API always receives
-	// a valid 48kHz stereo AAC audio stream without external asset dependencies.
-	audioExpr := `0.014*sin(2*PI*110*t)*exp(-0.22*mod(t\,2.5))+0.007*sin(2*PI*165*t)*exp(-0.25*mod(t\,2.5))`
-	args = append(args,
-		"-f", "lavfi",
-		"-i", fmt.Sprintf("aevalsrc=%s:s=48000:d=%.2f", audioExpr, totalDur),
-	)
-	audioIdx := len(scenes)
-	fadeOutStart := max(0.5, totalDur-0.6)
-	filterParts = append(filterParts, fmt.Sprintf("[%d:a]afade=t=in:d=0.4,afade=t=out:st=%.2f:d=0.6[aout]", audioIdx, fadeOutStart))
-
 	outPath := filepath.Join(tmpDir, "reel.mp4")
-	args = append(args,
-		"-filter_complex", strings.Join(filterParts, ";"),
-		"-map", "["+prev+"]",
-		"-map", "[aout]",
+
+	// Stream raw RGBA frames directly into single-threaded libx264 instead of
+	// running ffmpeg xfade over 4 parallel -loop 1 PNG decoders (~1.26 GB RSS ->
+	// ~320 MB RSS), keeping app pods well below memory limits without temp PNGs.
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "rawvideo",
+		"-pix_fmt", "rgba",
+		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
+		"-r", strconv.Itoa(reelFPS),
+		"-i", "pipe:0",
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "22",
@@ -222,6 +197,8 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		"-level", "4.0",
 		"-pix_fmt", "yuv420p",
 		"-r", strconv.Itoa(reelFPS),
+		"-threads", "1",
+		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2",
 		"-c:a", "aac",
 		"-b:a", "128k",
 		"-ar", "48000",
@@ -229,19 +206,74 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		"-movflags", "+faststart",
 		"-shortest",
 		outPath,
-	)
+	}
 
-	encCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	encCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: ffmpeg stdin pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return ReelResult{}, fmt.Errorf("card: start ffmpeg reel encoder: %w", err)
+	}
+
+	frameBuf := make([]byte, reelWidth*reelHeight*4)
+	var writeErr error
+	for i := 0; i < len(scenes) && writeErr == nil; i++ {
+		leadFade := 0
+		if i > 0 {
+			leadFade = fadeFrames
+		}
+		trailFade := 0
+		if i < len(scenes)-1 {
+			trailFade = fadeFrames
+		}
+		hold := max(1, durFrames[i]-leadFade-trailFade)
+		pix := scenes[i].Pix
+		for f := 0; f < hold; f++ {
+			if _, err := stdin.Write(pix); err != nil {
+				writeErr = err
+				break
+			}
+		}
+		if writeErr != nil || i == len(scenes)-1 {
+			scenes[i] = nil
+			continue
+		}
+		next := scenes[i+1]
+		isOutroFade := i == len(scenes)-2
+		for f := 0; f < fadeFrames; f++ {
+			t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
+			if isOutroFade {
+				blendFrames(frameBuf, pix, next.Pix, t)
+			} else {
+				slideLeftFrames(frameBuf, pix, next.Pix, reelWidth, reelHeight, t)
+			}
+			if _, err := stdin.Write(frameBuf); err != nil {
+				writeErr = err
+				break
+			}
+		}
+		// Release finished scene buffer so Go GC can reclaim ~8.3 MB immediately.
+		scenes[i] = nil
+	}
+	_ = stdin.Close()
+
+	waitErr := cmd.Wait()
+	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 400 {
 			msg = msg[:400]
 		}
-		return ReelResult{}, fmt.Errorf("card: ffmpeg reel encode failed: %w (%s)", err, msg)
+		return ReelResult{}, fmt.Errorf("card: ffmpeg reel encode failed: %w (%s)", waitErr, msg)
+	}
+	if writeErr != nil {
+		return ReelResult{}, fmt.Errorf("card: write reel frame to ffmpeg: %w", writeErr)
 	}
 
 	f, err := os.Open(outPath)
@@ -266,6 +298,97 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		SceneCount: len(scenes),
 		Spec:       spec,
 	}, nil
+}
+
+func writeAmbientPulseWAV(path string, durationSecs float64) error {
+	const (
+		sampleRate  = 48000
+		numChannels = 2
+		bitsPerSamp = 16
+	)
+	numSamples := max(1, int(math.Round(durationSecs*sampleRate)))
+	dataSize := numSamples * numChannels * (bitsPerSamp / 8)
+
+	buf := make([]byte, 44+dataSize)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
+	binary.LittleEndian.PutUint16(buf[22:24], numChannels)
+	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*numChannels*(bitsPerSamp/8))
+	binary.LittleEndian.PutUint16(buf[32:34], numChannels*(bitsPerSamp/8))
+	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSamp)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
+
+	fadeIn := 0.4
+	fadeOut := 0.6
+	off := 44
+	for i := 0; i < numSamples; i++ {
+		t := float64(i) / sampleRate
+		env := 1.0
+		if t < fadeIn {
+			env = t / fadeIn
+		} else if rem := durationSecs - t; rem < fadeOut {
+			env = max(0, rem/fadeOut)
+		}
+		tm := math.Mod(t, 2.5)
+		s := (0.014*math.Sin(2*math.Pi*110*t)*math.Exp(-0.22*tm) + 0.007*math.Sin(2*math.Pi*165*t)*math.Exp(-0.25*tm)) * env
+		val := int16(max(-32767, min(32767, math.Round(s*32767))))
+		u := uint16(val)
+		binary.LittleEndian.PutUint16(buf[off:off+2], u)
+		binary.LittleEndian.PutUint16(buf[off+2:off+4], u)
+		off += 4
+	}
+	return os.WriteFile(path, buf, 0o600)
+}
+
+func easeInOutCubic(t float64) float64 {
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 1
+	}
+	if t < 0.5 {
+		return 4 * t * t * t
+	}
+	u := -2*t + 2
+	return 1 - (u*u*u)/2
+}
+
+func slideLeftFrames(dst, from, to []byte, w, h int, t float64) {
+	shift := int(math.Round(t * float64(w)))
+	if shift <= 0 {
+		copy(dst, from)
+		return
+	}
+	if shift >= w {
+		copy(dst, to)
+		return
+	}
+	stride := w * 4
+	splitBytes := shift * 4
+	remBytes := stride - splitBytes
+	for y := 0; y < h; y++ {
+		off := y * stride
+		copy(dst[off:off+remBytes], from[off+splitBytes:off+stride])
+		copy(dst[off+remBytes:off+stride], to[off:off+splitBytes])
+	}
+}
+
+func blendFrames(dst, from, to []byte, t float64) {
+	w := uint32(math.Round(t * 256))
+	inv := 256 - w
+	for i := 0; i < len(dst); i += 4 {
+		dst[i] = byte((uint32(from[i])*inv + uint32(to[i])*w) >> 8)
+		dst[i+1] = byte((uint32(from[i+1])*inv + uint32(to[i+1])*w) >> 8)
+		dst[i+2] = byte((uint32(from[i+2])*inv + uint32(to[i+2])*w) >> 8)
+		dst[i+3] = 255
+	}
 }
 
 func reelHasDetailsScene(spec Spec) bool {
