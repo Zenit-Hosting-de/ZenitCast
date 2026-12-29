@@ -28,8 +28,8 @@ type mediaConfigProvider interface {
 const (
 	mediaPromptTemplatePath     = "prompts/media_prompt.txt"
 	voiceoverScriptTemplatePath = "prompts/voiceover_script.txt"
-	defaultMediaPromptTimeout   = 25 * time.Second
-	defaultCardSpecTimeout      = 45 * time.Second
+	defaultMediaPromptTimeout   = 60 * time.Second
+	defaultCardSpecTimeout      = 120 * time.Second
 	mediaPromptPollInterval     = 250 * time.Millisecond
 )
 

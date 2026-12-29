@@ -9,10 +9,16 @@ import (
 	"golang.org/x/image/font"
 )
 
+// upperDE uppercases German text safely, converting lowercase "ß" to "SS"
+// (Go's strings.ToUpper leaves "ß" lowercase).
+func upperDE(s string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), "ß", "ss"))
+}
+
 // drawEyebrowTag renders the signature borderless dark-crimson rounded-rect
 // eyebrow badge directly above the hero headline.
 func drawEyebrowTag(dst *image.RGBA, x, y int, label string, p palette, fs fontSet, m layoutMetrics, accent color.RGBA) int {
-	text := strings.ToUpper(strings.TrimSpace(label))
+	text := upperDE(label)
 	if text == "" {
 		return y
 	}
@@ -207,6 +213,10 @@ func drawOutlinePills(dst *image.RGBA, x, maxW, y, maxY int, items []string, p p
 
 // drawNumberedHairlineRows renders clean hairline-separated rows with crimson monospace 01/02/03 indices.
 func drawNumberedHairlineRows(dst *image.RGBA, x, maxW, y, maxY int, items []string, p palette, fs fontSet, m layoutMetrics, accent color.RGBA, numbered bool) int {
+	return drawNumberedHairlineRowsFrom(dst, x, maxW, y, maxY, items, p, fs, m, accent, numbered, 1)
+}
+
+func drawNumberedHairlineRowsFrom(dst *image.RGBA, x, maxW, y, maxY int, items []string, p palette, fs fontSet, m layoutMetrics, accent color.RGBA, numbered bool, startNum int) int {
 	if len(items) == 0 || y+48 > maxY {
 		return y
 	}
@@ -236,7 +246,7 @@ func drawNumberedHairlineRows(dst *image.RGBA, x, maxW, y, maxY int, items []str
 			drawHairline(dst, x, x+maxW, y, p.hairline)
 		}
 		if numbered {
-			drawText(dst, x, y+rowPadY+faceAscent(txtFace), fmt.Sprintf("%02d", i+1), numFace, accent)
+			drawText(dst, x, y+rowPadY+faceAscent(txtFace), fmt.Sprintf("%02d", startNum+i), numFace, accent)
 		} else {
 			dotR := max(3.5, m.px(4.0))
 			fillCircle(dst, float64(x)+dotR, float64(y+rowPadY)+float64(lineH)*0.48, dotR, accent)

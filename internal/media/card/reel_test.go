@@ -185,3 +185,32 @@ func TestRenderReelMP4WithFFmpeg(t *testing.T) {
 		}
 	}
 }
+
+func TestUpperDEAndReelTipContinuation(t *testing.T) {
+	if got := upperDE("Außerdem"); got != "AUSSERDEM" {
+		t.Fatalf("upperDE(Außerdem) = %q, want AUSSERDEM", got)
+	}
+	if got := upperDE("  zenit groß  "); got != "ZENIT GROSS" {
+		t.Fatalf("upperDE(zenit groß) = %q, want ZENIT GROSS", got)
+	}
+	scenes, err := RenderReelScenes(Spec{
+		Template:       TemplateTip,
+		Category:       "MINECRAFT",
+		Badge:          "Anleitung",
+		Headline:       "Server sicher updaten.",
+		HeadlineAccent: "In vier Schritten.",
+		Highlights: []string{
+			"Backup vor jeder Änderung anlegen",
+			"Loader und Version prüfen",
+			"Neue Mods einzeln testen",
+			"Logs nach dem Start kontrollieren",
+		},
+		CTA: "Guide im Wiki",
+	}, DefaultZenitTheme())
+	if err != nil {
+		t.Fatalf("RenderReelScenes(tip-4): %v", err)
+	}
+	if len(scenes) != 4 {
+		t.Fatalf("got %d scenes, want 4", len(scenes))
+	}
+}

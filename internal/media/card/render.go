@@ -215,7 +215,7 @@ func drawHeader(dst *image.RGBA, m layoutMetrics, spec Spec, theme Theme, p pale
 	catTracking := m.px(2.2)
 	baseY := centerBaseline(m.headerTop, m.headerTop+m.headerH, brandFace)
 
-	brandRaw := strings.ToUpper(strings.TrimSpace(StripEmojis(theme.BrandName)))
+	brandRaw := upperDE(StripEmojis(theme.BrandName))
 	if brandRaw == "" {
 		brandRaw = "ZENIT-HOSTING"
 	}
@@ -224,9 +224,9 @@ func drawHeader(dst *image.RGBA, m layoutMetrics, spec Spec, theme Theme, p pale
 		brandRaw = "ZENIT-HOSTING"
 	}
 
-	catText := strings.ToUpper(strings.TrimSpace(spec.Category))
+	catText := upperDE(spec.Category)
 	if spec.Template == TemplateChangelog && spec.Version != "" {
-		catText = strings.ToUpper(strings.TrimSpace(spec.Version))
+		catText = upperDE(spec.Version)
 	}
 
 	rightX := m.contentX + m.contentW

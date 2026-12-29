@@ -634,7 +634,7 @@ func drawReelDetailsScene(dst *image.RGBA, m layoutMetrics, y int, spec Spec, p 
 	case TemplateTip:
 		y = drawReelSectionLabel(dst, m.contentX, y, "Nächste Schritte", p, fs, m, accent)
 		if len(spec.Highlights) > 2 {
-			y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[2:], p, fs, m, accent, true)
+			y = drawNumberedHairlineRowsFrom(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[2:], p, fs, m, accent, true, 3)
 			y += int(m.px(32))
 		}
 		if len(spec.Specs) > 0 {
@@ -677,7 +677,7 @@ func drawReelDetailsScene(dst *image.RGBA, m layoutMetrics, y int, spec Spec, p 
 			if len(spec.Specs) > 0 {
 				y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 			} else if len(spec.Highlights) > 2 {
-				y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[2:], p, fs, m, accent, true)
+				y = drawNumberedHairlineRowsFrom(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[2:], p, fs, m, accent, true, 3)
 			}
 		}
 	}
