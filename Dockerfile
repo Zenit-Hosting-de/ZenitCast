@@ -63,7 +63,7 @@ LABEL org.opencontainers.image.title="ZenitCast" \
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
-      ca-certificates tini curl git bash nodejs npm tzdata \
+      ca-certificates tini curl git bash nodejs npm tzdata ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 zenitcast \
  && useradd --system --uid 10001 --gid 10001 --home-dir /data/cli-home --no-create-home \

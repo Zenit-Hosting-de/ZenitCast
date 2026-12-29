@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -19,7 +20,7 @@ func TestSocialCardProviderBasics(t *testing.T) {
 		t.Fatalf("ID() = %q, want social-card", p.ID())
 	}
 	caps := p.Capabilities()
-	if !hasKind(caps.Kinds, KindImage) || len(caps.Kinds) != 1 {
+	if !hasKind(caps.Kinds, KindImage) || !hasKind(caps.Kinds, KindVideo) || len(caps.Kinds) != 2 {
 		t.Fatalf("unexpected kinds: %v", caps.Kinds)
 	}
 	authMode, models, err := p.TestConnection(context.Background())
@@ -126,6 +127,33 @@ func TestSocialCardRejectsDecompressionBombDimensions(t *testing.T) {
 		SourceMIME:  "image/png",
 	}); err == nil {
 		t.Fatalf("expected oversized SourceImage dimensions to be rejected")
+	}
+}
+
+func TestSocialCardGenerateVideo(t *testing.T) {
+	p := NewSocialCard(ProviderConfig{})
+	out, err := p.GenerateVideo(context.Background(), VideoRequest{
+		Prompt: "Zenit Flex Budget",
+		Params: map[string]any{
+			"cardSpec": card.Spec{
+				Template:       card.TemplateTip,
+				Category:       "MINECRAFT",
+				Badge:          "Anleitung",
+				Headline:       "Modpacks sicher testen.",
+				HeadlineAccent: "In drei Schritten.",
+				Highlights:     []string{"Backup erstellen", "Loader prüfen", "Logs lesen"},
+				CTA:            "Guide im Wiki",
+			},
+		},
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "ffmpeg not found") {
+			t.Skip("ffmpeg not installed")
+		}
+		t.Fatalf("GenerateVideo: %v", err)
+	}
+	if out.Kind != KindVideo || out.MIMEType != "video/mp4" || out.Width != 1080 || out.Height != 1920 || out.DurationMS < 5000 {
+		t.Fatalf("unexpected video output: kind=%s mime=%s %dx%d dur=%d", out.Kind, out.MIMEType, out.Width, out.Height, out.DurationMS)
 	}
 }
 

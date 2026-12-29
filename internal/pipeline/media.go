@@ -507,7 +507,7 @@ func (s *Service) SuggestCardSpec(ctx context.Context, draft domain.PlatformDraf
 	sb.WriteString("- Schreibe niemals den Städtenamen Nürnberg; verwende immer Deutschland.\n")
 	sb.WriteString("- Keine Emojis, kein Markdown (**, *, #), keine URLs, keine Hashtags, keine Gedankenstriche (–/—), niemals Auslassungspunkte (...).\n")
 	sb.WriteString("- Markiere bei specs höchstens EIN Element mit \"featured\": true.\n")
-	sb.WriteString("- Bei hardware genau 6 kompakte Kacheln mit kurzem subtext; bei pricing/discount/spotlight 3 bis 4 kurze Zeilen ohne subtext.\n\n")
+	sb.WriteString("- Bei hardware genau 6 kompakte Kacheln mit kurzem subtext; jedes value-Feld muss für sich allein verständlich sein (z. B. \"DDoS-Schutz\" statt \"Inklusive\"). Bei pricing/discount/spotlight 3 bis 4 kurze Zeilen ohne subtext.\n\n")
 
 	data := struct {
 		Platform string `json:"platform"`

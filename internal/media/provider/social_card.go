@@ -38,30 +38,26 @@ func (s *SocialCard) Capabilities() Capabilities {
 	return Capabilities{
 		ID:          s.ID(),
 		DisplayName: s.DisplayName(),
-		Kinds:       []string{KindImage},
+		Kinds:       []string{KindImage, KindVideo},
 		Models: map[string][]string{
 			KindImage: {"zenit-card-v1"},
+			KindVideo: {"zenit-reel-v1"},
 		},
-		AspectRatios: []string{"1:1", "4:5", "5:4", "16:9", "9:16", "4:3", "3:4"},
+		AspectRatios:       []string{"1:1", "4:5", "5:4", "16:9", "9:16", "4:3", "3:4"},
+		MaxDurationSeconds: 15,
 	}
 }
 
 // TestConnection succeeds immediately without network access because rendering
-// happens locally in pure Go.
+// happens locally in pure Go (and ffmpeg for 9:16 Reels).
 func (s *SocialCard) TestConnection(ctx context.Context) (string, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return "none", nil, err
 	}
-	return "none", []string{"zenit-card-v1"}, nil
+	return "none", []string{"zenit-card-v1", "zenit-reel-v1"}, nil
 }
 
-// GenerateImage renders a deterministic social card from req.Params or
-// synthesizes one directly from req.Prompt. It NEVER calls EnhanceImagePrompt.
-func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Output, error) {
-	if err := ctx.Err(); err != nil {
-		return Output{}, err
-	}
-
+func (s *SocialCard) buildSpecAndTheme(prompt, aspectRatio string, params map[string]any, sourceImage []byte) (card.Spec, card.Theme, error) {
 	theme := card.DefaultZenitTheme()
 	if s.cfg.Extra != nil {
 		if bn := s.cfg.extraString("brandName"); bn != "" {
@@ -73,75 +69,87 @@ func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Outpu
 	}
 
 	// Optional brandStyle overlay (accepts *domain.BrandStyleProfile, domain.BrandStyleProfile, or JSON map).
-	if rawBS, ok := req.Params["brandStyle"]; ok && rawBS != nil {
+	if rawBS, ok := params["brandStyle"]; ok && rawBS != nil {
 		if bs, err := decodeBrandStyle(rawBS); err == nil && bs != nil {
 			theme = card.ThemeFromBrandStyle(theme, bs)
 		}
 	}
 
 	// Optional explicit cardTheme overlay.
-	if rawTheme, ok := req.Params["cardTheme"]; ok && rawTheme != nil {
+	if rawTheme, ok := params["cardTheme"]; ok && rawTheme != nil {
 		if override, err := decodeCardTheme(rawTheme); err == nil {
 			theme = mergeCardTheme(theme, override)
 		}
 	}
-	if bn := paramString(req.Params, "brandName"); bn != "" {
+	if bn := paramString(params, "brandName"); bn != "" {
 		theme.BrandName = bn
 	}
-	if bd := paramString(req.Params, "brandDomain"); bd != "" {
+	if bd := paramString(params, "brandDomain"); bd != "" {
 		theme.Domain = bd
 	}
 
 	// Cap prompt runes before parsing to guard against oversized CPU input.
-	if r := []rune(req.Prompt); len(r) > 4000 {
-		req.Prompt = string(r[:4000])
+	if r := []rune(prompt); len(r) > 4000 {
+		prompt = string(r[:4000])
 	}
 
-	templateHint := paramString(req.Params, "cardTemplate")
+	templateHint := paramString(params, "cardTemplate")
 	var spec card.Spec
-	if rawSpec, ok := req.Params["cardSpec"]; ok && rawSpec != nil {
+	if rawSpec, ok := params["cardSpec"]; ok && rawSpec != nil {
 		decoded, err := decodeCardSpec(rawSpec)
 		if err != nil {
-			return Output{}, newProviderError(s.ID(), 0, fmt.Sprintf("invalid cardSpec: %v", err), ErrInvalidResponse)
+			return card.Spec{}, card.Theme{}, newProviderError(s.ID(), 0, fmt.Sprintf("invalid cardSpec: %v", err), ErrInvalidResponse)
 		}
 		spec = decoded
-		if spec.AspectRatio == "" && req.AspectRatio != "" {
-			spec.AspectRatio = req.AspectRatio
+		if spec.AspectRatio == "" && aspectRatio != "" {
+			spec.AspectRatio = aspectRatio
 		}
 		if spec.Template == "" && templateHint != "" {
 			spec.Template = templateHint
 		}
 	} else {
-		spec = card.SpecFromPrompt(req.Prompt, req.AspectRatio, templateHint)
+		spec = card.SpecFromPrompt(prompt, aspectRatio, templateHint)
 	}
 
-	if req.AspectRatio != "" && spec.AspectRatio == "" {
-		spec.AspectRatio = req.AspectRatio
+	if aspectRatio != "" && spec.AspectRatio == "" {
+		spec.AspectRatio = aspectRatio
 	}
 
 	// Optional hybrid background image (dimension- and size-guarded against decompression bombs).
-	if len(req.SourceImage) > 0 && spec.BackgroundImage == nil {
+	if len(sourceImage) > 0 && spec.BackgroundImage == nil {
 		const (
 			maxSourceImageDim    = 8192
 			maxSourceImagePixels = 40_000_000
 		)
-		if int64(len(req.SourceImage)) > DefaultMaxImageBytes {
-			return Output{}, newProviderError(s.ID(), 0, "source background image exceeds size limit", ErrMediaTooLarge)
+		if int64(len(sourceImage)) > DefaultMaxImageBytes {
+			return card.Spec{}, card.Theme{}, newProviderError(s.ID(), 0, "source background image exceeds size limit", ErrMediaTooLarge)
 		}
-		imgCfg, _, err := image.DecodeConfig(bytes.NewReader(req.SourceImage))
+		imgCfg, _, err := image.DecodeConfig(bytes.NewReader(sourceImage))
 		if err != nil {
-			return Output{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background config: %v", err), ErrInvalidResponse)
+			return card.Spec{}, card.Theme{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background config: %v", err), ErrInvalidResponse)
 		}
 		if imgCfg.Width <= 0 || imgCfg.Height <= 0 || imgCfg.Width > maxSourceImageDim || imgCfg.Height > maxSourceImageDim || int64(imgCfg.Width)*int64(imgCfg.Height) > maxSourceImagePixels {
-			return Output{}, newProviderError(s.ID(), 0, "source background image dimensions exceed limit", ErrInvalidResponse)
+			return card.Spec{}, card.Theme{}, newProviderError(s.ID(), 0, "source background image dimensions exceed limit", ErrInvalidResponse)
 		}
-		img, _, err := image.Decode(bytes.NewReader(req.SourceImage))
+		img, _, err := image.Decode(bytes.NewReader(sourceImage))
 		if err != nil {
-			return Output{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background image: %v", err), ErrInvalidResponse)
+			return card.Spec{}, card.Theme{}, newProviderError(s.ID(), 0, fmt.Sprintf("decode source background image: %v", err), ErrInvalidResponse)
 		}
 		spec.BackgroundImage = img
 	}
+	return spec, theme, nil
+}
 
+// GenerateImage renders a deterministic social card from req.Params or
+// synthesizes one directly from req.Prompt. It NEVER calls EnhanceImagePrompt.
+func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Output, error) {
+	if err := ctx.Err(); err != nil {
+		return Output{}, err
+	}
+	spec, theme, err := s.buildSpecAndTheme(req.Prompt, req.AspectRatio, req.Params, req.SourceImage)
+	if err != nil {
+		return Output{}, err
+	}
 	res, err := card.Render(spec, theme)
 	if err != nil {
 		return Output{}, newProviderError(s.ID(), 0, err.Error(), err)
@@ -161,6 +169,42 @@ func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Outpu
 		Model:     model,
 		CostHint:  "social-card:local",
 		Extension: ExtensionForMIME(res.MIMEType),
+	}
+	enrichOutput(&out)
+	return out, nil
+}
+
+// GenerateVideo renders a deterministic 9:16 (1080x1920) animated Instagram Reel
+// MP4 from req.Params or req.Prompt using the embedded Zenit design system and
+// ffmpeg.
+func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Output, error) {
+	if err := ctx.Err(); err != nil {
+		return Output{}, err
+	}
+	spec, theme, err := s.buildSpecAndTheme(req.Prompt, "9:16", req.Params, req.SourceImage)
+	if err != nil {
+		return Output{}, err
+	}
+	spec.AspectRatio = "9:16"
+	res, err := card.RenderReel(ctx, spec, theme)
+	if err != nil {
+		return Output{}, newProviderError(s.ID(), 0, err.Error(), err)
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = "zenit-reel-v1"
+	}
+	out := Output{
+		Kind:       KindVideo,
+		Data:       res.Data,
+		MIMEType:   res.MIMEType,
+		Width:      res.Width,
+		Height:     res.Height,
+		DurationMS: res.DurationMS,
+		Provider:   s.ID(),
+		Model:      model,
+		CostHint:   "social-card:local-reel",
+		Extension:  ".mp4",
 	}
 	enrichOutput(&out)
 	return out, nil

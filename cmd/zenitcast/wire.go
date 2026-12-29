@@ -1087,14 +1087,18 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		genIn media.GenerateInput
 		sugg  domain.MediaPromptSuggestion
 	)
-	if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
+	isSocialCardKind := req.Kind == domain.MediaKindImage || req.Kind == domain.MediaKindVideo
+	if req.Kind == domain.MediaKindVideo {
+		aspect = "9:16"
+	}
+	if isSocialCardKind && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
 		if m.pipe != nil && draft != nil {
 			if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
 				params["cardSpec"] = *spec
 			}
 		}
 		genIn = media.GenerateInput{
-			Kind:        domain.MediaKindImage,
+			Kind:        req.Kind,
 			Provider:    brand.PillarMediaSocialCard,
 			Prompt:      draftPrompt,
 			AspectRatio: aspect,
@@ -1146,12 +1150,20 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				}
 			}
 		}
+		fbKind := req.Kind
+		if fbKind != domain.MediaKindVideo {
+			fbKind = domain.MediaKindImage
+		}
+		fbAspect := aspect
+		if fbKind == domain.MediaKindVideo {
+			fbAspect = "9:16"
+		}
 		fb := media.GenerateInput{
-			Kind:        domain.MediaKindImage,
+			Kind:        fbKind,
 			Provider:    brand.PillarMediaSocialCard,
 			Prompt:      draftPrompt,
 			AltText:     genIn.AltText,
-			AspectRatio: aspect,
+			AspectRatio: fbAspect,
 			Params:      params,
 		}
 		if fb.Prompt == "" {
@@ -1161,7 +1173,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	}
 
 	res, err := m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
-	if err != nil && req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaAI {
+	if err != nil && isSocialCardKind && prefProvider == brand.PillarMediaAI {
 		res, err = runCardFallback()
 	}
 	if err != nil {
@@ -1173,7 +1185,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		return nil, werr
 	}
 	if primaryAsset != nil && primaryAsset.Status == domain.MediaStatusFailed {
-		if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaAI && genIn.Provider != brand.PillarMediaSocialCard {
+		if isSocialCardKind && prefProvider == brand.PillarMediaAI && genIn.Provider != brand.PillarMediaSocialCard {
 			fbRes, fbErr := runCardFallback()
 			if fbErr != nil {
 				return nil, fbErr

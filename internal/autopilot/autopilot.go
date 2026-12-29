@@ -466,6 +466,11 @@ func (s *Service) executeLocked(
 	}
 
 	preferred := cfg.PreferredMediaKind
+	if pillar != nil && strings.TrimSpace(req.MediaKind) == "" {
+		if pmk := strings.ToLower(strings.TrimSpace(pillar.PreferredMediaKind)); pmk == "image" || pmk == "video" {
+			preferred = pmk
+		}
+	}
 	if strings.TrimSpace(req.MediaKind) != "" {
 		preferred = req.MediaKind
 	}

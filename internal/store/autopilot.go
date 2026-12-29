@@ -140,7 +140,7 @@ func (s *Store) CountUpcomingScheduledEntries(ctx context.Context, platforms []s
 	err := s.db.QueryRow(ctx, `SELECT COUNT(*)
 		FROM schedule_entry e
 		JOIN platform_draft d ON d.id = e.draft_id
-		WHERE e.status = 'SCHEDULED'
+		WHERE e.status = 'PLANNED'
 		  AND e.planned_at >= $1
 		  AND (cardinality($2::text[]) = 0 OR d.platform = ANY($2))`,
 		from.UTC(), platforms,

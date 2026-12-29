@@ -68,6 +68,7 @@
           "description": { "type": "string", "maxLength": 500 },
           "cadenceWeight": { "type": "integer", "minimum": 1, "maximum": 20 },
           "preferredMediaProvider": { "enum": ["social-card", "ai", "auto"] },
+          "preferredMediaKind": { "enum": ["image", "video", "auto", "none"] },
           "preferredCardTemplate": { "type": "string", "maxLength": 64 },
           "requireLiveContextTag": { "type": "string", "maxLength": 64 },
           "targetPlatforms": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 20 },
