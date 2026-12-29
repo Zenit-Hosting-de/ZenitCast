@@ -702,6 +702,44 @@ func TestSpecFromPromptV21(t *testing.T) {
 	if q.QuoteAuthor != "" || !strings.Contains(q.QuoteText, "Grundbetrag") {
 		t.Errorf("expected long second line merged into QuoteText, got author=%q text=%q", q.QuoteAuthor, q.QuoteText)
 	}
+
+	// Category priority: promo/rabatt beats generic DDoS-Schutz mention.
+	if got := autoCategoryFromPrompt("Zwei Rabattaktionen aktiv mit DDoS-Schutz inklusive."); got != "RABATTE" {
+		t.Errorf("expected RABATTE above SICHERHEIT, got %q", got)
+	}
+
+	// Pricing without € price falls back to discount when % or promo keyword exists;
+	// post-bullet prose never hijacks Subline or pills.
+	fb := SpecFromPrompt(
+		"Bei Zenit-Hosting sind zwei Rabattaktionen aktiv: 10 % Dev-Aktion und 15 % VIP-Pool.\nOb du einen Gameserver mit DDoS-Schutz suchst.\n\nWenn du Fragen hast, hilft unser Support direkt weiter.",
+		"4:5",
+		"pricing",
+	)
+	if fb.Template != TemplateDiscount {
+		t.Errorf("expected pricing->discount fallback, got %q", fb.Template)
+	}
+	if fb.Category != "RABATTE" {
+		t.Errorf("expected RABATTE category, got %q", fb.Category)
+	}
+	if len(fb.Highlights) != 0 {
+		t.Errorf("expected long prose paragraph NOT dumped into highlights pills, got %#v", fb.Highlights)
+	}
+	if fb.CTA == "" {
+		t.Errorf("expected default footer CTA set")
+	}
+
+	// Post-bullet closing paragraph must NOT overwrite Subline on tip cards.
+	tip := SpecFromPrompt(
+		"Mit vier Schritten installierst du Mods sicher auf deinem Minecraft-Server.\n\n1. Backup vor jeder Änderung erstellen: Sichere deine Welt und Configs.\n2. Quellen prüfen: Lade Mods nur von offiziellen Seiten.\n\nAuf unseren Gameservern in Deutschland unterstützen dich automatische Backups.",
+		"4:5",
+		"tip",
+	)
+	if strings.Contains(tip.Subline, "automatische Backups") {
+		t.Errorf("post-bullet closing prose leaked into tip Subline: %q", tip.Subline)
+	}
+	if len(tip.Highlights) != 2 || tip.CTA != "Guide im Wiki" {
+		t.Errorf("unexpected tip highlights/CTA: hl=%#v cta=%q", tip.Highlights, tip.CTA)
+	}
 }
 
 func TestRenderV21TemplatesWithSpecsAndHighlights(t *testing.T) {

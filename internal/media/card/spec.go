@@ -205,6 +205,9 @@ func (s *Spec) Normalize(defaultTemplate string) {
 	if s.Category == "" {
 		s.Category = defaultCategory(s.Template, s.StatusKind)
 	}
+	if s.CTA == "" {
+		s.CTA = defaultCTA(s.Template)
+	}
 	if s.FooterURL == "" && s.Template == TemplateChangelog && s.ChangelogSlug != "" {
 		s.FooterURL = "/changelog/" + s.ChangelogSlug
 	}
@@ -461,22 +464,109 @@ func extractKeyValueSpecs(items []string, maxSpecs int) (specs []SpecItem, remai
 	return specs, remaining, location
 }
 
+func defaultCTA(tpl string) string {
+	switch tpl {
+	case TemplateTip:
+		return "Guide im Wiki"
+	case TemplateChangelog:
+		return "Weiterwischen"
+	default:
+		return "Link in der Bio"
+	}
+}
+
 func autoCategoryFromPrompt(prompt string) string {
 	lower := strings.ToLower(prompt)
 	switch {
+	case strings.Contains(lower, "aufladebonus") || strings.Contains(lower, "laufzeitrabatt") ||
+		strings.Contains(lower, "rabatt") || strings.Contains(lower, "aktion") ||
+		strings.Contains(lower, "gutschein"):
+		return "RABATTE"
 	case strings.Contains(lower, "zenit flex"):
 		return "ZENIT FLEX"
 	case strings.Contains(lower, "minecraft"):
 		return "MINECRAFT"
 	case strings.Contains(lower, "discord"):
 		return "DISCORD BOTS"
-	case strings.Contains(lower, "2fa") || strings.Contains(lower, "ddos") || strings.Contains(lower, "sicherheit"):
+	case strings.Contains(lower, "2fa") || strings.Contains(lower, "zwei-faktor") ||
+		strings.Contains(lower, "ddos") || strings.Contains(lower, "sicherheit"):
 		return "SICHERHEIT"
-	case strings.Contains(lower, "aufladebonus") || strings.Contains(lower, "laufzeitrabatt") || strings.Contains(lower, "rabatt"):
-		return "RABATTE"
 	default:
 		return ""
 	}
+}
+
+func distillHeadline(line string) (main, accent string) {
+	first, _ := splitFirstSentence(line)
+	if idx := strings.Index(first, ": "); idx > 0 && idx <= 52 {
+		first = strings.TrimSpace(first[:idx])
+	}
+	first = strings.TrimRight(first, ":,;–—")
+	if len([]rune(first)) > 58 {
+		for _, sep := range []string{" – ", " — ", ", "} {
+			if idx := strings.Index(first, sep); idx >= 18 && idx <= 58 {
+				first = strings.TrimSpace(first[:idx])
+				break
+			}
+		}
+	}
+	if len([]rune(first)) > 58 {
+		r := []rune(first)
+		cut := string(r[:56])
+		if sp := strings.LastIndexByte(cut, ' '); sp > 18 {
+			first = strings.TrimRight(cut[:sp], " ,;:-–—")
+		} else {
+			first = strings.TrimSpace(cut)
+		}
+	}
+	m, a := splitHeadlineAccent(first, "")
+	if a == "" {
+		words := strings.Fields(m)
+		if len(words) >= 4 {
+			split := len(words) - 2
+			m = strings.Join(words[:split], " ")
+			a = strings.Join(words[split:], " ")
+		}
+	}
+	return m, a
+}
+
+func distillSubline(line string) string {
+	first, _ := splitFirstSentence(line)
+	first = strings.TrimSpace(first)
+	if len([]rune(first)) <= 105 {
+		return first
+	}
+	if idx := strings.Index(first, ", "); idx >= 24 && idx <= 100 {
+		return strings.TrimSpace(first[:idx]) + "."
+	}
+	return ""
+}
+
+func distillStep(step string, maxRunes int) string {
+	first, _ := splitFirstSentence(step)
+	first = strings.TrimSpace(first)
+	if len([]rune(first)) <= maxRunes {
+		return first
+	}
+	if idx := strings.Index(first, ": "); idx > 0 && idx <= maxRunes-12 {
+		head := strings.TrimSpace(first[:idx])
+		tail := strings.TrimSpace(first[idx+2:])
+		if cidx := strings.Index(tail, ", "); cidx > 0 && len([]rune(head))+2+len([]rune(tail[:cidx])) <= maxRunes {
+			return head + ": " + strings.TrimSpace(tail[:cidx])
+		}
+		if len([]rune(head)) >= 12 {
+			return head
+		}
+	}
+	r := []rune(first)
+	if len(r) > maxRunes {
+		cut := string(r[:maxRunes])
+		if sp := strings.LastIndexByte(cut, ' '); sp > maxRunes/2 {
+			return strings.TrimRight(cut[:sp], " ,;:-–—")
+		}
+	}
+	return first
 }
 
 // SpecFromPrompt builds a clean Spec from a plain-text prompt when no explicit
@@ -492,14 +582,17 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 	cleaned := strings.ReplaceAll(prompt, "\r\n", "\n")
 	lines := strings.Split(cleaned, "\n")
 
-	var contentLines []string
+	var preBulletLines []string
+	var postBulletLines []string
 	var bullets []string
+	sawBullet := false
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
 		if rest, isBullet := isUnicodeBulletPrefix(line); isBullet {
+			sawBullet = true
 			item := stripURLsAndHashtags(stripMarkdown(StripEmojis(rest)))
 			if item != "" {
 				bullets = append(bullets, item)
@@ -510,33 +603,30 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 		if line == "" {
 			continue
 		}
-		contentLines = append(contentLines, line)
+		if sawBullet {
+			postBulletLines = append(postBulletLines, line)
+		} else {
+			preBulletLines = append(preBulletLines, line)
+		}
 	}
+	_ = postBulletLines
 
 	spec := Spec{
 		Template:    tpl,
 		AspectRatio: aspectRatio,
 		Category:    autoCategoryFromPrompt(prompt),
 	}
-	if len(contentLines) > 0 {
-		first := contentLines[0]
-		if len([]rune(first)) > 72 {
-			h, rest := splitFirstSentence(first)
-			spec.Headline = h
-			if rest != "" {
-				contentLines = append([]string{h, rest}, contentLines[1:]...)
-			}
-		} else {
-			spec.Headline = first
-		}
-		if len(contentLines) > 1 {
-			spec.Subline = strings.Join(contentLines[1:], "\n")
-			if len(bullets) == 0 && len(contentLines) > 2 {
-				spec.Subline = contentLines[1]
-				bullets = append(bullets, contentLines[2:]...)
-			}
+	if len(preBulletLines) > 0 {
+		hm, ha := distillHeadline(preBulletLines[0])
+		spec.Headline = hm
+		spec.HeadlineAccent = ha
+		if len(preBulletLines) > 1 {
+			spec.Subline = distillSubline(preBulletLines[1])
+		} else if _, rest := splitFirstSentence(preBulletLines[0]); rest != "" {
+			spec.Subline = distillSubline(rest)
 		}
 	}
+	contentLines := preBulletLines
 
 	switch tpl {
 	case TemplateChangelog:
@@ -605,7 +695,24 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 				}
 			}
 		}
-		spec.Highlights = leftover
+		// Smart fallback: promo/percentage posts without a € price render better as discount cards.
+		if spec.Price == "" {
+			lowPrompt := strings.ToLower(prompt)
+			if mm := rePromptMetric.FindStringSubmatch(prompt); len(mm) > 1 ||
+				strings.Contains(lowPrompt, "rabatt") || strings.Contains(lowPrompt, "bonus") || strings.Contains(lowPrompt, "aktion") {
+				spec.Template = TemplateDiscount
+				if len(mm) > 1 {
+					spec.MetricValue = strings.TrimSpace(mm[1])
+				}
+			}
+		}
+		var shortHL []string
+		for _, h := range leftover {
+			if len([]rune(h)) <= 42 {
+				shortHL = append(shortHL, h)
+			}
+		}
+		spec.Highlights = shortHL
 
 	case TemplateDiscount:
 		var remainingBullets []string
@@ -653,7 +760,22 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 				}
 			}
 		}
-		spec.Highlights = leftover
+		var shortHL []string
+		for _, h := range leftover {
+			if len([]rune(h)) <= 42 {
+				shortHL = append(shortHL, h)
+			}
+		}
+		spec.Highlights = shortHL
+
+	case TemplateTip:
+		if len(bullets) > 0 {
+			steps := make([]string, 0, len(bullets))
+			for _, b := range bullets {
+				steps = append(steps, distillStep(b, 88))
+			}
+			spec.Highlights = steps
+		}
 
 	case TemplateSpotlight:
 		specs, leftover, loc := extractKeyValueSpecs(bullets, 5)

@@ -16,6 +16,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/card"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -28,6 +29,7 @@ const (
 	mediaPromptTemplatePath     = "prompts/media_prompt.txt"
 	voiceoverScriptTemplatePath = "prompts/voiceover_script.txt"
 	defaultMediaPromptTimeout   = 25 * time.Second
+	defaultCardSpecTimeout      = 45 * time.Second
 	mediaPromptPollInterval     = 250 * time.Millisecond
 )
 
@@ -461,6 +463,136 @@ func fallbackMediaPromptSuggestion(req media.PromptSuggestRequest, aspect string
 		out.DurationSeconds = 15
 	}
 	return out
+}
+
+// SuggestCardSpec uses the configured LLM adapter to distill a German draft
+// into a crisp, structured card.Spec JSON for deterministic social-card
+// rendering (no prose dumps, no ellipsis chops, no English photo prompts).
+func (s *Service) SuggestCardSpec(ctx context.Context, draft domain.PlatformDraft, preferredTemplate, aspectRatio string) (*card.Spec, error) {
+	if s == nil || s.opts.Jobs == nil || s.st == nil {
+		return nil, errors.New("pipeline: card spec dependencies not configured")
+	}
+	prefTpl := card.NormalizeTemplate(preferredTemplate)
+	aspect := normalizeAspectRatio(aspectRatio, domain.MediaKindImage)
+
+	var sb strings.Builder
+	sb.WriteString("Du gestaltest eine minimalistische deutsche Dark-Tech Social-Card im Editorial-Poster-Stil (1080x1350, 4:5).\n")
+	sb.WriteString("Antworte AUSSCHLIESSLICH mit einem gültigen JSON-Objekt (kein Markdown-Text außenherum) für card.Spec:\n")
+	sb.WriteString("{\n")
+	sb.WriteString(`  "template": "pricing" | "hardware" | "discount" | "changelog" | "tip" | "status" | "spotlight" | "quote",` + "\n")
+	sb.WriteString(`  "category": "kurze Kategorie oben rechts (z. B. ZENIT FLEX, GAMESERVER, RABATTE, MINECRAFT, DISCORD BOTS, TECHNIK, WIKI, SICHERHEIT)",` + "\n")
+	sb.WriteString(`  "badge": "kurzer Eyebrow-Tag (1 bis 3 Wörter)",` + "\n")
+	sb.WriteString(`  "headline": "weiße Hauptzeile (2 bis 5 Wörter, vollständige Aussage, endet sauber mit Punkt)",` + "\n")
+	sb.WriteString(`  "headlineAccent": "rote Punchline (2 bis 4 Wörter, vollständige Aussage, ohne Auslassungspunkte)",` + "\n")
+	sb.WriteString(`  "subline": "genau 1 kurzer Satz (höchstens 12 Wörter)",` + "\n")
+	sb.WriteString(`  "price": "nur bei pricing (z. B. 0,038 € oder 1,29 €)",` + "\n")
+	sb.WriteString(`  "pricePrefix": "optional z. B. ab",` + "\n")
+	sb.WriteString(`  "priceUnit": "optional z. B. / Std. oder je 30 Tage",` + "\n")
+	sb.WriteString(`  "priceNote": "optional 1 kurze Zeile (z. B. Preise nach § 19 UStG ohne USt.)",` + "\n")
+	sb.WriteString(`  "metricValue": "nur bei discount (z. B. +20 % oder -9 %)",` + "\n")
+	sb.WriteString(`  "metricLabel": "kurze Erklärung zur Kennzahl (höchstens 6 Wörter)",` + "\n")
+	sb.WriteString(`  "specs": [{"label": "kurz", "value": "Zahl/Fakt", "subtext": "optional kurz nur bei hardware", "featured": false}],` + "\n")
+	sb.WriteString(`  "highlights": ["entweder 3 bis 4 kurze Schritte (max 75 Zeichen) bei tip, oder 2 bis 3 kurze Chips (max 3 Wörter) bei pricing/discount/spotlight/quote"],` + "\n")
+	sb.WriteString(`  "entries": [{"category": "Neu" | "Verbessert" | "Behoben" | "Sicherheit", "text": "kurzer Punkt"}],` + "\n")
+	sb.WriteString(`  "quoteText": "nur bei quote (1 bis 2 prägnante Sätze)",` + "\n")
+	sb.WriteString(`  "quoteAuthor": "nur bei quote (z. B. Zenit Hosting)",` + "\n")
+	sb.WriteString(`  "quoteRole": "nur bei quote (z. B. Standort Deutschland)",` + "\n")
+	sb.WriteString(`  "cta": "kurzer Footer-Hinweis (z. B. Link in der Bio, Tarife vergleichen, Guide im Wiki)"` + "\n")
+	sb.WriteString("}\n\n")
+	sb.WriteString("Harte Regeln:\n")
+	if prefTpl != "" {
+		sb.WriteString("- Bevorzugtes Template: \"" + prefTpl + "\" (nur auf \"discount\" wechseln, wenn es um Rabatt/Bonus in % ohne €-Tarifpreis geht).\n")
+	}
+	sb.WriteString("- Nutze AUSSCHLIESSLICH Zahlen und Fakten aus den Eingabedaten (keine erfundenen Preise, Rabatte, Zeiten oder Spezifikationen).\n")
+	sb.WriteString("- Schreibe niemals den Städtenamen Nürnberg; verwende immer Deutschland.\n")
+	sb.WriteString("- Keine Emojis, kein Markdown (**, *, #), keine URLs, keine Hashtags, keine Gedankenstriche (–/—), niemals Auslassungspunkte (...).\n")
+	sb.WriteString("- Markiere bei specs höchstens EIN Element mit \"featured\": true.\n")
+	sb.WriteString("- Bei hardware genau 6 kompakte Kacheln mit kurzem subtext; bei pricing/discount/spotlight 3 bis 4 kurze Zeilen ohne subtext.\n\n")
+
+	data := struct {
+		Platform string `json:"platform"`
+		Text     string `json:"text"`
+	}{
+		Platform: draft.Platform,
+		Text:     truncate(draft.Text, 2200),
+	}
+	block, err := dataBlock(data)
+	if err != nil {
+		return nil, err
+	}
+	sb.WriteString(block)
+
+	job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{
+		Task:       domain.TaskMediaPrompt,
+		Prompt:     sb.String(),
+		ExpectJSON: true,
+		Correlation: map[string]any{
+			"draftId": draft.ID,
+			"kind":    "card-spec",
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, defaultCardSpecTimeout)
+	defer cancel()
+	ticker := time.NewTicker(mediaPromptPollInterval)
+	defer ticker.Stop()
+
+	for {
+		cur, gerr := s.st.GetLLMJob(waitCtx, job.ID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		switch cur.Status {
+		case domain.JobDone:
+			return parseCardSpecResult(cur.Result, prefTpl, aspect)
+		case domain.JobFailed:
+			return nil, errors.New("pipeline: card spec job failed")
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, waitCtx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func parseCardSpecResult(raw json.RawMessage, defaultTpl, aspectRatio string) (*card.Spec, error) {
+	var stored jobs.StoredResult
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, err
+	}
+	js := stored.JSON
+	if len(js) == 0 && len(stored.Variants) > 0 {
+		js = stored.Variants[0].JSON
+		if len(js) == 0 && strings.TrimSpace(stored.Variants[0].Text) != "" {
+			if extracted, err := extractJSON(stored.Variants[0].Text); err == nil {
+				js = extracted
+			}
+		}
+	}
+	if len(js) == 0 && strings.TrimSpace(stored.Text) != "" {
+		extracted, err := extractJSON(stored.Text)
+		if err != nil {
+			return nil, err
+		}
+		js = extracted
+	}
+	if len(js) == 0 {
+		return nil, errors.New("pipeline: empty card spec JSON")
+	}
+	var spec card.Spec
+	if err := json.Unmarshal(js, &spec); err != nil {
+		return nil, fmt.Errorf("pipeline: invalid card spec JSON: %w", err)
+	}
+	if strings.TrimSpace(spec.Headline) == "" && strings.TrimSpace(spec.QuoteText) == "" {
+		return nil, errors.New("pipeline: card spec has empty headline")
+	}
+	spec.AspectRatio = aspectRatio
+	spec.Normalize(defaultTpl)
+	return &spec, nil
 }
 
 // Compile-time checks.

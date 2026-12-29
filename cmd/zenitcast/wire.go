@@ -344,7 +344,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Insights:    insightsSvc,
 		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc},
 		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
-		Media:       &autopilotMedia{st: st, media: mediaSvc, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL},
+		Media:       &autopilotMedia{st: st, media: mediaSvc, pipe: pipe, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL},
 		Scheduler:   &autopilotScheduler{st: st, pipe: pipe, rv: rv, sched: sched, mediaPublicURLReady: mediaPublicURLReady},
 		Logger:      log,
 	})
@@ -710,12 +710,12 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 					if tagNeedle != "" && !matchesStructuredContextTag(e, tagNeedle, isPromo) {
 						continue
 					}
-					entryText := strings.TrimSpace(e.Text)
+					entryText := sanitizeContextForAutopilot(strings.TrimSpace(e.Text))
 					if entryText == "" {
 						continue
 					}
-					piece := strings.TrimSpace(e.Title) + ": " + entryText
-					if u := strings.TrimSpace(e.URL); u != "" {
+					piece := sanitizeContextForAutopilot(strings.TrimSpace(e.Title)) + ": " + entryText
+					if u := sanitizeContextURLForAutopilot(strings.TrimSpace(e.URL)); u != "" {
 						piece += " (" + u + ")"
 					}
 					ctxParts = append(ctxParts, piece)
@@ -727,6 +727,32 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 					joined = string(r[:1500])
 				}
 				notes += " Aktuelle Live-Fakten aus dem Kontext-Feed: " + joined + "."
+			}
+		}
+		if recent, rerr := p.st.ListDrafts(ctx, store.DraftFilter{Limit: 12}); rerr == nil && len(recent) > 0 {
+			var prevTopics []string
+			seen := map[string]bool{}
+			for _, dwc := range recent {
+				if len(req.Platforms) > 0 && !slices.Contains(req.Platforms, dwc.Platform) {
+					continue
+				}
+				snippet := strings.TrimSpace(dwc.Text)
+				if idx := strings.IndexAny(snippet, "\n.!?"); idx > 0 {
+					snippet = strings.TrimSpace(snippet[:idx])
+				}
+				if r := []rune(snippet); len(r) > 85 {
+					snippet = string(r[:85])
+				}
+				if snippet != "" && !seen[snippet] {
+					seen[snippet] = true
+					prevTopics = append(prevTopics, snippet)
+				}
+				if len(prevTopics) >= 8 {
+					break
+				}
+			}
+			if len(prevTopics) > 0 {
+				notes += " Bereits kürzlich behandelte Themen (NICHT wiederholen, wähle einen neuen, abwechslungsreichen Aspekt aus den Live-Fakten): " + strings.Join(prevTopics, " | ") + "."
 			}
 		}
 	}
@@ -919,9 +945,31 @@ func extractBrandDomain(bc brand.Config, publicURL string) string {
 	return ""
 }
 
+func sanitizeContextForAutopilot(s string) string {
+	repl := strings.NewReplacer(
+		"Standort: Nürnberg (DE, nbg)", "Standort: Deutschland",
+		"Standorte: Nürnberg (DE, nbg)", "Standort: Deutschland",
+		"Nürnberg (DE, nbg)", "Deutschland",
+		"Standort Nürnberg", "Standort Deutschland",
+		"Nürnberg", "Deutschland",
+	)
+	return repl.Replace(s)
+}
+
+func sanitizeContextURLForAutopilot(raw string) string {
+	low := strings.ToLower(strings.TrimRight(raw, "/"))
+	switch low {
+	case "https://zenit-hosting.de/hosting", "https://zenit-hosting.de/spiele", "https://zenit-hosting.de/domains":
+		return ""
+	default:
+		return raw
+	}
+}
+
 type autopilotMedia struct {
 	st        *store.Store
 	media     *media.Service
+	pipe      *pipeline.Service
 	cfg       *settings.Service
 	registry  *publish.Registry
 	publicURL string
@@ -1040,6 +1088,11 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		sugg  domain.MediaPromptSuggestion
 	)
 	if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
+		if m.pipe != nil && draft != nil {
+			if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
+				params["cardSpec"] = *spec
+			}
+		}
 		genIn = media.GenerateInput{
 			Kind:        domain.MediaKindImage,
 			Provider:    brand.PillarMediaSocialCard,
@@ -1086,6 +1139,13 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	}
 
 	runCardFallback := func() (media.GenerateJobResult, error) {
+		if m.pipe != nil && draft != nil {
+			if _, ok := params["cardSpec"]; !ok {
+				if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
+					params["cardSpec"] = *spec
+				}
+			}
+		}
 		fb := media.GenerateInput{
 			Kind:        domain.MediaKindImage,
 			Provider:    brand.PillarMediaSocialCard,

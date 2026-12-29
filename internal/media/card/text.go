@@ -426,7 +426,14 @@ func forceEllipsis(face font.Face, s string, maxWidth int) string {
 	for len(r) > 1 && measureText(face, string(r)+"…") > maxWidth {
 		r = r[:len(r)-1]
 	}
-	return strings.TrimRight(string(r), " -–/,.") + "…"
+	trimmed := string(r)
+	if idx := strings.LastIndexByte(trimmed, ' '); idx > 0 {
+		prefixRunes := len([]rune(trimmed[:idx]))
+		if prefixRunes >= len(r)*2/5 {
+			trimmed = trimmed[:idx]
+		}
+	}
+	return strings.TrimRight(trimmed, " -–/,.:;") + "…"
 }
 
 func fitFace(f fontLoader, text string, maxWidth int, startSize, minSize, step float64) font.Face {
