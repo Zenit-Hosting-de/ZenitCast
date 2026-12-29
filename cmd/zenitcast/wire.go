@@ -344,7 +344,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Insights:    insightsSvc,
 		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc},
 		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
-		Media:       &autopilotMedia{media: mediaSvc, cfg: cfgSvc, publicURL: cfg.PublicURL},
+		Media:       &autopilotMedia{st: st, media: mediaSvc, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL},
 		Scheduler:   &autopilotScheduler{st: st, pipe: pipe, rv: rv, sched: sched, mediaPublicURLReady: mediaPublicURLReady},
 		Logger:      log,
 	})
@@ -692,6 +692,44 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 			}
 		}
 	}
+	if p.st != nil {
+		if contexts, cerr := p.st.ListSourceContexts(ctx, true); cerr == nil && len(contexts) > 0 {
+			now := time.Now().UTC()
+			tagNeedle := ""
+			isPromo := false
+			if req.Pillar != nil {
+				tagNeedle = strings.ToLower(strings.TrimSpace(req.Pillar.RequireLiveContextTag))
+				isPromo = tagNeedle == "promo" || tagNeedle == "promotion" || tagNeedle == "rabatt" || tagNeedle == "discount"
+			}
+			var ctxParts []string
+			for _, sc := range contexts {
+				for _, e := range sc.Entries {
+					if !e.Active(now) {
+						continue
+					}
+					if tagNeedle != "" && !matchesStructuredContextTag(e, tagNeedle, isPromo) {
+						continue
+					}
+					entryText := strings.TrimSpace(e.Text)
+					if entryText == "" {
+						continue
+					}
+					piece := strings.TrimSpace(e.Title) + ": " + entryText
+					if u := strings.TrimSpace(e.URL); u != "" {
+						piece += " (" + u + ")"
+					}
+					ctxParts = append(ctxParts, piece)
+				}
+			}
+			if len(ctxParts) > 0 {
+				joined := strings.Join(ctxParts, " | ")
+				if r := []rune(joined); len(r) > 1500 {
+					joined = string(r[:1500])
+				}
+				notes += " Aktuelle Live-Fakten aus dem Kontext-Feed: " + joined + "."
+			}
+		}
+	}
 	idea := &domain.Idea{
 		Title:      title,
 		Angle:      angle,
@@ -709,6 +747,13 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 		return autopilot.PlanResult{}, err
 	}
 	draftIDs := waitForAutopilotDrafts(ctx, p.st, accepted.PostID, accepted.JobIDs, 500*time.Millisecond, 2*time.Minute, 5*time.Second)
+	if len(draftIDs) == 0 {
+		return autopilot.PlanResult{
+			IdeaID:  idea.ID,
+			PostID:  accepted.PostID,
+			Summary: title,
+		}, fmt.Errorf("autopilot: keine Entwürfe erzeugt (LLM-Jobs fehlgeschlagen oder Zeitüberschreitung)")
+	}
 	return autopilot.PlanResult{
 		IdeaID:   idea.ID,
 		PostID:   accepted.PostID,
@@ -875,8 +920,10 @@ func extractBrandDomain(bc brand.Config, publicURL string) string {
 }
 
 type autopilotMedia struct {
+	st        *store.Store
 	media     *media.Service
 	cfg       *settings.Service
+	registry  *publish.Registry
 	publicURL string
 }
 
@@ -889,16 +936,77 @@ func (m *autopilotMedia) AttachDailyMedia(ctx context.Context, draftID uuid.UUID
 	})
 }
 
+func (m *autopilotMedia) waitForMediaAsset(ctx context.Context, draftID, assetID uuid.UUID, timeout time.Duration) (*domain.MediaAsset, error) {
+	if m.st == nil {
+		return nil, nil
+	}
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		asset, err := m.st.GetMediaAsset(waitCtx, assetID)
+		if err != nil {
+			return nil, err
+		}
+		switch asset.Status {
+		case domain.MediaStatusReady:
+			// Give SyncDraftMedia a brief moment to persist onto platform_draft.media.
+			if d, derr := m.st.GetDraft(waitCtx, draftID); derr == nil && len(d.Media) > 0 {
+				return asset, nil
+			}
+			// Asset is ready; allow one more tick for draft sync before continuing.
+			if asset.Selected {
+				return asset, nil
+			}
+		case domain.MediaStatusFailed:
+			return asset, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			if asset.Status == domain.MediaStatusReady {
+				return asset, nil
+			}
+			return asset, waitCtx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *autopilotMedia) socialCardAspectRatio(platform string) string {
+	if m.cfg != nil {
+		mc := m.cfg.Media()
+		if mc.Defaults.AspectRatios != nil {
+			if ar := strings.TrimSpace(mc.Defaults.AspectRatios[platform]); ar != "" {
+				return ar
+			}
+		}
+	}
+	if platform == domain.PlatformMeta || platform == "instagram" {
+		return "4:5"
+	}
+	return "16:9"
+}
+
 func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req autopilot.MediaAttachRequest) ([]uuid.UUID, error) {
 	if !req.Kind.Valid() {
 		return nil, nil
 	}
-	sugg, err := m.media.SuggestPrompt(ctx, req.DraftID, media.PromptSuggestInput{
-		Kind:             req.Kind,
-		IncludeVoiceover: req.IncludeAudio,
-	})
-	if err != nil {
-		return nil, err
+
+	var draft *domain.PlatformDraft
+	if m.st != nil {
+		if d, err := m.st.GetDraft(ctx, req.DraftID); err == nil {
+			draft = d
+		}
+	}
+	if draft != nil && m.registry != nil {
+		if conn, ok := m.registry.Get(draft.Platform); ok && !conn.Capabilities().Media {
+			return nil, nil
+		}
 	}
 
 	params := map[string]any{}
@@ -919,42 +1027,127 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 
-	genIn := media.GenerateInput{
-		Kind:            req.Kind,
-		Prompt:          sugg.Prompt,
-		NegativePrompt:  sugg.NegativePrompt,
-		AltText:         sugg.AltText,
-		AspectRatio:     sugg.AspectRatio,
-		DurationSeconds: sugg.DurationSeconds,
-		Params:          params,
+	prefProvider := strings.ToLower(strings.TrimSpace(req.PreferredProvider))
+	draftPrompt := ""
+	aspect := "4:5"
+	if draft != nil {
+		draftPrompt = strings.TrimSpace(draft.Text)
+		aspect = m.socialCardAspectRatio(draft.Platform)
 	}
 
-	prefProvider := strings.ToLower(strings.TrimSpace(req.PreferredProvider))
-	if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard {
-		genIn.Provider = brand.PillarMediaSocialCard
+	var (
+		genIn media.GenerateInput
+		sugg  domain.MediaPromptSuggestion
+	)
+	if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
+		genIn = media.GenerateInput{
+			Kind:        domain.MediaKindImage,
+			Provider:    brand.PillarMediaSocialCard,
+			Prompt:      draftPrompt,
+			AspectRatio: aspect,
+			Params:      params,
+		}
+	} else {
+		var err error
+		sugg, err = m.media.SuggestPrompt(ctx, req.DraftID, media.PromptSuggestInput{
+			Kind:             req.Kind,
+			IncludeVoiceover: req.IncludeAudio,
+		})
+		if err != nil {
+			if req.Kind == domain.MediaKindImage && draftPrompt != "" {
+				genIn = media.GenerateInput{
+					Kind:        domain.MediaKindImage,
+					Provider:    brand.PillarMediaSocialCard,
+					Prompt:      draftPrompt,
+					AspectRatio: aspect,
+					Params:      params,
+				}
+			} else {
+				return nil, err
+			}
+		} else {
+			genIn = media.GenerateInput{
+				Kind:            req.Kind,
+				Prompt:          sugg.Prompt,
+				NegativePrompt:  sugg.NegativePrompt,
+				AltText:         sugg.AltText,
+				AspectRatio:     sugg.AspectRatio,
+				DurationSeconds: sugg.DurationSeconds,
+				Params:          params,
+			}
+			if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard {
+				genIn.Provider = brand.PillarMediaSocialCard
+				if draftPrompt != "" {
+					genIn.Prompt = draftPrompt
+					genIn.AspectRatio = aspect
+				}
+			}
+		}
+	}
+
+	runCardFallback := func() (media.GenerateJobResult, error) {
+		fb := media.GenerateInput{
+			Kind:        domain.MediaKindImage,
+			Provider:    brand.PillarMediaSocialCard,
+			Prompt:      draftPrompt,
+			AltText:     genIn.AltText,
+			AspectRatio: aspect,
+			Params:      params,
+		}
+		if fb.Prompt == "" {
+			fb.Prompt = genIn.Prompt
+		}
+		return m.media.Generate(ctx, req.DraftID, fb, req.Actor)
 	}
 
 	res, err := m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
 	if err != nil && req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaAI {
-		// Fall back to deterministic social-card rendering if AI image providers fail.
-		genIn.Provider = brand.PillarMediaSocialCard
-		res, err = m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
+		res, err = runCardFallback()
 	}
 	if err != nil {
 		return nil, err
 	}
+
+	primaryAsset, werr := m.waitForMediaAsset(ctx, req.DraftID, res.Asset.ID, 90*time.Second)
+	if werr != nil && ctx.Err() != nil {
+		return nil, werr
+	}
+	if primaryAsset != nil && primaryAsset.Status == domain.MediaStatusFailed {
+		if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaAI && genIn.Provider != brand.PillarMediaSocialCard {
+			fbRes, fbErr := runCardFallback()
+			if fbErr != nil {
+				return nil, fbErr
+			}
+			fbAsset, fbWaitErr := m.waitForMediaAsset(ctx, req.DraftID, fbRes.Asset.ID, 60*time.Second)
+			if fbWaitErr != nil && ctx.Err() != nil {
+				return nil, fbWaitErr
+			}
+			if fbAsset != nil && fbAsset.Status == domain.MediaStatusFailed {
+				return nil, fmt.Errorf("social-card fallback fehlgeschlagen: %s", fbAsset.Error)
+			}
+			res = fbRes
+		} else {
+			return nil, fmt.Errorf("mediengenerierung fehlgeschlagen: %s", primaryAsset.Error)
+		}
+	}
+
 	ids := []uuid.UUID{res.Asset.ID}
 	if req.IncludeAudio && req.Kind != domain.MediaKindAudio {
 		audioPrompt := strings.TrimSpace(sugg.VoiceoverScript)
 		if audioPrompt == "" {
-			audioPrompt = sugg.Prompt
+			audioPrompt = strings.TrimSpace(sugg.Prompt)
 		}
-		if audioRes, err := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
-			Kind:      domain.MediaKindAudio,
-			Prompt:    audioPrompt,
-			AudioMode: domain.AudioModeTTS,
-		}, req.Actor); err == nil {
-			ids = append(ids, audioRes.Asset.ID)
+		if audioPrompt == "" {
+			audioPrompt = draftPrompt
+		}
+		if audioPrompt != "" {
+			if audioRes, err := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
+				Kind:      domain.MediaKindAudio,
+				Prompt:    audioPrompt,
+				AudioMode: domain.AudioModeTTS,
+			}, req.Actor); err == nil {
+				ids = append(ids, audioRes.Asset.ID)
+			}
 		}
 	}
 	return ids, nil

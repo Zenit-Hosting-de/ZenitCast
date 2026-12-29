@@ -383,9 +383,55 @@ var (
 	rePromptURL        = regexp.MustCompile(`(?i)https?://\S+`)
 	rePromptHashtag    = regexp.MustCompile(`(?:^|\s)#[A-Za-zÄÖÜäöüß0-9_]+`)
 	reMultiSpaces      = regexp.MustCompile(`[ \t]{2,}`)
+	reMDLink           = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+	reMDHeading        = regexp.MustCompile(`^\s{0,3}#{1,6}\s+`)
+	reMDQuote          = regexp.MustCompile(`^\s*>\s?`)
+	reMDBold           = regexp.MustCompile(`\*\*([^*]+)\*\*|__([^_]+)__`)
+	reMDItalic         = regexp.MustCompile(`\*([^*\n]+)\*`)
+	reMDStrike         = regexp.MustCompile(`~~([^~]+)~~`)
+	reMDCode           = regexp.MustCompile("`([^`\n]+)`")
+	reOrderedBullet    = regexp.MustCompile(`^\d{1,2}[.)]\s+`)
+	reTimestamp        = regexp.MustCompile(`\b\d{1,2}:\d{2}\b`)
 )
 
+func stripMarkdown(s string) string {
+	s = reMDLink.ReplaceAllString(s, "$1")
+	s = reMDHeading.ReplaceAllString(s, "")
+	s = reMDQuote.ReplaceAllString(s, "")
+	s = reMDBold.ReplaceAllString(s, "$1$2")
+	s = reMDItalic.ReplaceAllString(s, "$1")
+	s = reMDStrike.ReplaceAllString(s, "$1")
+	s = reMDCode.ReplaceAllString(s, "$1")
+	return s
+}
+
+func isUnicodeBulletPrefix(s string) (rest string, ok bool) {
+	for _, pfx := range []string{"✅", "✔", "✓", "→", "▸", "▪", "►", "– ", "— ", "- ", "* ", "• "} {
+		if strings.HasPrefix(s, pfx) {
+			return strings.TrimSpace(strings.TrimPrefix(s, pfx)), true
+		}
+	}
+	if m := reOrderedBullet.FindString(s); m != "" {
+		return strings.TrimSpace(strings.TrimPrefix(s, m)), true
+	}
+	return s, false
+}
+
+func splitFirstSentence(s string) (first, rest string) {
+	for _, sep := range []string{". ", "? ", "! "} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			f := strings.TrimSpace(s[:idx+1])
+			r := strings.TrimSpace(s[idx+len(sep):])
+			if r != "" {
+				return f, r
+			}
+		}
+	}
+	return s, ""
+}
+
 func stripURLsAndHashtags(s string) string {
+	s = reMDLink.ReplaceAllString(s, "$1")
 	s = rePromptURL.ReplaceAllString(s, " ")
 	s = rePromptHashtag.ReplaceAllString(s, " ")
 	s = reMultiSpaces.ReplaceAllString(s, " ")
@@ -397,7 +443,9 @@ func extractKeyValueSpecs(items []string, maxSpecs int) (specs []SpecItem, remai
 		if k, v, ok := strings.Cut(item, ":"); ok {
 			label := strings.TrimSpace(k)
 			val := strings.TrimSpace(v)
-			if label != "" && val != "" && len([]rune(label)) <= 36 {
+			// Avoid turning prose colons or timestamps (e.g. "02:00 bis 04:00") into key/value rows.
+			isTimestamp := reTimestamp.MatchString(item) && strings.Count(item, ":") >= 1 && len(label) <= 20 && strings.HasPrefix(val, "0") || (len(val) > 0 && val[0] >= '0' && val[0] <= '9' && strings.HasPrefix(label, "Wartung"))
+			if label != "" && val != "" && len([]rune(label)) <= 36 && len([]rune(val)) <= 42 && !isTimestamp && !strings.HasSuffix(label, "Uhr") && !strings.HasPrefix(val, "00") && !strings.HasPrefix(val, "30") {
 				if strings.EqualFold(label, "standort") || strings.EqualFold(label, "location") {
 					location = val
 					continue
@@ -447,19 +495,18 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 	var contentLines []string
 	var bullets []string
 	for _, raw := range lines {
-		line := strings.TrimSpace(StripEmojis(raw))
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ") {
-			item := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "), "• "))
-			item = stripURLsAndHashtags(item)
+		if rest, isBullet := isUnicodeBulletPrefix(line); isBullet {
+			item := stripURLsAndHashtags(stripMarkdown(StripEmojis(rest)))
 			if item != "" {
 				bullets = append(bullets, item)
 			}
 			continue
 		}
-		line = stripURLsAndHashtags(line)
+		line = stripURLsAndHashtags(stripMarkdown(StripEmojis(line)))
 		if line == "" {
 			continue
 		}
@@ -472,9 +519,22 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 		Category:    autoCategoryFromPrompt(prompt),
 	}
 	if len(contentLines) > 0 {
-		spec.Headline = contentLines[0]
+		first := contentLines[0]
+		if len([]rune(first)) > 72 {
+			h, rest := splitFirstSentence(first)
+			spec.Headline = h
+			if rest != "" {
+				contentLines = append([]string{h, rest}, contentLines[1:]...)
+			}
+		} else {
+			spec.Headline = first
+		}
 		if len(contentLines) > 1 {
 			spec.Subline = strings.Join(contentLines[1:], "\n")
+			if len(bullets) == 0 && len(contentLines) > 2 {
+				spec.Subline = contentLines[1]
+				bullets = append(bullets, contentLines[2:]...)
+			}
 		}
 	}
 
@@ -607,8 +667,11 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 
 	case TemplateQuote:
 		spec.QuoteText = spec.Headline
-		if spec.Subline != "" {
+		if spec.Subline != "" && len([]rune(spec.Subline)) <= 64 && !strings.Contains(spec.Subline, "\n") {
 			spec.QuoteAuthor = cleanSingleLine(spec.Subline, 64)
+			spec.Subline = ""
+		} else if spec.Subline != "" {
+			spec.QuoteText = strings.TrimSpace(spec.QuoteText + " " + spec.Subline)
 			spec.Subline = ""
 		}
 

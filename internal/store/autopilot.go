@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -111,5 +112,38 @@ func (s *Store) CountCompletedAutopilotRunsOnDate(ctx context.Context, runDate s
 	var count int
 	err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM autopilot_run
 		WHERE run_date = $1 AND status = 'completed'`, runDate).Scan(&count)
+	return count, err
+}
+
+// RecoverStuckAutopilotRuns marks running autopilot_run rows older than
+// staleBefore as failed so an ungraceful pod restart never permanently blocks
+// the daily scheduled unique index.
+func (s *Store) RecoverStuckAutopilotRuns(ctx context.Context, staleBefore time.Time, errMsg string) (int, error) {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE autopilot_run SET
+			status = 'failed',
+			error = $2,
+			finished_at = now()
+		WHERE status = 'running' AND started_at < $1`,
+		staleBefore.UTC(), errMsg,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// CountUpcomingScheduledEntries counts upcoming SCHEDULED entries across the
+// given platforms (all platforms when empty) starting at from.
+func (s *Store) CountUpcomingScheduledEntries(ctx context.Context, platforms []string, from time.Time) (int, error) {
+	var count int
+	err := s.db.QueryRow(ctx, `SELECT COUNT(*)
+		FROM schedule_entry e
+		JOIN platform_draft d ON d.id = e.draft_id
+		WHERE e.status = 'SCHEDULED'
+		  AND e.planned_at >= $1
+		  AND (cardinality($2::text[]) = 0 OR d.platform = ANY($2))`,
+		from.UTC(), platforms,
+	).Scan(&count)
 	return count, err
 }

@@ -511,6 +511,9 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 	default:
 		verr.add("autopilot.preferredMediaKind", fmt.Sprintf("Unbekannte bevorzugte Medienart „%s“.", c.Autopilot.PreferredMediaKind))
 	}
+	if c.Autopilot.AutoSchedule && !c.Autopilot.AutoApprove {
+		verr.add("autopilot.autoSchedule", "Automatische Einplanung erfordert aktivierte automatische Freigabe (autoApprove).")
+	}
 	for i, plat := range c.Autopilot.TargetPlatforms {
 		if strings.TrimSpace(plat) == "" || !mediaPlatformPattern.MatchString(plat) {
 			verr.add(fmt.Sprintf("autopilot.targetPlatforms.%d", i), fmt.Sprintf("Ungültige Plattform-ID „%s“.", plat))

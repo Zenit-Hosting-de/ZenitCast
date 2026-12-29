@@ -48,6 +48,8 @@ const (
 	persistTimeout         = 5 * time.Second
 	scheduledRetryCooldown = 15 * time.Minute
 	maxScheduledFailures   = 3
+	stuckRunMaxAge         = 20 * time.Minute
+	defaultMaxQueuedBuffer = 12
 	defaultSchedActor      = "autopilot"
 	defaultManualActor     = "manual"
 	minPostsForBestKind    = 2
@@ -128,6 +130,18 @@ type RunStore interface {
 	HasScheduledAutopilotRunOnDate(ctx context.Context, runDate string) (bool, error)
 }
 
+// StuckRunRecoverer is optionally implemented by RunStore to recover running
+// rows orphaned by an ungraceful process restart.
+type StuckRunRecoverer interface {
+	RecoverStuckAutopilotRuns(ctx context.Context, staleBefore time.Time, errMsg string) (int, error)
+}
+
+// QueueDepthChecker is optionally implemented by RunStore to pause scheduled
+// autopilot runs while enough upcoming scheduled posts are already buffered.
+type QueueDepthChecker interface {
+	CountUpcomingScheduledEntries(ctx context.Context, platforms []string, from time.Time) (int, error)
+}
+
 // Options configures a Service instance.
 type Options struct {
 	Config      func() Config
@@ -195,10 +209,29 @@ func New(opts Options) *Service {
 // Each tick checks whether autopilot is enabled, the configured local
 // wall-clock time has reached DailyTime, and no scheduled run already exists
 // for the local date.
+func (s *Service) recoverStuckRuns(ctx context.Context) {
+	rec, ok := s.store.(StuckRunRecoverer)
+	if !ok {
+		return
+	}
+	staleBefore := s.now().Add(-stuckRunMaxAge)
+	n, err := rec.RecoverStuckAutopilotRuns(ctx, staleBefore, "aborted after restart/timeout")
+	if err != nil {
+		if ctx.Err() == nil {
+			s.logger.Warn("autopilot: recover stuck runs failed", "err", err)
+		}
+		return
+	}
+	if n > 0 {
+		s.logger.Info("autopilot: recovered stuck running runs", "count", n)
+	}
+}
+
 func (s *Service) Run(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	s.recoverStuckRuns(ctx)
 	if err := s.tickOnce(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("autopilot: scheduled tick failed", "err", err)
 	}
@@ -243,6 +276,7 @@ func (s *Service) tickOnce(ctx context.Context) error {
 	defer s.release()
 
 	runDate := localNow.Format("2006-01-02")
+	s.recoverStuckRuns(ctx)
 	if s.store != nil {
 		hasRun, err := s.store.HasScheduledAutopilotRunOnDate(ctx, runDate)
 		if err != nil {
@@ -302,6 +336,29 @@ func (s *Service) executeLocked(
 	now time.Time,
 	runDate string,
 ) (domain.AutopilotRun, error) {
+	if !req.Force && trigger == domain.AutopilotTriggerSchedule {
+		if qdc, ok := s.store.(QueueDepthChecker); ok {
+			upcoming, qerr := qdc.CountUpcomingScheduledEntries(ctx, cleanStrings(cfg.TargetPlatforms), now)
+			if qerr != nil {
+				s.logger.Warn("autopilot: queue depth check failed", "err", qerr)
+			} else if upcoming >= defaultMaxQueuedBuffer {
+				summary := fmt.Sprintf("Warteschlange voll (%d/%d geplante Beiträge) – übersprungen", upcoming, defaultMaxQueuedBuffer)
+				s.logger.Info("autopilot: rolling buffer full; skipping scheduled run",
+					"run_date", runDate, "upcoming", upcoming, "max_buffer", defaultMaxQueuedBuffer)
+				return domain.AutopilotRun{
+					RunDate:       runDate,
+					Trigger:       trigger,
+					Status:        domain.AutopilotRunSkipped,
+					DraftIDs:      []uuid.UUID{},
+					MediaAssetIDs: []uuid.UUID{},
+					Summary:       summary,
+					TriggeredBy:   actor,
+					StartedAt:     now.UTC(),
+				}, nil
+			}
+		}
+	}
+
 	if !req.Force && s.store != nil {
 		completed, err := s.countCompletedOnDate(ctx, runDate, cfg.MaxPostsPerDay)
 		if err != nil {
@@ -532,6 +589,7 @@ func (s *Service) executeLocked(
 	}
 
 	// Safe review-first default: do not invoke Scheduler unless AutoApprove or AutoSchedule is enabled.
+	scheduleAttempted, scheduleSucceeded := 0, 0
 	if s.scheduler != nil && (cfg.AutoApprove || cfg.AutoSchedule) {
 		for _, draftID := range run.DraftIDs {
 			if draftID == uuid.Nil {
@@ -541,6 +599,7 @@ func (s *Service) executeLocked(
 				finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
 				return run, err
 			}
+			scheduleAttempted++
 			if serr := s.scheduler.ApproveAndSchedule(ctx, draftID, cfg.AutoApprove, cfg.AutoSchedule, actor); serr != nil {
 				if err := ctx.Err(); err != nil {
 					finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
@@ -549,7 +608,9 @@ func (s *Service) executeLocked(
 				s.logger.Warn("autopilot: draft approve/schedule failed",
 					"run_id", run.ID, "draft_id", draftID, "err", serr)
 				warnings = append(warnings, fmt.Sprintf("Freigabe-/Planungsfehler für Draft %s: %v", draftID, serr))
+				continue
 			}
+			scheduleSucceeded++
 		}
 	}
 
@@ -562,6 +623,12 @@ func (s *Service) executeLocked(
 	}
 	if len(warnings) > 0 {
 		summary = fmt.Sprintf("%s; Hinweise: %s", summary, strings.Join(warnings, "; "))
+	}
+
+	if (cfg.AutoApprove || cfg.AutoSchedule) && scheduleAttempted > 0 && scheduleSucceeded == 0 {
+		errMsg := strings.Join(warnings, "; ")
+		finish(domain.AutopilotRunFailed, summary, errMsg)
+		return run, errors.New(errMsg)
 	}
 
 	finish(domain.AutopilotRunCompleted, summary, "")

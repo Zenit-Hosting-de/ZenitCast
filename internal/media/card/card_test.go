@@ -679,6 +679,29 @@ func TestSpecFromPromptV21(t *testing.T) {
 	if got := autoCategoryFromPrompt("2FA im Konto aktivieren"); got != "SICHERHEIT" {
 		t.Errorf("security category = %q", got)
 	}
+
+	// Markdown stripping, [label](url), numbered & emoji bullets, timestamp skip, long paragraph split.
+	md := SpecFromPrompt(
+		"## **Minecraft-Server** in 5 Minuten [Wiki](https://zenit-hosting.de/wiki)\n1. Loader direkt im Panel wählen\n✅ Modpack per Klick installieren\n→ Starten und loslegen",
+		"4:5",
+		"tip",
+	)
+	if strings.Contains(md.Headline, "#") || strings.Contains(md.Headline, "*") || strings.Contains(md.Headline, "[") || strings.Contains(md.Headline, "http") {
+		t.Errorf("markdown/link leaked in headline: %q", md.Headline)
+	}
+	if len(md.Highlights) != 3 {
+		t.Errorf("expected 3 numbered/emoji bullets parsed, got %#v", md.Highlights)
+	}
+
+	tsSpecs, tsRem, _ := extractKeyValueSpecs([]string{"Wartung: 02:00 bis 04:00 Uhr", "RAM: 16 GB DDR4 ECC", "Hinweis: Bitte erst die Welt sichern, damit beim Neustart nichts verloren geht."}, 5)
+	if len(tsSpecs) != 1 || tsSpecs[0].Label != "RAM" || len(tsRem) != 2 {
+		t.Errorf("unexpected timestamp/prose filter: specs=%#v rem=%#v", tsSpecs, tsRem)
+	}
+
+	q := SpecFromPrompt("Echte Zahlen statt Werbesprechen.\nGrundbetrag im Monat und fester Monatsdeckel für alle Flex-Server weltweit.", "4:5", "quote")
+	if q.QuoteAuthor != "" || !strings.Contains(q.QuoteText, "Grundbetrag") {
+		t.Errorf("expected long second line merged into QuoteText, got author=%q text=%q", q.QuoteAuthor, q.QuoteText)
+	}
 }
 
 func TestRenderV21TemplatesWithSpecsAndHighlights(t *testing.T) {

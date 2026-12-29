@@ -187,7 +187,7 @@ func (c *Config) defaults() {
 	def(&c.MaintenanceInterval, 5*time.Minute)
 	def(&c.FallbackPoll, time.Minute)
 	def(&c.Horizon, 30*24*time.Hour)
-	def(&c.SlotHorizon, 8*7*24*time.Hour)
+	def(&c.SlotHorizon, 16*7*24*time.Hour)
 	def(&c.PublishTimeout, DefaultPublishTimeout)
 	def(&c.LockTTL, 5*time.Minute)
 	def(&c.StuckAfter, 2*time.Minute)

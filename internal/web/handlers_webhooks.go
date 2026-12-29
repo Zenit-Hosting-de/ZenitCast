@@ -287,14 +287,29 @@ func (s *Server) enqueueWebhookPolls(ids []uuid.UUID, event string) {
 
 	go func() {
 		defer s.bg.Done()
+		backoffs := []time.Duration{5 * time.Second, 10 * time.Second, 15 * time.Second}
 		for _, id := range ids {
 			if s.bgCtx.Err() != nil {
 				return
 			}
-			pctx, cancel := context.WithTimeout(s.bgCtx, webhookPollTimeout)
-			n, err := s.opts.Poller.PollNow(pctx, id)
-			cancel()
-			if err != nil && !errors.Is(err, source.ErrPollInProgress) && s.bgCtx.Err() == nil {
+			var (
+				n   int
+				err error
+			)
+			for attempt := 0; attempt <= len(backoffs); attempt++ {
+				pctx, cancel := context.WithTimeout(s.bgCtx, webhookPollTimeout)
+				n, err = s.opts.Poller.PollNow(pctx, id)
+				cancel()
+				if !errors.Is(err, source.ErrPollInProgress) || attempt == len(backoffs) || s.bgCtx.Err() != nil {
+					break
+				}
+				select {
+				case <-s.bgCtx.Done():
+					return
+				case <-time.After(backoffs[attempt]):
+				}
+			}
+			if err != nil && s.bgCtx.Err() == nil {
 				s.log.Warn("webhook source poll failed", "source_id", id, "event", event, "err", err)
 				continue
 			}

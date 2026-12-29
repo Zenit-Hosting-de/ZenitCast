@@ -241,7 +241,7 @@ func TestMediaValidation(t *testing.T) {
 			"targetPlatforms": ["instagram", "linkedin"],
 			"preferredMediaKind": "image",
 			"includeAudio": false,
-			"autoApprove": false,
+			"autoApprove": true,
 			"autoSchedule": true
 		}
 	}`
@@ -486,7 +486,7 @@ func TestMediaStorageAndAutopilotValid(t *testing.T) {
 					"targetPlatforms": ["x", "linkedin", "bluesky"],
 					"preferredMediaKind": "auto",
 					"includeAudio": true,
-					"autoApprove": false,
+					"autoApprove": true,
 					"autoSchedule": true
 				}
 			}`,
@@ -517,7 +517,7 @@ func TestValidateMediaSemanticDirect(t *testing.T) {
 	validateMedia([]byte(`{
 		"providers": {"gemini": {"gcpProjectId": "BAD!", "gcpLocation": "x"}},
 		"storage": {"backend": "s3", "s3": {"endpoint": "", "bucket": "", "region": ""}},
-		"autopilot": {"dailyTime": "24:00", "lookbackDays": 3, "maxPostsPerDay": 15, "preferredMediaKind": "bad", "targetPlatforms": ["Invalid!"]}
+		"autopilot": {"dailyTime": "24:00", "lookbackDays": 3, "maxPostsPerDay": 15, "preferredMediaKind": "bad", "targetPlatforms": ["Invalid!"], "autoSchedule": true, "autoApprove": false}
 	}`), semanticOptions{}, verr)
 	err := verr.orNil()
 	if err == nil {

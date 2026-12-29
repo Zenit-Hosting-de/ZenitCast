@@ -147,7 +147,9 @@ func drawHairlineSpecRows(dst *image.RGBA, x, maxW, y, maxY int, items []SpecIte
 		if it.Featured {
 			valInk = accent
 		}
-		valW := measureTightMono(valFace, it.Value)
+		maxValW := int(float64(maxW) * 0.56)
+		valStr := fitEllipsis(valFace, it.Value, maxValW)
+		valW := measureTightMono(valFace, valStr)
 		maxLblW := max(80, maxW-valW-28)
 		lbl := fitEllipsis(lblFace, it.Label, maxLblW)
 
@@ -157,7 +159,7 @@ func drawHairlineSpecRows(dst *image.RGBA, x, maxW, y, maxY int, items []SpecIte
 		} else {
 			drawText(dst, x, centerBaseline(y, y+rh, lblFace), lbl, lblFace, p.muted)
 		}
-		drawTightMonoRight(dst, x+maxW, centerBaseline(y, y+rh, valFace), it.Value, valFace, valInk)
+		drawTightMonoRight(dst, x+maxW, centerBaseline(y, y+rh, valFace), valStr, valFace, valInk)
 		y += rh
 		drawHairline(dst, x, x+maxW, y, p.hairline)
 	}
@@ -327,7 +329,7 @@ func renderPricing(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs fo
 	// Structured rows (hairline-separated) + optional outline feature pills.
 	if len(spec.Specs) > 0 {
 		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
-		if len(spec.Highlights) > 0 && y+int(m.px(66)) <= m.bodyBottom {
+		if len(spec.Highlights) > 0 && y+int(m.px(28))+int(m.px(42)) <= m.bodyBottom {
 			y += int(m.px(28))
 			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 		}
@@ -560,7 +562,7 @@ func renderDiscount(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs f
 	y = drawPromoCodeAndValidity(dst, m.contentX, m.contentW, y, m.bodyBottom, spec, p, fs, m, accent)
 	if len(spec.Specs) > 0 && y+int(m.px(70)) <= m.bodyBottom {
 		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
-		if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
+		if len(spec.Highlights) > 0 && y+int(m.px(22))+int(m.px(42)) <= m.bodyBottom {
 			y += int(m.px(22))
 			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 		}
@@ -675,7 +677,7 @@ func renderSpotlight(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs 
 	if len(spec.Specs) > 0 && y+int(m.px(70)) <= m.bodyBottom {
 		y += int(m.px(32))
 		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
-		if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
+		if len(spec.Highlights) > 0 && y+int(m.px(24))+int(m.px(42)) <= m.bodyBottom {
 			y += int(m.px(24))
 			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 		}
@@ -747,7 +749,7 @@ func renderQuote(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs font
 			y += int(m.px(26))
 		}
 	}
-	if len(spec.Highlights) > 0 && y+int(m.px(58)) <= m.bodyBottom {
+	if len(spec.Highlights) > 0 && y+int(m.px(24))+int(m.px(42)) <= m.bodyBottom {
 		y += int(m.px(24))
 		y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 	}

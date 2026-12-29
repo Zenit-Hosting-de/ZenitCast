@@ -61,13 +61,13 @@ func isEmojiRune(r rune) bool {
 }
 
 func cleanSingleLine(s string, maxRunes int) string {
-	s = StripEmojis(s)
+	s = stripMarkdown(StripEmojis(s))
 	s = strings.Join(strings.Fields(s), " ")
 	return truncateRunes(s, maxRunes)
 }
 
 func cleanMultiline(s string, maxRunes int) string {
-	s = StripEmojis(s)
+	s = stripMarkdown(StripEmojis(s))
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	rawLines := strings.Split(s, "\n")
