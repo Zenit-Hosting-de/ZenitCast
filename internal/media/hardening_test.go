@@ -120,9 +120,25 @@ func TestConcurrentUploadAndGenerateAutoSelectExactlyOne(t *testing.T) {
 			if a.Status != domain.MediaStatusReady {
 				t.Fatalf("asset %s status = %s, err = %q", id, a.Status, a.Error)
 			}
-			if a.Selected {
-				selectedCount++
+		}
+		// service.go persists MediaStatusReady before acquiring autoSelectMu to mark
+		// the first ready asset Selected; poll briefly until the winning goroutine completes.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			assets, err := svc.ListByDraft(ctx, draft.ID)
+			if err != nil {
+				t.Fatalf("ListByDraft: %v", err)
 			}
+			selectedCount = 0
+			for _, a := range assets {
+				if a.Selected {
+					selectedCount++
+				}
+			}
+			if selectedCount >= 1 || !time.Now().Before(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 		if selectedCount != 1 {
 			t.Fatalf("selected generated assets = %d, want 1", selectedCount)
