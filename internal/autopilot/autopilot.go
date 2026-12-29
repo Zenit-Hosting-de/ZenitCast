@@ -76,12 +76,15 @@ type Config struct {
 
 // RunRequest configures a manual autopilot execution via RunNow.
 type RunRequest struct {
-	Force        bool     `json:"force,omitempty"`
-	Platforms    []string `json:"platforms,omitempty"`
-	MediaKind    string   `json:"mediaKind,omitempty"`
-	IncludeAudio *bool    `json:"includeAudio,omitempty"`
-	TopicHint    string   `json:"topicHint,omitempty"`
-	PillarID     string   `json:"pillarId,omitempty"`
+	Force           bool     `json:"force,omitempty"`
+	Platforms       []string `json:"platforms,omitempty"`
+	MediaKind       string   `json:"mediaKind,omitempty"`
+	VideoModel      string   `json:"videoModel,omitempty"`
+	BrowserAuthMode string   `json:"browserAuthMode,omitempty"`
+	BrowserRoutes   []string `json:"browserRoutes,omitempty"`
+	IncludeAudio    *bool    `json:"includeAudio,omitempty"`
+	TopicHint       string   `json:"topicHint,omitempty"`
+	PillarID        string   `json:"pillarId,omitempty"`
 }
 
 // InsightsReader reads a post popularity insights report.
@@ -563,16 +566,28 @@ func (s *Service) executeLocked(
 				)
 				if pmc, ok := s.media.(PillarMediaCreator); ok {
 					attachReq := MediaAttachRequest{
-						DraftID:      draftID,
-						Kind:         kind,
-						IncludeAudio: includeAudio,
-						Actor:        actor,
+						DraftID:         draftID,
+						Kind:            kind,
+						IncludeAudio:    includeAudio,
+						Actor:           actor,
+						VideoModel:      strings.TrimSpace(req.VideoModel),
+						BrowserAuthMode: strings.ToLower(strings.TrimSpace(req.BrowserAuthMode)),
+						BrowserRoutes:   append([]string(nil), req.BrowserRoutes...),
 					}
 					if pillar != nil {
 						attachReq.PreferredProvider = strings.ToLower(strings.TrimSpace(pillar.PreferredMediaProvider))
 						attachReq.PreferredCardTemplate = strings.ToLower(strings.TrimSpace(pillar.PreferredCardTemplate))
 						attachReq.PillarID = pillar.ID
 						attachReq.PillarName = pillar.Name
+						if attachReq.VideoModel == "" {
+							attachReq.VideoModel = strings.TrimSpace(pillar.PreferredVideoModel)
+						}
+						if attachReq.BrowserAuthMode == "" {
+							attachReq.BrowserAuthMode = strings.ToLower(strings.TrimSpace(pillar.BrowserAuthMode))
+						}
+						if len(attachReq.BrowserRoutes) == 0 && len(pillar.BrowserRoutes) > 0 {
+							attachReq.BrowserRoutes = append([]string(nil), pillar.BrowserRoutes...)
+						}
 					}
 					assetIDs, merr = pmc.AttachDailyMediaWithOptions(ctx, attachReq)
 				} else {

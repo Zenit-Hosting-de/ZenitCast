@@ -34,14 +34,18 @@ const (
 	ScopeMediaStorage      = "media.storage"             // name = "s3", value = JSON S3 credentials
 	ScopeGoogleOAuthClient = "media.google.oauth.client" // name = "default", value = JSON provider.GoogleOAuthClient
 	ScopeGoogleOAuthToken  = "media.google.oauth.token"  // name = "default", value = JSON provider.GoogleOAuthToken
+	ScopeMediaBrowser      = "media.browser"             // name = synthetic_token | login_password | cookie_header
 	ScopeCommunityBackend  = "community.backend"         // name = "api_key", value = external backend API key
 )
 
 const (
-	mediaStorageSecretName   = "s3"
-	googleOAuthSecretName    = "default"
-	communityBackendKeyName  = "api_key"
-	googleOAuthRefreshMargin = 2 * time.Minute
+	mediaStorageSecretName       = "s3"
+	googleOAuthSecretName        = "default"
+	communityBackendKeyName      = "api_key"
+	mediaBrowserSyntheticName    = "synthetic_token"
+	mediaBrowserPasswordName     = "login_password"
+	mediaBrowserCookieHeaderName = "cookie_header"
+	googleOAuthRefreshMargin     = 2 * time.Minute
 )
 
 type vaultS3Credentials struct {
@@ -472,6 +476,73 @@ func (v *Vault) HasMediaStorageCredentials(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// BrowserCredentials holds write-only secrets for headless-Chrome captures.
+type BrowserCredentials struct {
+	SyntheticToken string
+	LoginPassword  string
+	CookieHeader   string
+}
+
+// SetBrowserCredential stores (or deletes when empty) one named browser
+// capture secret in the vault.
+func (v *Vault) SetBrowserCredential(ctx context.Context, name, value string) error {
+	val := strings.TrimSpace(value)
+	if val == "" {
+		return v.DeleteSecret(ctx, ScopeMediaBrowser, name)
+	}
+	return v.PutSecret(ctx, ScopeMediaBrowser, name, []byte(val))
+}
+
+// BrowserCredentials loads all stored browser capture secrets (empty strings
+// for unset keys).
+func (v *Vault) BrowserCredentials(ctx context.Context) (BrowserCredentials, error) {
+	read := func(name string) (string, error) {
+		raw, err := v.GetSecret(ctx, ScopeMediaBrowser, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	}
+	syn, err := read(mediaBrowserSyntheticName)
+	if err != nil {
+		return BrowserCredentials{}, err
+	}
+	pw, err := read(mediaBrowserPasswordName)
+	if err != nil {
+		return BrowserCredentials{}, err
+	}
+	ck, err := read(mediaBrowserCookieHeaderName)
+	if err != nil {
+		return BrowserCredentials{}, err
+	}
+	return BrowserCredentials{SyntheticToken: syn, LoginPassword: pw, CookieHeader: ck}, nil
+}
+
+// BrowserCredentialsPresence reports which browser capture secrets are stored
+// without decrypting their values.
+func (v *Vault) BrowserCredentialsPresence(ctx context.Context) (hasSynthetic, hasPassword, hasCookie bool, err error) {
+	exists := func(name string) (bool, error) {
+		_, gerr := v.st.GetSecret(ctx, ScopeMediaBrowser, name)
+		if errors.Is(gerr, store.ErrNotFound) {
+			return false, nil
+		}
+		return gerr == nil, gerr
+	}
+	if hasSynthetic, err = exists(mediaBrowserSyntheticName); err != nil {
+		return false, false, false, err
+	}
+	if hasPassword, err = exists(mediaBrowserPasswordName); err != nil {
+		return false, false, false, err
+	}
+	if hasCookie, err = exists(mediaBrowserCookieHeaderName); err != nil {
+		return false, false, false, err
+	}
+	return hasSynthetic, hasPassword, hasCookie, nil
 }
 
 // --- Google OAuth 2.0 + PKCE (single-account Google Flow) ---------------------

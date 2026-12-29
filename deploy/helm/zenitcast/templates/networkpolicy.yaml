@@ -63,6 +63,15 @@ spec:
     {{- with include "zenitcast.redisEgress" . }}
     {{- . | nindent 4 }}
     {{- end }}
+    {{- if .Values.chrome.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "chrome") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 9222
+    {{- end }}
     {{- include "zenitcast.httpsEgress" . | nindent 4 }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -154,6 +163,36 @@ spec:
         - protocol: TCP
           port: 6379
   egress: []
+{{- end }}
+{{- if .Values.chrome.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.chromeFullname" . }}
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: chrome
+  annotations:
+    zenitcast.io/note: "Ingress: CDP (9222) only from the app pods. Egress: DNS and HTTPS (443)."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "chrome") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 9222
+  egress:
+    {{- include "zenitcast.dnsEgress" . | nindent 4 }}
+    {{- include "zenitcast.httpsEgress" . | nindent 4 }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1

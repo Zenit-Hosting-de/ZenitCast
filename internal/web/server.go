@@ -141,19 +141,20 @@ type Options struct {
 	// version. Empty means the current key of Keyring only.
 	KeyVersions []int
 
-	Review       *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
-	Pipeline     *pipeline.Service // ideas, drafts, regenerate
-	Schedule     *schedule.Service // planning endpoints
-	Poller       *source.Poller    // POST /api/sources/{id}/poll
-	Sources      *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
-	Jobs         *jobs.Client      // POST /api/llm/jobs/{id}/retry
-	Queue        *jobs.Queue       // queue statistics
-	Sessions     *sessions.Hub     // CLI sessions, probes, unpause
-	Presets      *llm.PresetRegistry
-	Registry     *publish.Registry   // platform connectors
-	Media        MediaService        // AI media & MCP endpoints (optional; 503 when nil)
-	MediaStorage MediaStorageService // S3/storage status & probe endpoints (optional; 503 when nil)
-	GoogleFlow   GoogleFlowService   // Google Flow & Google OAuth endpoints (optional; 503 when nil)
+	Review         *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
+	Pipeline       *pipeline.Service // ideas, drafts, regenerate
+	Schedule       *schedule.Service // planning endpoints
+	Poller         *source.Poller    // POST /api/sources/{id}/poll
+	Sources        *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
+	Jobs           *jobs.Client      // POST /api/llm/jobs/{id}/retry
+	Queue          *jobs.Queue       // queue statistics
+	Sessions       *sessions.Hub     // CLI sessions, probes, unpause
+	Presets        *llm.PresetRegistry
+	Registry       *publish.Registry     // platform connectors
+	Media          MediaService          // AI media & MCP endpoints (optional; 503 when nil)
+	MediaStorage   MediaStorageService   // S3/storage status & probe endpoints (optional; 503 when nil)
+	BrowserCapture BrowserCaptureService // live Chrome capture status & probe endpoints (optional; 503 when nil)
+	GoogleFlow     GoogleFlowService     // Google Flow & Google OAuth endpoints (optional; 503 when nil)
 	// GoogleOAuthOptions configures Google OAuth token/userinfo calls (tests only; nil in prod).
 	GoogleOAuthOptions []provider.Option
 	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)

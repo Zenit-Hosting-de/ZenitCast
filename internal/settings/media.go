@@ -91,8 +91,30 @@ type MediaConfig struct {
 	Defaults          MediaDefaultsConfig            `json:"defaults"`
 	Storage           MediaStorageConfig             `json:"storage,omitempty"`
 	Autopilot         MediaAutopilotConfig           `json:"autopilot,omitempty"`
+	BrowserCapture    BrowserCaptureConfig           `json:"browserCapture,omitempty"`
 	BrandStyle        *domain.BrandStyleProfile      `json:"brandStyle,omitempty"`
 	BrandStylePresets []BrandStylePreset             `json:"brandStylePresets,omitempty"`
+}
+
+// BrowserCaptureConfig configures headless-Chrome live page captures for
+// zenit-browser-reel-v1 Reels. Secrets (synthetic token, login password,
+// cookie header) are stored encrypted in the vault.
+type BrowserCaptureConfig struct {
+	Enabled      bool     `json:"enabled"`
+	CDPURL       string   `json:"cdpUrl,omitempty"`
+	SiteBaseURL  string   `json:"siteBaseUrl,omitempty"`
+	APIBaseURL   string   `json:"apiBaseUrl,omitempty"`
+	AuthMode     string   `json:"authMode,omitempty"` // synthetic_session | login_api | login_form | cookie | anonymous
+	LoginEmail   string   `json:"loginEmail,omitempty"`
+	LoginURL     string   `json:"loginUrl,omitempty"`
+	AllowPrivate bool     `json:"allowPrivate,omitempty"`
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	MaskPII      *bool    `json:"maskPii,omitempty"`
+}
+
+// ShouldMaskPII reports whether PII masking runs on authenticated captures (defaults to true).
+func (c BrowserCaptureConfig) ShouldMaskPII() bool {
+	return c.MaskPII == nil || *c.MaskPII
 }
 
 // MediaProviderConfig configures one built-in or custom media provider.

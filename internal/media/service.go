@@ -238,6 +238,7 @@ type ServiceOptions struct {
 	StorageSecrets    StorageSecretResolver
 	GoogleOAuth       GoogleOAuthResolver
 	AntigravityRunner provider.AntigravityRunner
+	BrowserCapture    provider.BrowserCaptureRunner
 	DataDir           string
 	Prompts           PromptSuggester
 	MCP               *mcp.Pool
@@ -1960,7 +1961,11 @@ func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, ac
 	case "custom":
 		return provider.NewCustom(pCfg, opts...), nil
 	case "social-card":
-		return provider.NewSocialCard(pCfg, opts...), nil
+		scOpts := opts
+		if s.opts.BrowserCapture != nil {
+			scOpts = append(append([]provider.Option(nil), opts...), provider.WithSocialCardBrowserCapture(s.opts.BrowserCapture))
+		}
+		return provider.NewSocialCard(pCfg, scOpts...), nil
 	default:
 		return nil, fmt.Errorf("%w: unknown provider %q", provider.ErrNotConfigured, id)
 	}

@@ -1,0 +1,19 @@
+{{- if .Values.chrome.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zenitcast.chromeFullname" . }}
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: chrome
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "zenitcast.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: chrome
+  ports:
+    - name: cdp
+      port: 9222
+      targetPort: cdp
+      protocol: TCP
+{{- end }}

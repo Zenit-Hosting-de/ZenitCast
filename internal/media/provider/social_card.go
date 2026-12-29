@@ -16,19 +16,45 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/card"
 )
 
-// SocialCard is a deterministic pure-Go image provider backed by internal/media/card.
-// It performs zero network calls, requires no credentials, and never invokes
-// EnhanceImagePrompt.
+// BrowserCaptureRequest describes live Chrome pages requested by the
+// zenit-browser-reel-v1 video model.
+type BrowserCaptureRequest struct {
+	URLs     []string
+	AuthMode string
+	MaskPII  *bool
+}
+
+// BrowserCaptureRunner captures live web pages as Retina RGBA screens for
+// RenderBrowserReel. It returns (screens, authenticated, error).
+type BrowserCaptureRunner func(ctx context.Context, req BrowserCaptureRequest) ([]card.BrowserReelScreen, bool, error)
+
+// SocialCard is a deterministic pure-Go image/video provider backed by
+// internal/media/card (and optionally headless Chrome for browser Reels).
 type SocialCard struct {
-	cfg ProviderConfig
+	cfg            ProviderConfig
+	browserCapture BrowserCaptureRunner
 }
 
 // NewSocialCard constructs the deterministic social-card provider.
-func NewSocialCard(cfg ProviderConfig, _ ...Option) *SocialCard {
+func NewSocialCard(cfg ProviderConfig, opts ...Option) *SocialCard {
 	if cfg.ID == "" {
 		cfg.ID = "social-card"
 	}
-	return &SocialCard{cfg: cfg}
+	var po providerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&po)
+		}
+	}
+	return &SocialCard{cfg: cfg, browserCapture: po.browserCapture}
+}
+
+// WithSocialCardBrowserCapture attaches a live Chrome capture runner to
+// SocialCard for the zenit-browser-reel-v1 model.
+func WithSocialCardBrowserCapture(fn BrowserCaptureRunner) Option {
+	return func(o *providerOptions) {
+		o.browserCapture = fn
+	}
 }
 
 func (s *SocialCard) ID() string          { return "social-card" }
@@ -41,7 +67,7 @@ func (s *SocialCard) Capabilities() Capabilities {
 		Kinds:       []string{KindImage, KindVideo},
 		Models: map[string][]string{
 			KindImage: {"zenit-card-v1"},
-			KindVideo: {"zenit-reel-v1"},
+			KindVideo: {"zenit-reel-v1", "zenit-browser-reel-v1"},
 		},
 		AspectRatios:       []string{"1:1", "4:5", "5:4", "16:9", "9:16", "4:3", "3:4"},
 		MaxDurationSeconds: 15,
@@ -54,7 +80,7 @@ func (s *SocialCard) TestConnection(ctx context.Context) (string, []string, erro
 	if err := ctx.Err(); err != nil {
 		return "none", nil, err
 	}
-	return "none", []string{"zenit-card-v1", "zenit-reel-v1"}, nil
+	return "none", []string{"zenit-card-v1", "zenit-reel-v1", "zenit-browser-reel-v1"}, nil
 }
 
 func (s *SocialCard) buildSpecAndTheme(prompt, aspectRatio string, params map[string]any, sourceImage []byte) (card.Spec, card.Theme, error) {
@@ -175,8 +201,8 @@ func (s *SocialCard) GenerateImage(ctx context.Context, req ImageRequest) (Outpu
 }
 
 // GenerateVideo renders a deterministic 9:16 (1080x1920) animated Instagram Reel
-// MP4 from req.Params or req.Prompt using the embedded Zenit design system and
-// ffmpeg.
+// MP4 (zenit-reel-v1) or a live headless-Chrome scrolling walkthrough Reel
+// (zenit-browser-reel-v1).
 func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Output, error) {
 	if err := ctx.Err(); err != nil {
 		return Output{}, err
@@ -186,11 +212,64 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 		return Output{}, err
 	}
 	spec.AspectRatio = "9:16"
+
+	model := strings.TrimSpace(req.Model)
+	browserURLs := paramStringSlice(req.Params, "browserUrls")
+	wantBrowser := strings.EqualFold(model, "zenit-browser-reel-v1") || len(browserURLs) > 0
+	if wantBrowser {
+		allowFallback := paramBool(req.Params, "allowFallbackToCardReel")
+		var screens []card.BrowserReelScreen
+		var capErr error
+		if s.browserCapture == nil {
+			capErr = fmt.Errorf("browser capture runner not configured")
+		} else {
+			if len(browserURLs) == 0 {
+				browserURLs = []string{"/"}
+			}
+			var maskPtr *bool
+			if v, ok := req.Params["maskPii"].(bool); ok {
+				maskPtr = &v
+			}
+			screens, _, capErr = s.browserCapture(ctx, BrowserCaptureRequest{
+				URLs:     browserURLs,
+				AuthMode: paramString(req.Params, "browserAuthMode"),
+				MaskPII:  maskPtr,
+			})
+		}
+		if capErr == nil && len(screens) > 0 {
+			res, rerr := card.RenderBrowserReel(ctx, spec, theme, screens)
+			if rerr != nil {
+				return Output{}, newProviderError(s.ID(), 0, rerr.Error(), rerr)
+			}
+			out := Output{
+				Kind:       KindVideo,
+				Data:       res.Data,
+				MIMEType:   res.MIMEType,
+				Width:      res.Width,
+				Height:     res.Height,
+				DurationMS: res.DurationMS,
+				Provider:   s.ID(),
+				Model:      "zenit-browser-reel-v1",
+				CostHint:   "social-card:local-browser-reel",
+				Extension:  ".mp4",
+			}
+			enrichOutput(&out)
+			return out, nil
+		}
+		if !allowFallback {
+			if capErr == nil {
+				capErr = fmt.Errorf("browser capture returned no screens")
+			}
+			return Output{}, newProviderError(s.ID(), 0, capErr.Error(), capErr)
+		}
+		// Fallback to deterministic card Reel when requested (e.g. autopilot).
+		model = "zenit-reel-v1"
+	}
+
 	res, err := card.RenderReel(ctx, spec, theme)
 	if err != nil {
 		return Output{}, newProviderError(s.ID(), 0, err.Error(), err)
 	}
-	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = "zenit-reel-v1"
 	}
@@ -208,6 +287,50 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 	}
 	enrichOutput(&out)
 	return out, nil
+}
+
+func paramBool(params map[string]any, key string) bool {
+	if len(params) == 0 {
+		return false
+	}
+	b, _ := params[key].(bool)
+	return b
+}
+
+func paramStringSlice(params map[string]any, key string) []string {
+	if len(params) == 0 {
+		return nil
+	}
+	switch v := params[key].(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func paramString(params map[string]any, key string) string {

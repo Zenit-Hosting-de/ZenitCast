@@ -804,6 +804,45 @@ export interface MCPServerSecretRequest {
 
 export type StorageBackend = 'local' | 's3' | 'hybrid';
 
+export interface BrowserCaptureStatus {
+  enabled: boolean;
+  cdpConfigured: boolean;
+  authMode: string;
+  siteBaseUrl: string;
+  apiBaseUrl: string;
+  loginEmail?: string;
+  loginUrl?: string;
+  allowPrivate: boolean;
+  allowedHosts: string[];
+  maskPii: boolean;
+  hasSyntheticToken: boolean;
+  hasLoginPassword: boolean;
+  hasCookieHeader: boolean;
+}
+
+export interface BrowserCaptureCredentialsRequest {
+  syntheticToken?: string;
+  loginPassword?: string;
+  cookieHeader?: string;
+}
+
+export interface BrowserCaptureTestRequest {
+  url?: string;
+  authMode?: string;
+}
+
+export interface BrowserCaptureTestResult {
+  ok: boolean;
+  url: string;
+  displayPath?: string;
+  title?: string;
+  authenticated: boolean;
+  width?: number;
+  height?: number;
+  durationMs: number;
+  error?: string;
+}
+
 /** Current media storage status from GET /api/media/storage/status. */
 export interface StorageStatus {
   backend: StorageBackend;

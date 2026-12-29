@@ -1021,7 +1021,9 @@ function formatFileSize(bytes: number): string {
                     <z-select>
                       <select id="ms-model" (change)="selectedModel.set($any($event.target).value)">
                         @for (m of activeProviderModels(); track $index) {
-                          <option [value]="m" [selected]="effectiveModel() === m">{{ m }}</option>
+                          <option [value]="m" [selected]="effectiveModel() === m">
+                            {{ modelLabel(m) }}
+                          </option>
                         }
                       </select>
                     </z-select>
@@ -1157,6 +1159,44 @@ function formatFileSize(bytes: number): string {
                         }
                       </select>
                     </z-select>
+                  </z-field>
+                }
+
+                @if (isBrowserReelModel()) {
+                  <z-field label="Chrome-Auth-Modus" for="ms-browser-auth">
+                    <z-select>
+                      <select
+                        id="ms-browser-auth"
+                        [value]="browserAuthMode()"
+                        (change)="browserAuthMode.set($any($event.target).value)"
+                      >
+                        <option value="auto" [selected]="browserAuthMode() === 'auto'">
+                          Automatisch
+                        </option>
+                        <option value="anonymous" [selected]="browserAuthMode() === 'anonymous'">
+                          Nicht eingeloggt (öffentlich)
+                        </option>
+                        <option
+                          value="authenticated"
+                          [selected]="browserAuthMode() === 'authenticated'"
+                        >
+                          Eingeloggter Nutzer (Panel)
+                        </option>
+                      </select>
+                    </z-select>
+                  </z-field>
+                  <z-field
+                    label="Live-Chrome-Routen / URLs"
+                    for="ms-browser-urls"
+                    hint="Kommagetrennt, z. B. /flex, /preise oder /user/dashboard (max. 3)."
+                  >
+                    <input
+                      zInput
+                      id="ms-browser-urls"
+                      [value]="browserUrls()"
+                      (input)="browserUrls.set($any($event.target).value)"
+                      placeholder="/flex, /changelog"
+                    />
                   </z-field>
                 }
 
@@ -1978,6 +2018,8 @@ export class MediaStudio {
   protected readonly socialCardTemplates = SOCIAL_CARD_TEMPLATES;
   protected readonly visualPresets = VISUAL_PRESETS;
   protected readonly cardTemplate = signal('spotlight');
+  protected readonly browserAuthMode = signal('auto');
+  protected readonly browserUrls = signal('');
   protected readonly visualPreset = signal<VisualRealismPreset>('photorealistic');
   private visualPresetOverridden = false;
   protected readonly targetValue = signal('');
@@ -2324,8 +2366,30 @@ export class MediaStudio {
   });
 
   protected readonly isSocialCardProvider = computed(
-    () => this.mode() === 'image' && this.activeProvider()?.id === 'social-card',
+    () =>
+      (this.mode() === 'image' || this.mode() === 'video') &&
+      this.activeProvider()?.id === 'social-card',
   );
+
+  protected readonly isBrowserReelModel = computed(
+    () =>
+      this.mode() === 'video' &&
+      this.activeProvider()?.id === 'social-card' &&
+      this.effectiveModel() === 'zenit-browser-reel-v1',
+  );
+
+  protected modelLabel(model: string): string {
+    switch (model) {
+      case 'zenit-card-v1':
+        return 'Zenit Social-Card (zenit-card-v1)';
+      case 'zenit-reel-v1':
+        return 'Zenit Motion Reel 9:16 (zenit-reel-v1)';
+      case 'zenit-browser-reel-v1':
+        return 'Zenit Live-Chrome Reel 9:16 (zenit-browser-reel-v1)';
+      default:
+        return model;
+    }
+  }
 
   protected readonly aspectRatioOptions = computed(() => {
     const ratios = this.activeProvider()?.aspectRatios ?? [];
@@ -3171,6 +3235,16 @@ export class MediaStudio {
       const params: Record<string, unknown> = {};
       if (this.isSocialCardProvider()) {
         params['cardTemplate'] = this.cardTemplate();
+      }
+      if (this.isBrowserReelModel()) {
+        params['browserAuthMode'] = this.browserAuthMode();
+        const urls = this.browserUrls()
+          .split(',')
+          .map((u) => u.trim())
+          .filter((u) => u.length > 0);
+        if (urls.length > 0) {
+          params['browserUrls'] = urls;
+        }
       }
       if (this.visualPreset()) {
         params['visualPreset'] = this.visualPreset();

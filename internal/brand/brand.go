@@ -67,6 +67,9 @@ type ContentPillar struct {
 	CadenceWeight          int      `json:"cadenceWeight,omitempty"`
 	PreferredMediaProvider string   `json:"preferredMediaProvider,omitempty"`
 	PreferredMediaKind     string   `json:"preferredMediaKind,omitempty"`
+	PreferredVideoModel    string   `json:"preferredVideoModel,omitempty"`
+	BrowserAuthMode        string   `json:"browserAuthMode,omitempty"`
+	BrowserRoutes          []string `json:"browserRoutes,omitempty"`
 	PreferredCardTemplate  string   `json:"preferredCardTemplate,omitempty"`
 	RequireLiveContextTag  string   `json:"requireLiveContextTag,omitempty"`
 	TargetPlatforms        []string `json:"targetPlatforms,omitempty"`

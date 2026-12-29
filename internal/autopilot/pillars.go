@@ -24,8 +24,11 @@ type MediaAttachRequest struct {
 	Kind                  domain.MediaKind
 	IncludeAudio          bool
 	Actor                 string
-	PreferredProvider     string // "social-card", "ai", "auto", or ""
-	PreferredCardTemplate string // e.g. "changelog", "hardware", "tip", "discount", "spotlight"
+	PreferredProvider     string   // "social-card", "ai", "auto", or ""
+	PreferredCardTemplate string   // e.g. "changelog", "hardware", "tip", "discount", "spotlight"
+	VideoModel            string   // e.g. "zenit-reel-v1", "zenit-browser-reel-v1", "auto"
+	BrowserAuthMode       string   // "anonymous", "authenticated", "both", "auto"
+	BrowserRoutes         []string // relative paths or absolute URLs for browser-reel capture
 	PillarID              string
 	PillarName            string
 }

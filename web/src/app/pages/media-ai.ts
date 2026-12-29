@@ -30,6 +30,8 @@ import {
 import { Api } from '../core/api';
 import { formatDateTime, formatNumber } from '../core/format';
 import {
+  BrowserCaptureStatus,
+  BrowserCaptureTestResult,
   GoogleAuthMode,
   GoogleOAuthClientRequest,
   GoogleOAuthStatus,
@@ -1070,6 +1072,105 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
       }
     </section>
 
+    <section class="app-content" aria-labelledby="browser-capture-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="browser-capture-heading" class="app-subheading">Live-Chrome Video-Capture</h2>
+      </div>
+      @if (browserStatus(); as bc) {
+        <z-panel padding="md">
+          <div class="app-stack">
+            <div class="z-cluster">
+              <z-badge [status]="bc.cdpConfigured ? 'success' : 'warning'">
+                {{ bc.cdpConfigured ? 'Chrome verbunden' : 'Chrome nicht konfiguriert' }}
+              </z-badge>
+              <z-badge [status]="bc.hasSyntheticToken || bc.hasLoginPassword || bc.hasCookieHeader ? 'success' : 'neutral'">
+                {{ bc.hasSyntheticToken ? 'Synthetic-Session aktiv' : bc.hasLoginPassword ? 'Login aktiv' : bc.hasCookieHeader ? 'Cookie aktiv' : 'Nur öffentlich' }}
+              </z-badge>
+              <z-badge status="neutral">Modus: {{ bc.authMode }}</z-badge>
+            </div>
+            <p class="app-hint">
+              Nimmt echte mobile Seiten auf <span class="z-mono">{{ bc.siteBaseUrl }}</span> als
+              9:16-Walkthrough-Reel (<span class="z-mono">zenit-browser-reel-v1</span>) auf,
+              sowohl nicht eingeloggt als auch im eingeloggten Kundenpanel.
+            </p>
+            @if (isAdmin()) {
+              <div class="z-cluster">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="browserTesting()"
+                  [disabled]="browserTesting()"
+                  (click)="runBrowserTest('anonymous', '/flex')"
+                >
+                  Gast-Aufruf testen (/flex)
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="browserTesting()"
+                  [disabled]="browserTesting()"
+                  (click)="runBrowserTest('authenticated', '/user/dashboard')"
+                >
+                  Eingeloggt testen (/user/dashboard)
+                </button>
+              </div>
+              @if (browserTestResult(); as tr) {
+                <z-alert
+                  [status]="tr.ok ? 'success' : 'danger'"
+                  [icon]="tr.ok ? 'check' : 'alert-triangle'"
+                  [title]="tr.ok ? 'Chrome-Aufruf erfolgreich' : 'Chrome-Aufruf fehlgeschlagen'"
+                >
+                  @if (tr.ok) {
+                    <span class="z-mono">{{ tr.displayPath }}</span>
+                    ({{ tr.authenticated ? 'eingeloggt' : 'nicht eingeloggt' }},
+                    {{ tr.width }}×{{ tr.height }} px, {{ tr.durationMs }} ms)
+                  } @else {
+                    {{ tr.error }}
+                  }
+                </z-alert>
+              }
+              <z-disclosure label="Zugangsdaten für eingeloggte Aufnahmen">
+                <form
+                  class="app-stack"
+                  (submit)="$event.preventDefault(); saveBrowserCredentials()"
+                >
+                  <z-field label="Synthetic-Session-Token (zst_…)" for="bc-syn-token">
+                    <input
+                      zInput
+                      id="bc-syn-token"
+                      type="password"
+                      autocomplete="off"
+                      [value]="browserSynToken()"
+                      (input)="browserSynToken.set($any($event.target).value)"
+                      placeholder="Leer lassen, um gespeicherten Wert zu behalten"
+                    />
+                  </z-field>
+                  <z-field label="Login-Passwort (optional)" for="bc-login-pw">
+                    <input
+                      zInput
+                      id="bc-login-pw"
+                      type="password"
+                      autocomplete="off"
+                      [value]="browserLoginPw()"
+                      (input)="browserLoginPw.set($any($event.target).value)"
+                      placeholder="Für login_api / login_form"
+                    />
+                  </z-field>
+                  <div class="z-cluster">
+                    <button zBtn="primary" size="sm" type="submit" [loading]="browserSaving()">
+                      Verschlüsselt speichern
+                    </button>
+                  </div>
+                </form>
+              </z-disclosure>
+            }
+          </div>
+        </z-panel>
+      }
+    </section>
+
     <section class="app-content" aria-labelledby="mcp-servers-heading">
       <div class="app-row mcp-section-header">
         <h2 id="mcp-servers-heading" class="app-subheading">MCP-Server</h2>
@@ -1534,6 +1635,17 @@ export class MediaAiPage implements OnInit {
   protected readonly storageRes = resource({
     loader: ({ abortSignal }) => this.api.mediaStorageStatus(abortSignal),
   });
+  protected readonly browserRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaBrowserStatus(abortSignal),
+  });
+  protected readonly browserStatus = computed<BrowserCaptureStatus | null>(
+    () => resourceValue(this.browserRes) ?? null,
+  );
+  protected readonly browserTesting = signal(false);
+  protected readonly browserSaving = signal(false);
+  protected readonly browserTestResult = signal<BrowserCaptureTestResult | null>(null);
+  protected readonly browserSynToken = signal('');
+  protected readonly browserLoginPw = signal('');
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
@@ -2451,6 +2563,48 @@ export class MediaAiPage implements OnInit {
       this.toast.error(`Speichertest fehlgeschlagen: ${actionErrorMessage(e)}`);
     } finally {
       this.probingStorage.set(false);
+    }
+  }
+
+  protected async runBrowserTest(authMode: string, url: string): Promise<void> {
+    if (this.browserTesting()) return;
+    this.browserTesting.set(true);
+    this.browserTestResult.set(null);
+    try {
+      const res = await this.api.testMediaBrowser({ authMode, url });
+      this.browserTestResult.set(res);
+    } catch (err) {
+      this.browserTestResult.set({
+        ok: false,
+        url,
+        authenticated: authMode === 'authenticated',
+        durationMs: 0,
+        error: actionErrorMessage(err),
+      });
+    } finally {
+      this.browserTesting.set(false);
+    }
+  }
+
+  protected async saveBrowserCredentials(): Promise<void> {
+    if (this.browserSaving()) return;
+    const body: { syntheticToken?: string; loginPassword?: string } = {};
+    const tok = this.browserSynToken().trim();
+    const pw = this.browserLoginPw().trim();
+    if (tok) body.syntheticToken = tok;
+    if (pw) body.loginPassword = pw;
+    if (!tok && !pw) return;
+    this.browserSaving.set(true);
+    try {
+      await this.api.setMediaBrowserCredentials(body);
+      this.browserSynToken.set('');
+      this.browserLoginPw.set('');
+      this.browserRes.reload();
+      this.toast.success('Browser-Zugangsdaten gespeichert.');
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.browserSaving.set(false);
     }
   }
 

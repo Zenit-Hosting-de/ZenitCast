@@ -16,6 +16,10 @@ import {
   BrandStylePresetsResponse,
   BrandStyleProfile,
   BrandStyleState,
+  BrowserCaptureCredentialsRequest,
+  BrowserCaptureStatus,
+  BrowserCaptureTestRequest,
+  BrowserCaptureTestResult,
   BulkApproveResult,
   BulkDiscardResult,
   Campaign,
@@ -626,6 +630,17 @@ export class Api {
   }
   deleteMediaStorageCredentials(): Promise<void> {
     return this.http.delete('/media/storage/credentials');
+  }
+
+  // Headless Chrome live capture for zenit-browser-reel-v1
+  mediaBrowserStatus(signal?: AbortSignal): Promise<BrowserCaptureStatus> {
+    return this.http.get('/media/browser/status', { signal });
+  }
+  setMediaBrowserCredentials(body: BrowserCaptureCredentialsRequest): Promise<void> {
+    return this.http.put('/media/browser/credentials', body);
+  }
+  testMediaBrowser(body: BrowserCaptureTestRequest): Promise<BrowserCaptureTestResult> {
+    return this.http.post('/media/browser/test', body);
   }
 
   // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)

@@ -279,6 +279,7 @@ type providerOptions struct {
 	googleOAuthEndpoints *GoogleOAuthEndpoints
 	antigravityRunner    AntigravityRunner
 	antigravityDataDir   string
+	browserCapture       BrowserCaptureRunner
 }
 
 // Option configures optional behavior on concrete provider constructors.

@@ -90,6 +90,26 @@
         "autoSchedule": { "type": "boolean", "default": false }
       }
     },
+    "browserCapture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "cdpUrl": { "type": "string", "maxLength": 2000, "default": "" },
+        "siteBaseUrl": { "type": "string", "maxLength": 2000, "default": "" },
+        "apiBaseUrl": { "type": "string", "maxLength": 2000, "default": "" },
+        "authMode": { "enum": ["", "anonymous", "none", "auto", "synthetic_session", "login_api", "login_form", "cookie"], "default": "synthetic_session" },
+        "loginEmail": { "type": "string", "maxLength": 320, "default": "" },
+        "loginUrl": { "type": "string", "maxLength": 2000, "default": "" },
+        "allowPrivate": { "type": "boolean", "default": false },
+        "allowedHosts": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 255 }
+        },
+        "maskPii": { "type": "boolean", "default": true }
+      }
+    },
     "brandStyle": { "$ref": "#/$defs/brandStyle" },
     "brandStylePresets": {
       "type": "array",

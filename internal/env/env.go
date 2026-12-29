@@ -41,6 +41,8 @@ const (
 	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
 	VarSourcesBlockPrivate = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
 	VarPublishMaxLateness  = "ZENITCAST_PUBLISH_MAX_LATENESS"
+	VarChromeCDPURL        = "ZENITCAST_CHROME_CDP_URL"
+	VarChromeBin           = "ZENITCAST_CHROME_BIN"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -112,6 +114,13 @@ type Config struct {
 	// still go out, e.g. after downtime; later ones fail as missed. 0
 	// turns the check off. Default DefaultPublishMaxLateness.
 	PublishMaxLateness time.Duration
+	// ChromeCDPURL (optional, app role) points to a remote headless Chrome
+	// DevTools HTTP endpoint (e.g. http://zenitcast-chrome:9222) for live
+	// browser video capture.
+	ChromeCDPURL string
+	// ChromeBin (optional, app role) overrides the local Chromium binary path
+	// when ChromeCDPURL is unset.
+	ChromeBin string
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -168,18 +177,20 @@ func Parse(src Source) (*Config, error) {
 	}
 
 	c := &Config{
-		Role:        Role(strings.ToLower(get(VarRole))),
-		RedisURL:    get(VarRedisURL),
-		RedisPrefix: get(VarRedisPrefix),
-		DatabaseURL: get(VarDatabaseURL),
-		SetupKey:    get(VarSetupKey),
-		PublicURL:   strings.TrimRight(get(VarPublicURL), "/"),
-		ListenAddr:  get(VarListenAddr),
-		DataDir:     get(VarDataDir),
-		LogLevel:    strings.ToLower(get(VarLogLevel)),
-		LogFormat:   strings.ToLower(get(VarLogFormat)),
-		GitHubToken: get(VarGitHubToken),
-		MetricsAddr: get(VarMetricsAddr),
+		Role:         Role(strings.ToLower(get(VarRole))),
+		RedisURL:     get(VarRedisURL),
+		RedisPrefix:  get(VarRedisPrefix),
+		DatabaseURL:  get(VarDatabaseURL),
+		SetupKey:     get(VarSetupKey),
+		PublicURL:    strings.TrimRight(get(VarPublicURL), "/"),
+		ListenAddr:   get(VarListenAddr),
+		DataDir:      get(VarDataDir),
+		LogLevel:     strings.ToLower(get(VarLogLevel)),
+		LogFormat:    strings.ToLower(get(VarLogFormat)),
+		GitHubToken:  get(VarGitHubToken),
+		MetricsAddr:  get(VarMetricsAddr),
+		ChromeCDPURL: strings.TrimRight(get(VarChromeCDPURL), "/"),
+		ChromeBin:    get(VarChromeBin),
 	}
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -270,6 +281,11 @@ func Parse(src Source) (*Config, error) {
 			errs = append(errs, fmt.Errorf("%s: must be an absolute http(s) URL", VarPublicURL))
 		}
 	}
+	if c.ChromeCDPURL != "" {
+		if u, err := url.Parse(c.ChromeCDPURL); err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("%s: must be an http(s) or ws(s) URL", VarChromeCDPURL))
+		}
+	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "warning", "error":
 	default:
@@ -355,10 +371,10 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s chromeCDP=%s log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
 		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
-		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, c.LogLevel, c.LogFormat)
+		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, redact(c.ChromeCDPURL != ""), c.LogLevel, c.LogFormat)
 }
 
 // ParseKey decodes a base64 (standard or URL alphabet, padded or not)

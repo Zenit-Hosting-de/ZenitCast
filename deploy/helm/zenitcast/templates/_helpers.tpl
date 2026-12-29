@@ -57,6 +57,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-worker" (include "zenitcast.fullname" . | trunc 56 | trimSuffix "-") }}
 {{- end }}
 
+{{- define "zenitcast.chromeFullname" -}}
+{{- printf "%s-chrome" (include "zenitcast.fullname" . | trunc 56 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "zenitcast.dataClaimName" -}}
 {{- printf "%s-data" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}

@@ -256,6 +256,12 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	mcpPool := mcp.NewPool(mcp.PoolOptions{SecretFunc: vault.MCPSecret, Logger: log})
 	parts.mcpPool = mcpPool
 	googleOAuth := web.NewRefreshableGoogleOAuth(vault)
+	browserAdapter := &browserCaptureAdapter{
+		cdpURL:    cfg.ChromeCDPURL,
+		chromeBin: cfg.ChromeBin,
+		cfg:       cfgSvc,
+		vault:     vault,
+	}
 	mediaSvc := media.NewService(media.ServiceOptions{
 		Store:             st,
 		Storage:           mediaStorage,
@@ -264,6 +270,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		StorageSecrets:    vault,
 		GoogleOAuth:       googleOAuth,
 		AntigravityRunner: newWorkerAntigravityRunner(queue, st, vault.AdapterEnv(cfgSvc.LLM), cfg.DataDir),
+		BrowserCapture:    browserAdapter.Runner,
 		DataDir:           cfg.DataDir,
 		Prompts:           pipeline.NewMediaPromptSuggester(pipe),
 		MCP:               mcpPool,
@@ -352,7 +359,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, BrowserCapture: browserAdapter, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
 		BrandStyle: styleSvc, Community: communitySvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
@@ -1088,8 +1095,22 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		sugg  domain.MediaPromptSuggestion
 	)
 	isSocialCardKind := req.Kind == domain.MediaKindImage || req.Kind == domain.MediaKindVideo
+	videoModel := strings.TrimSpace(req.VideoModel)
 	if req.Kind == domain.MediaKindVideo {
 		aspect = "9:16"
+		if videoModel != "" && !strings.EqualFold(videoModel, "auto") {
+			params["allowFallbackToCardReel"] = true
+		}
+		if strings.EqualFold(videoModel, "zenit-browser-reel-v1") {
+			bAuth := m.resolveAutopilotBrowserAuthMode(ctx, req)
+			bRoutes := m.resolveAutopilotBrowserRoutes(ctx, req, bAuth)
+			if len(bRoutes) > 0 {
+				params["browserUrls"] = bRoutes
+				params["browserAuthMode"] = bAuth
+			} else {
+				videoModel = "zenit-reel-v1"
+			}
+		}
 	}
 	if isSocialCardKind && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
 		if m.pipe != nil && draft != nil {
@@ -1100,6 +1121,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		genIn = media.GenerateInput{
 			Kind:        req.Kind,
 			Provider:    brand.PillarMediaSocialCard,
+			Model:       videoModel,
 			Prompt:      draftPrompt,
 			AspectRatio: aspect,
 			Params:      params,
@@ -1223,6 +1245,95 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 	return ids, nil
+}
+
+func (m *autopilotMedia) resolveAutopilotBrowserAuthMode(ctx context.Context, req autopilot.MediaAttachRequest) string {
+	mode := strings.ToLower(strings.TrimSpace(req.BrowserAuthMode))
+	switch mode {
+	case "anonymous", "none":
+		return "anonymous"
+	case "authenticated", "synthetic_session", "login_api", "login_form", "cookie":
+		return "authenticated"
+	case "both":
+		// Alternate between anonymous and authenticated based on recent runs so
+		// both public website walkthroughs and logged-in panel reels appear.
+		if m.st != nil {
+			if runs, err := m.st.ListAutopilotRuns(ctx, 10); err == nil {
+				completed := 0
+				for _, r := range runs {
+					if r.Status == domain.AutopilotRunCompleted {
+						completed++
+					}
+				}
+				if completed%2 == 1 {
+					return "authenticated"
+				}
+			}
+		}
+		return "anonymous"
+	default:
+		return "auto"
+	}
+}
+
+func (m *autopilotMedia) resolveAutopilotBrowserRoutes(ctx context.Context, req autopilot.MediaAttachRequest, authMode string) []string {
+	var routes []string
+	for _, r := range req.BrowserRoutes {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		lower := strings.ToLower(r)
+		isProtected := strings.HasPrefix(lower, "/user") || strings.Contains(lower, "/user/") ||
+			strings.HasPrefix(lower, "/dashboard") || strings.HasPrefix(lower, "/panel")
+		if authMode == "anonymous" && isProtected {
+			continue
+		}
+		if authMode == "authenticated" && !isProtected && len(req.BrowserRoutes) > 1 {
+			continue
+		}
+		routes = append(routes, r)
+	}
+	if len(routes) == 0 {
+		for _, r := range req.BrowserRoutes {
+			if r = strings.TrimSpace(r); r != "" {
+				routes = append(routes, r)
+			}
+		}
+	}
+	if len(routes) == 0 {
+		switch {
+		case authMode == "authenticated":
+			routes = []string{"/user/dashboard", "/user/game-servers"}
+		case strings.EqualFold(req.PillarID, "changelog") || strings.EqualFold(req.PreferredCardTemplate, "changelog"):
+			routes = []string{"/changelog"}
+		case strings.EqualFold(req.PillarID, "tarife") || strings.EqualFold(req.PreferredCardTemplate, "pricing"):
+			routes = []string{"/flex", "/preise"}
+		case strings.EqualFold(req.PillarID, "hardware") || strings.EqualFold(req.PreferredCardTemplate, "hardware"):
+			routes = []string{"/hardware"}
+		default:
+			routes = []string{"/gameserver", "/flex"}
+		}
+	}
+	// Enrich changelog pillar with the newest public changelog URL if available.
+	if authMode != "authenticated" && m.st != nil &&
+		(strings.EqualFold(req.PillarID, "changelog") || strings.EqualFold(req.PreferredCardTemplate, "changelog")) {
+		if contexts, err := m.st.ListSourceContexts(ctx, true); err == nil {
+			for _, sc := range contexts {
+				for _, e := range sc.Entries {
+					u := strings.TrimSpace(e.URL)
+					if strings.Contains(strings.ToLower(u), "/changelog/") && strings.HasPrefix(strings.ToLower(u), "https://") {
+						routes = []string{u}
+						break
+					}
+				}
+			}
+		}
+	}
+	if len(routes) > 2 {
+		routes = routes[:2]
+	}
+	return routes
 }
 
 type autopilotScheduler struct {

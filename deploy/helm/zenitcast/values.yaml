@@ -204,3 +204,19 @@ networkPolicy:
 tests:
   # -- Image of the helm test pod (needs sh and curl). Empty: the app image.
   image: ""
+
+# --- Headless Chrome sidecar (optional live browser reel capture) ------------
+chrome:
+  # -- Deploy an isolated headless-shell sidecar reachable only by the app pod.
+  enabled: false
+  image:
+    repository: chromedp/headless-shell
+    tag: "160.0.8195.45"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1536Mi

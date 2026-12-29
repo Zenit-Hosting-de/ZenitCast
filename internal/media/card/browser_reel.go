@@ -1,0 +1,531 @@
+package card
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	xdraw "golang.org/x/image/draw"
+)
+
+const (
+	browserFrameTopY   = 312
+	browserFrameBotY   = 1384
+	browserTitleBarH   = 48
+	browserFrameRadius = 20.0
+	browserMaxScreens  = 3
+)
+
+// BrowserReelScreen holds one live-captured page image to animate inside a
+// branded Instagram Reel browser frame.
+type BrowserReelScreen struct {
+	Image         *image.RGBA
+	DisplayURL    string
+	Label         string
+	Authenticated bool
+}
+
+// RenderBrowserReel encodes a @zenit.hosting 9:16 (1080x1920, 30fps, H.264
+// yuv420p + AAC 48kHz stereo, +faststart) motion Reel featuring a hook card,
+// 1..3 live Chrome walkthrough scenes with smooth cubic-eased vertical scroll
+// inside a rounded dark-tech browser frame, and an outro CTA.
+func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []BrowserReelScreen) (ReelResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ReelResult{}, err
+	}
+	if len(screens) == 0 {
+		return ReelResult{}, errors.New("card: at least one browser screen is required")
+	}
+	validScreens := make([]BrowserReelScreen, 0, min(len(screens), browserMaxScreens))
+	for _, sc := range screens {
+		if sc.Image == nil || sc.Image.Bounds().Empty() {
+			continue
+		}
+		validScreens = append(validScreens, sc)
+		if len(validScreens) >= browserMaxScreens {
+			break
+		}
+	}
+	if len(validScreens) == 0 {
+		return ReelResult{}, errors.New("card: no non-empty browser screen images")
+	}
+
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: ffmpeg not found for browser reel encoding: %w", err)
+	}
+
+	fs, err := loadFonts()
+	if err != nil {
+		return ReelResult{}, err
+	}
+
+	spec.AspectRatio = "9:16"
+	spec.Normalize(TemplateSpotlight)
+	if spec.Badge == "" {
+		if validScreens[0].Authenticated {
+			spec.Badge = "Kundenpanel"
+		} else if spec.Template == TemplateChangelog {
+			spec.Badge = "Aktuell"
+		} else {
+			spec.Badge = "Live-Einblick"
+		}
+	}
+
+	theme = theme.withDefaults(DefaultZenitTheme())
+	p := resolvePalette(theme)
+	accent := p.accentText
+	if spec.Template == TemplateStatus {
+		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
+	}
+	m := reelLayoutMetrics()
+
+	totalScenes := len(validScreens) + 2 // Hook + N browser walkthroughs + Outro
+	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
+
+	// Durations: Hook 2.2s, each Chrome screen 3.6s (or 3.8s when single screen), Outro 2.2s
+	hookFrames := int(math.Round(2.2 * reelFPS))
+	screenFrames := int(math.Round(3.6 * reelFPS))
+	if len(validScreens) == 1 {
+		screenFrames = int(math.Round(4.2 * reelFPS))
+	}
+	outroFrames := int(math.Round(2.2 * reelFPS))
+
+	totalFrames := hookFrames + outroFrames + len(validScreens)*screenFrames - (totalScenes-1)*fadeFrames
+	totalDur := float64(totalFrames) / float64(reelFPS)
+
+	// Prepare static Hook and Outro canvases.
+	hookCanvas := newReelCanvas(p, accent, spec.BackgroundImage)
+	drawReelChrome(hookCanvas, m, spec, theme, p, fs, accent, 0, totalScenes)
+	drawReelHookScene(hookCanvas, m, spec, p, fs, accent)
+
+	outroCanvas := newReelCanvas(p, accent, spec.BackgroundImage)
+	drawReelProgressBar(outroCanvas, m, p, accent, totalScenes-1, totalScenes)
+	drawReelOutroScene(outroCanvas, m, spec, theme, p, fs, accent)
+
+	// Prepare browser walkthrough geometry.
+	frameRect := image.Rect(m.contentX, browserFrameTopY, m.contentX+m.contentW, browserFrameBotY)
+	vpRect := image.Rect(frameRect.Min.X+1, frameRect.Min.Y+browserTitleBarH, frameRect.Max.X-1, frameRect.Max.Y-1)
+	vpW := vpRect.Dx()
+	vpH := vpRect.Dy()
+
+	// Precompute bottom-corner alpha mask for the viewport so scrolled content
+	// stays neatly clipped inside the rounded browser frame.
+	vpCornerMask := buildViewportCornerMask(vpW, vpH, browserFrameRadius-1.0)
+
+	tmpDir, err := os.MkdirTemp("", "zenit-breel-*")
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: create browser reel temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	audioPath := filepath.Join(tmpDir, "ambient.wav")
+	if err := writeAmbientPulseWAV(audioPath, totalDur); err != nil {
+		return ReelResult{}, fmt.Errorf("card: write ambient wav: %w", err)
+	}
+	outPath := filepath.Join(tmpDir, "reel.mp4")
+
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "rawvideo",
+		"-pix_fmt", "rgba",
+		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
+		"-r", strconv.Itoa(reelFPS),
+		"-i", "pipe:0",
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-c:v", "libx264",
+		"-preset", "veryfast",
+		"-crf", "22",
+		"-profile:v", "high",
+		"-level", "4.0",
+		"-pix_fmt", "yuv420p",
+		"-r", strconv.Itoa(reelFPS),
+		"-threads", "1",
+		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2",
+		"-c:a", "aac",
+		"-b:a", "128k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-movflags", "+faststart",
+		"-shortest",
+		outPath,
+	}
+
+	encCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: ffmpeg stdin pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return ReelResult{}, fmt.Errorf("card: start ffmpeg browser reel encoder: %w", err)
+	}
+
+	frameBuf := make([]byte, reelWidth*reelHeight*4)
+	renderBuf := image.NewRGBA(image.Rect(0, 0, reelWidth, reelHeight))
+
+	writeBuf := func(pix []byte) error {
+		_, werr := stdin.Write(pix)
+		return werr
+	}
+
+	// Build first screen base canvas and pre-scaled screenshot so we can slide
+	// smoothly from Hook -> Screen 1 top frame.
+	type preparedScreen struct {
+		base     *image.RGBA
+		scaled   *image.RGBA
+		maxOffY  int
+		firstPix *image.RGBA
+		lastPix  *image.RGBA
+	}
+	prepare := func(idx int, sc BrowserReelScreen) *preparedScreen {
+		base := newReelCanvas(p, accent, spec.BackgroundImage)
+		drawReelChrome(base, m, spec, theme, p, fs, accent, idx+1, totalScenes)
+		drawBrowserFrameChrome(base, frameRect, sc, p, fs, m, accent)
+		drawBrowserCaption(base, m, frameRect, sc, p, fs)
+
+		scaled := scaleWidthRGBA(sc.Image, vpW)
+		maxOffY := max(0, scaled.Bounds().Dy()-vpH)
+
+		first := image.NewRGBA(base.Bounds())
+		copy(first.Pix, base.Pix)
+		blitViewport(first, vpRect, scaled, 0, vpCornerMask, p.surface)
+
+		last := image.NewRGBA(base.Bounds())
+		copy(last.Pix, base.Pix)
+		blitViewport(last, vpRect, scaled, maxOffY, vpCornerMask, p.surface)
+
+		return &preparedScreen{
+			base:     base,
+			scaled:   scaled,
+			maxOffY:  maxOffY,
+			firstPix: first,
+			lastPix:  last,
+		}
+	}
+
+	var writeErr error
+	prevScreen := prepare(0, validScreens[0])
+
+	// 1. Hook hold + slideLeft into Screen 1
+	hookHold := max(1, hookFrames-fadeFrames)
+	for f := 0; f < hookHold && writeErr == nil; f++ {
+		writeErr = writeBuf(hookCanvas.Pix)
+	}
+	for f := 0; f < fadeFrames && writeErr == nil; f++ {
+		t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
+		slideLeftFrames(frameBuf, hookCanvas.Pix, prevScreen.firstPix.Pix, reelWidth, reelHeight, t)
+		writeErr = writeBuf(frameBuf)
+	}
+	hookCanvas = nil
+
+	// 2. Live Chrome walkthrough screens with smooth vertical scrolling.
+	for i := 0; i < len(validScreens) && writeErr == nil; i++ {
+		ps := prevScreen
+		var nextPS *preparedScreen
+		if i < len(validScreens)-1 {
+			nextPS = prepare(i+1, validScreens[i+1])
+		}
+
+		// Inner duration excludes leading/trailing transition overlap.
+		innerFrames := max(1, screenFrames-2*fadeFrames)
+		holdTop := max(1, int(math.Round(0.40*reelFPS)))
+		holdBot := max(1, int(math.Round(0.45*reelFPS)))
+		scrollFrames := max(1, innerFrames-holdTop-holdBot)
+		if innerFrames <= holdTop+holdBot {
+			holdTop = innerFrames / 3
+			holdBot = innerFrames / 3
+			scrollFrames = max(1, innerFrames-holdTop-holdBot)
+		}
+
+		// Hold at top.
+		for f := 0; f < holdTop && writeErr == nil; f++ {
+			writeErr = writeBuf(ps.firstPix.Pix)
+		}
+		// Smooth cubic-eased scroll.
+		for f := 0; f < scrollFrames && writeErr == nil; f++ {
+			if ps.maxOffY == 0 {
+				writeErr = writeBuf(ps.firstPix.Pix)
+				continue
+			}
+			progress := float64(f+1) / float64(scrollFrames)
+			offY := int(math.Round(easeInOutCubic(progress) * float64(ps.maxOffY)))
+			copy(renderBuf.Pix, ps.base.Pix)
+			blitViewport(renderBuf, vpRect, ps.scaled, offY, vpCornerMask, p.surface)
+			writeErr = writeBuf(renderBuf.Pix)
+		}
+		// Hold at bottom.
+		for f := 0; f < holdBot && writeErr == nil; f++ {
+			writeErr = writeBuf(ps.lastPix.Pix)
+		}
+
+		// Transition to next screen or Outro.
+		if nextPS != nil {
+			for f := 0; f < fadeFrames && writeErr == nil; f++ {
+				t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
+				slideLeftFrames(frameBuf, ps.lastPix.Pix, nextPS.firstPix.Pix, reelWidth, reelHeight, t)
+				writeErr = writeBuf(frameBuf)
+			}
+		} else {
+			for f := 0; f < fadeFrames && writeErr == nil; f++ {
+				t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
+				blendFrames(frameBuf, ps.lastPix.Pix, outroCanvas.Pix, t)
+				writeErr = writeBuf(frameBuf)
+			}
+		}
+		prevScreen = nextPS
+	}
+
+	// 3. Outro hold.
+	outroHold := max(1, outroFrames-fadeFrames)
+	for f := 0; f < outroHold && writeErr == nil; f++ {
+		writeErr = writeBuf(outroCanvas.Pix)
+	}
+	_ = stdin.Close()
+
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		return ReelResult{}, fmt.Errorf("card: ffmpeg browser reel encode failed: %w (%s)", waitErr, msg)
+	}
+	if writeErr != nil {
+		return ReelResult{}, fmt.Errorf("card: write browser reel frame to ffmpeg: %w", writeErr)
+	}
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: open browser reel mp4: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxReelBytes+1))
+	if err != nil {
+		return ReelResult{}, fmt.Errorf("card: read browser reel mp4: %w", err)
+	}
+	if len(data) == 0 || len(data) > maxReelBytes {
+		return ReelResult{}, fmt.Errorf("card: browser reel mp4 size %d out of range", len(data))
+	}
+
+	return ReelResult{
+		Data:       data,
+		MIMEType:   "video/mp4",
+		Width:      reelWidth,
+		Height:     reelHeight,
+		DurationMS: int64(totalDur * 1000),
+		SceneCount: totalScenes,
+		Spec:       spec,
+	}, nil
+}
+
+func drawBrowserFrameChrome(dst *image.RGBA, frameRect image.Rectangle, sc BrowserReelScreen, p palette, fs fontSet, m layoutMetrics, accent color.RGBA) {
+	// Outer dark frame shell + crisp 1px border.
+	shellBg := color.RGBA{R: 0x0D, G: 0x0E, B: 0x12, A: 255}
+	fillRoundedRect(dst, frameRect, browserFrameRadius, shellBg, 1.0)
+	strokeRoundedRect(dst, frameRect, browserFrameRadius, 1.2, p.hairline, 1.0)
+
+	// Hairline separating title bar from viewport.
+	sepY := frameRect.Min.Y + browserTitleBarH - 1
+	drawHairline(dst, frameRect.Min.X+1, frameRect.Max.X-1, sepY, p.hairline)
+
+	// Left window dots.
+	cy := float64(frameRect.Min.Y + browserTitleBarH/2)
+	fillCircle(dst, float64(frameRect.Min.X+28), cy, 5.0, accent)
+	fillCircle(dst, float64(frameRect.Min.X+46), cy, 5.0, color.RGBA{R: 0x3A, G: 0x3D, B: 0x45, A: 255})
+	fillCircle(dst, float64(frameRect.Min.X+64), cy, 5.0, color.RGBA{R: 0x3A, G: 0x3D, B: 0x45, A: 255})
+
+	// Right compact mode badge ("Panel" or "Live").
+	badgeText := "Live"
+	badgeColor := accent
+	badgeBg := color.RGBA{R: 0x24, G: 0x0B, B: 0x12, A: 255}
+	if sc.Authenticated {
+		badgeText = "Panel"
+		badgeColor = color.RGBA{R: 0x34, G: 0xD3, B: 0x99, A: 255}
+		badgeBg = color.RGBA{R: 0x0A, G: 0x24, B: 0x1B, A: 255}
+	}
+	badgeFace := mustFace(fs.monoSemiBold, m.px(13))
+	defer badgeFace.Close()
+	btW := measureText(badgeFace, badgeText)
+	pillW := btW + 22
+	pillH := 26
+	pillX1 := frameRect.Max.X - 18
+	pillX0 := pillX1 - pillW
+	pillY0 := frameRect.Min.Y + (browserTitleBarH-pillH)/2
+	pillRect := image.Rect(pillX0, pillY0, pillX1, pillY0+pillH)
+	fillRoundedRect(dst, pillRect, float64(pillH)/2, badgeBg, 1.0)
+	strokeRoundedRect(dst, pillRect, float64(pillH)/2, 1.0, badgeColor, 0.45)
+	drawTextCentered(dst, (pillX0+pillX1)/2, centerBaseline(pillY0, pillY0+pillH, badgeFace), badgeText, badgeFace, badgeColor)
+
+	// Center URL in JetBrains Mono.
+	urlText := strings.TrimSpace(sc.DisplayURL)
+	if urlText == "" {
+		urlText = "zenit-hosting.de"
+	}
+	urlFace := mustFace(fs.monoRegular, m.px(15))
+	defer urlFace.Close()
+	leftBound := frameRect.Min.X + 86
+	rightBound := pillX0 - 14
+	maxURLW := max(80, rightBound-leftBound)
+	urlText = fitEllipsis(urlFace, urlText, maxURLW)
+	drawTextCentered(dst, (leftBound+rightBound)/2, centerBaseline(frameRect.Min.Y, sepY, urlFace), urlText, urlFace, p.muted)
+}
+
+func drawBrowserCaption(dst *image.RGBA, m layoutMetrics, frameRect image.Rectangle, sc BrowserReelScreen, p palette, fs fontSet) {
+	label := strings.TrimSpace(sc.Label)
+	if label == "" {
+		if sc.Authenticated {
+			label = "Eingeloggte Ansicht im Kundenpanel"
+		} else {
+			label = "Live-Ansicht auf zenit-hosting.de"
+		}
+	}
+	capFace := mustFace(fs.bodyRegular, m.px(21))
+	defer capFace.Close()
+	label = fitEllipsis(capFace, label, m.contentW)
+	baseY := centerBaseline(frameRect.Max.Y+10, m.footerY-6, capFace)
+	drawTextCentered(dst, m.contentX+m.contentW/2, baseY, label, capFace, p.muted)
+}
+
+func scaleWidthRGBA(src *image.RGBA, targetW int) *image.RGBA {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw == targetW {
+		out := image.NewRGBA(image.Rect(0, 0, sw, sh))
+		draw.Draw(out, out.Bounds(), src, sb.Min, draw.Src)
+		return out
+	}
+	targetH := max(1, int(math.Round(float64(sh)*float64(targetW)/float64(sw))))
+	dst := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, sb, draw.Src, nil)
+	return dst
+}
+
+// buildViewportCornerMask precomputes inside-corner pixel weights for the two
+// bottom rounded corners of the browser viewport.
+func buildViewportCornerMask(w, h int, radius float64) []uint8 {
+	mask := make([]uint8, w*h)
+	for i := range mask {
+		mask[i] = 255
+	}
+	rad := int(math.Ceil(radius))
+	if rad <= 0 || w < rad*2 || h < rad {
+		return mask
+	}
+	for y := h - rad; y < h; y++ {
+		dy := float64(y) + 0.5 - float64(h-rad)
+		for x := 0; x < rad; x++ {
+			dx := float64(rad) - (float64(x) + 0.5)
+			d := math.Hypot(dx, dy) - radius
+			if d >= 0.5 {
+				mask[y*w+x] = 0
+			} else if d > -0.5 {
+				mask[y*w+x] = uint8(math.Round((0.5 - d) * 255))
+			}
+		}
+		for x := w - rad; x < w; x++ {
+			dx := (float64(x) + 0.5) - float64(w-rad)
+			d := math.Hypot(dx, dy) - radius
+			if d >= 0.5 {
+				mask[y*w+x] = 0
+			} else if d > -0.5 {
+				mask[y*w+x] = uint8(math.Round((0.5 - d) * 255))
+			}
+		}
+	}
+	return mask
+}
+
+func blitViewport(dst *image.RGBA, vpRect image.Rectangle, src *image.RGBA, offsetY int, mask []uint8, bg color.RGBA) {
+	vpW := vpRect.Dx()
+	vpH := vpRect.Dy()
+	srcH := src.Bounds().Dy()
+	if offsetY < 0 {
+		offsetY = 0
+	}
+	copyH := min(vpH, srcH-offsetY)
+	for y := 0; y < vpH; y++ {
+		dstRow := (vpRect.Min.Y + y) * dst.Stride
+		dstOff := dstRow + vpRect.Min.X*4
+		if y >= copyH {
+			// Fill remaining height below short page with calm surface color.
+			if y >= vpH-int(browserFrameRadius)-2 {
+				for x := 0; x < vpW; x++ {
+					m := mask[y*vpW+x]
+					if m == 0 {
+						continue
+					}
+					px := dstOff + x*4
+					if m == 255 {
+						dst.Pix[px] = bg.R
+						dst.Pix[px+1] = bg.G
+						dst.Pix[px+2] = bg.B
+						dst.Pix[px+3] = 255
+					} else {
+						a := uint32(m)
+						inv := 255 - a
+						dst.Pix[px] = byte((uint32(dst.Pix[px])*inv + uint32(bg.R)*a) / 255)
+						dst.Pix[px+1] = byte((uint32(dst.Pix[px+1])*inv + uint32(bg.G)*a) / 255)
+						dst.Pix[px+2] = byte((uint32(dst.Pix[px+2])*inv + uint32(bg.B)*a) / 255)
+						dst.Pix[px+3] = 255
+					}
+				}
+			} else {
+				for x := 0; x < vpW; x++ {
+					px := dstOff + x*4
+					dst.Pix[px] = bg.R
+					dst.Pix[px+1] = bg.G
+					dst.Pix[px+2] = bg.B
+					dst.Pix[px+3] = 255
+				}
+			}
+			continue
+		}
+
+		srcRow := (offsetY + y) * src.Stride
+		if y < vpH-int(browserFrameRadius)-2 {
+			copy(dst.Pix[dstOff:dstOff+vpW*4], src.Pix[srcRow:srcRow+vpW*4])
+			continue
+		}
+		// Bottom band: honor rounded corner mask.
+		for x := 0; x < vpW; x++ {
+			m := mask[y*vpW+x]
+			if m == 0 {
+				continue
+			}
+			sx := srcRow + x*4
+			px := dstOff + x*4
+			if m == 255 {
+				dst.Pix[px] = src.Pix[sx]
+				dst.Pix[px+1] = src.Pix[sx+1]
+				dst.Pix[px+2] = src.Pix[sx+2]
+				dst.Pix[px+3] = 255
+			} else {
+				a := uint32(m)
+				inv := 255 - a
+				dst.Pix[px] = byte((uint32(dst.Pix[px])*inv + uint32(src.Pix[sx])*a) / 255)
+				dst.Pix[px+1] = byte((uint32(dst.Pix[px+1])*inv + uint32(src.Pix[sx+1])*a) / 255)
+				dst.Pix[px+2] = byte((uint32(dst.Pix[px+2])*inv + uint32(src.Pix[sx+2])*a) / 255)
+				dst.Pix[px+3] = 255
+			}
+		}
+	}
+}
