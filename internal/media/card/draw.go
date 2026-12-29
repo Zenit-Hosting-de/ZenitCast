@@ -38,8 +38,67 @@ func fillRectAlpha(dst *image.RGBA, r image.Rectangle, c color.RGBA, alpha float
 	}
 }
 
+// drawRadialGlow blends a smooth atmospheric radial glow anchored at (cx, cy)
+// with cubic falloff so it fades seamlessly into the pitch-black canvas.
+func drawRadialGlow(dst *image.RGBA, cx, cy, radius float64, c color.RGBA, peakAlpha float64) {
+	if radius <= 0 || peakAlpha <= 0 {
+		return
+	}
+	b := dst.Bounds()
+	minX := max(b.Min.X, int(math.Floor(cx-radius)))
+	maxX := min(b.Max.X, int(math.Ceil(cx+radius)))
+	minY := max(b.Min.Y, int(math.Floor(cy-radius)))
+	maxY := min(b.Max.Y, int(math.Ceil(cy+radius)))
+	invR := 1.0 / radius
+	for y := minY; y < maxY; y++ {
+		dy := (float64(y) + 0.5 - cy) * invR
+		dy2 := dy * dy
+		if dy2 >= 1.0 {
+			continue
+		}
+		row := (y - b.Min.Y) * dst.Stride
+		for x := minX; x < maxX; x++ {
+			dx := (float64(x) + 0.5 - cx) * invR
+			d2 := dx*dx + dy2
+			if d2 >= 1.0 {
+				continue
+			}
+			t := 1.0 - math.Sqrt(d2)
+			a := peakAlpha * t * t * (3.0 - 2.0*t) // smoothstep falloff
+			if a <= 0.002 {
+				continue
+			}
+			inv := 1.0 - a
+			off := row + (x-b.Min.X)*4
+			dst.Pix[off] = uint8(float64(dst.Pix[off])*inv + float64(c.R)*a)
+			dst.Pix[off+1] = uint8(float64(dst.Pix[off+1])*inv + float64(c.G)*a)
+			dst.Pix[off+2] = uint8(float64(dst.Pix[off+2])*inv + float64(c.B)*a)
+			dst.Pix[off+3] = 255
+		}
+	}
+}
+
+// drawTopRightRadialGlow renders the signature @zenit.hosting top-right radial
+// crimson atmosphere (and a subtle bottom-left counterpart on tall 9:16 Reels).
+func drawTopRightRadialGlow(dst *image.RGBA, accent color.RGBA, isTall bool) {
+	b := dst.Bounds()
+	w, h := float64(b.Dx()), float64(b.Dy())
+	maxDim := max(w, h)
+	drawRadialGlow(dst, w*0.92, h*0.04, maxDim*0.66, accent, 0.24)
+	if isTall {
+		drawRadialGlow(dst, w*0.06, h*0.96, maxDim*0.50, accent, 0.12)
+	}
+}
+
+// drawHairline draws a crisp 1px horizontal divider rule.
+func drawHairline(dst *image.RGBA, x1, x2, y int, c color.RGBA) {
+	if x2 <= x1 {
+		return
+	}
+	fillRect(dst, image.Rect(x1, y, x2, y+1), c)
+}
+
 func roundedRectSDF(px, py float64, r image.Rectangle, radius float64) float64 {
-	// Center pixel coordinates relative to rectangle bounds.
 	minX := float64(r.Min.X)
 	minY := float64(r.Min.Y)
 	maxX := float64(r.Max.X)
@@ -72,7 +131,6 @@ func fillRoundedRect(dst *image.RGBA, r image.Rectangle, radius float64, c color
 		}
 		return
 	}
-	// Fast path for straight interior bands; evaluate SDF only in the 4 corners.
 	fillBand := func(band image.Rectangle) {
 		b := band.Intersect(clipped)
 		if b.Empty() {
@@ -116,7 +174,6 @@ func strokeRoundedRect(dst *image.RGBA, r image.Rectangle, radius, thickness flo
 	alpha = min(1, alpha)
 	rad := int(math.Ceil(min(radius, min(float64(r.Dx())/2.0, float64(r.Dy())/2.0))))
 	t := max(1, int(math.Ceil(thickness)))
-	// Straight border segments via fast rect fills.
 	fillEdge := func(edge image.Rectangle) {
 		b := edge.Intersect(clipped)
 		if b.Empty() {
@@ -144,7 +201,6 @@ func strokeRoundedRect(dst *image.RGBA, r image.Rectangle, radius, thickness flo
 		cb := corner.Intersect(clipped)
 		for y := cb.Min.Y; y < cb.Max.Y; y++ {
 			for x := cb.Min.X; x < cb.Max.X; x++ {
-				// Skip straight segments already filled above.
 				inTopBot := x >= r.Min.X+rad && x < r.Max.X-rad
 				inLeftRight := y >= r.Min.Y+rad && y < r.Max.Y-rad
 				if inTopBot || inLeftRight {
@@ -164,59 +220,14 @@ func strokeRoundedRect(dst *image.RGBA, r image.Rectangle, radius, thickness flo
 	}
 }
 
-// drawPanel draws a flat Dark-Tech surface panel with a crisp 1px border (no
-// gradients, no glows, no shadows).
 func drawPanel(dst *image.RGBA, r image.Rectangle, radius float64, fill, border color.RGBA) {
 	fillRoundedRect(dst, r, radius, fill, 1.0)
 	strokeRoundedRect(dst, r, radius, 1.0, border, 1.0)
 }
 
-// fillTopAccentBar draws a solid horizontal accent bar clipped cleanly inside
-// the 1px rounded border of panelRect so zero notched corner steps appear.
-func fillTopAccentBar(dst *image.RGBA, panelRect image.Rectangle, radius float64, barH int, c color.RGBA) {
-	inner := image.Rect(panelRect.Min.X+1, panelRect.Min.Y+1, panelRect.Max.X-1, panelRect.Max.Y-1)
-	if inner.Empty() || barH <= 0 {
-		return
-	}
-	innerRad := max(0, radius-1)
-	bar := image.Rect(inner.Min.X, inner.Min.Y, inner.Max.X, inner.Min.Y+barH)
-	clipped := bar.Intersect(dst.Bounds())
-	if clipped.Empty() {
-		return
-	}
-	for y := clipped.Min.Y; y < clipped.Max.Y; y++ {
-		for x := clipped.Min.X; x < clipped.Max.X; x++ {
-			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, inner, innerRad)
-			if d <= 0.5 {
-				cov := max(0, min(1, 0.5-d))
-				blendPixel(dst, x, y, c, cov)
-			}
-		}
-	}
-}
-
-// fillLeftAccentBar draws a solid vertical accent bar clipped cleanly inside
-// the 1px rounded border of panelRect so zero notched corner steps appear.
-func fillLeftAccentBar(dst *image.RGBA, panelRect image.Rectangle, radius float64, barW int, c color.RGBA) {
-	inner := image.Rect(panelRect.Min.X+1, panelRect.Min.Y+1, panelRect.Max.X-1, panelRect.Max.Y-1)
-	if inner.Empty() || barW <= 0 {
-		return
-	}
-	innerRad := max(0, radius-1)
-	bar := image.Rect(inner.Min.X, inner.Min.Y, inner.Min.X+barW, inner.Max.Y)
-	clipped := bar.Intersect(dst.Bounds())
-	if clipped.Empty() {
-		return
-	}
-	for y := clipped.Min.Y; y < clipped.Max.Y; y++ {
-		for x := clipped.Min.X; x < clipped.Max.X; x++ {
-			d := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, inner, innerRad)
-			if d <= 0.5 {
-				cov := max(0, min(1, 0.5-d))
-				blendPixel(dst, x, y, c, cov)
-			}
-		}
-	}
+func drawOutlinePill(dst *image.RGBA, r image.Rectangle, border color.RGBA) {
+	rad := float64(r.Dy()) / 2.0
+	strokeRoundedRect(dst, r, rad, 1.0, border, 1.0)
 }
 
 func fillCircle(dst *image.RGBA, cx, cy, radius float64, c color.RGBA) {
@@ -236,7 +247,6 @@ func fillCircle(dst *image.RGBA, cx, cy, radius float64, c color.RGBA) {
 }
 
 func drawDashedRoundedRect(dst *image.RGBA, r image.Rectangle, radius float64, c color.RGBA) {
-	// Crisp 1px dashed horizontal/vertical border around a pill/code box.
 	dash := 10
 	gap := 6
 	period := dash + gap
@@ -252,56 +262,6 @@ func drawDashedRoundedRect(dst *image.RGBA, r image.Rectangle, radius float64, c
 			blendPixel(dst, r.Max.X-1, y, c, 0.9)
 		}
 	}
-}
-
-// drawZenitEmblem draws a crisp anti-aliased geometric peak/Z mark inside a
-// flat bordered square tile. Zero gradients, zero blur.
-func drawZenitEmblem(dst *image.RGBA, x, y, size int, p palette) {
-	tile := image.Rect(x, y, x+size, y+size)
-	rad := float64(size) * 0.22
-	drawPanel(dst, tile, rad, p.surfaceRaised, p.border)
-
-	// Supersample the geometric peak/Z symbol on a 4x4 grid per pixel.
-	pad := float64(size) * 0.22
-	x0 := float64(x) + pad
-	y0 := float64(y) + pad
-	x1 := float64(x+size) - pad
-	y1 := float64(y+size) - pad
-	stroke := max(1.6, float64(size)*0.115)
-
-	for py := y; py < y+size; py++ {
-		for px := x; px < x+size; px++ {
-			hits := 0
-			for sy := 0; sy < 4; sy++ {
-				fy := float64(py) + 0.125 + 0.25*float64(sy)
-				for sx := 0; sx < 4; sx++ {
-					sampleX := float64(px) + 0.125 + 0.25*float64(sx)
-					dTop := distToSegment(sampleX, fy, x0, y0, x1, y0)
-					dDiag := distToSegment(sampleX, fy, x1, y0, x0, y1)
-					dBot := distToSegment(sampleX, fy, x0, y1, x1, y1)
-					if min(dTop, min(dDiag, dBot)) <= stroke/2.0 {
-						hits++
-					}
-				}
-			}
-			if hits > 0 {
-				blendPixel(dst, px, py, p.accent, float64(hits)/16.0)
-			}
-		}
-	}
-}
-
-// distToSegment computes the Euclidean distance from (px, py) to segment AB.
-func distToSegment(px, py, ax, ay, bx, by float64) float64 {
-	abx := bx - ax
-	aby := by - ay
-	lenSq := abx*abx + aby*aby
-	if lenSq == 0 {
-		return math.Hypot(px-ax, py-ay)
-	}
-	t := ((px-ax)*abx + (py-ay)*aby) / lenSq
-	t = max(0, min(1, t))
-	return math.Hypot(px-(ax+t*abx), py-(ay+t*aby))
 }
 
 func blendPixel(dst *image.RGBA, x, y int, c color.RGBA, alpha float64) {

@@ -31,21 +31,22 @@ type Theme struct {
 	McAccent      string `json:"mcAccent,omitempty"`
 }
 
-// DefaultZenitTheme returns the exact Zenit Design System tokens from zenit-ui.
+// DefaultZenitTheme returns the Zenit-Hosting social design tokens matching
+// the pitch-black radial-glow editorial system used on @zenit.hosting.
 func DefaultZenitTheme() Theme {
 	return Theme{
-		BrandName:     "Zenit Hosting",
+		BrandName:     "ZENIT-HOSTING",
 		Domain:        "zenit-hosting.de",
 		Background:    "#060608",
-		Surface:       "#0e0e11",
-		SurfaceRaised: "#15151a",
-		Border:        "#26262c",
+		Surface:       "#060608",
+		SurfaceRaised: "#0d0e12",
+		Border:        "#1e2028",
 		Accent:        "#e11d48",
-		AccentText:    "#ff2d4f",
+		AccentText:    "#ff2952",
 		OnAccent:      "#ffffff",
-		Text:          "#f2f2f3",
-		Muted:         "#9ca3af",
-		Subtle:        "#7d838f",
+		Text:          "#f5f5f7",
+		Muted:         "#9a9fa8",
+		Subtle:        "#8a8f98",
 		Success:       "#4caf50",
 		Warning:       "#f5a524",
 		Danger:        "#ff6b6b",
@@ -65,11 +66,14 @@ func ThemeFromBrandStyle(base Theme, bs *domain.BrandStyleProfile) Theme {
 	roles := bs.ColorRoles
 	if isHexColor(roles.Background) {
 		out.Background = strings.ToLower(strings.TrimSpace(roles.Background))
+		// On the full-bleed poster canvas, surface defaults to background when
+		// no separate surface role is specified.
+		if !isHexColor(roles.Surface) {
+			out.Surface = out.Background
+		}
 	}
 	if isHexColor(roles.Surface) {
 		out.Surface = strings.ToLower(strings.TrimSpace(roles.Surface))
-		// Reset derived colors when a custom surface overrides Zenit defaults
-		// so resolvePalette recomputes them appropriately for light/dark themes.
 		if !strings.EqualFold(out.Surface, DefaultZenitTheme().Surface) {
 			if strings.EqualFold(base.SurfaceRaised, DefaultZenitTheme().SurfaceRaised) || base.SurfaceRaised == "" {
 				out.SurfaceRaised = ""
@@ -160,6 +164,11 @@ type palette struct {
 	bg            color.RGBA
 	surface       color.RGBA
 	surfaceRaised color.RGBA
+	featuredFill  color.RGBA
+	featuredBdr   color.RGBA
+	tagFill       color.RGBA
+	hairline      color.RGBA
+	pillBorder    color.RGBA
 	border        color.RGBA
 	accent        color.RGBA
 	accentText    color.RGBA
@@ -180,7 +189,7 @@ type palette struct {
 func resolvePalette(t Theme) palette {
 	def := DefaultZenitTheme()
 	bg := parseHex(t.Background, parseHex(def.Background, color.RGBA{6, 6, 8, 255}))
-	surface := parseHex(t.Surface, parseHex(def.Surface, color.RGBA{14, 14, 17, 255}))
+	surface := parseHex(t.Surface, parseHex(def.Surface, color.RGBA{6, 6, 8, 255}))
 	isLight := RelativeLuminance(surface) > 0.45
 
 	var surfaceRaised, border color.RGBA
@@ -189,18 +198,18 @@ func resolvePalette(t Theme) palette {
 	} else if isLight {
 		surfaceRaised = mixRGBA(surface, color.RGBA{0, 0, 0, 255}, 0.05)
 	} else {
-		surfaceRaised = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.04)
+		surfaceRaised = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.03)
 	}
 	if isHexColor(t.Border) {
-		border = parseHex(t.Border, parseHex(def.Border, color.RGBA{38, 38, 44, 255}))
+		border = parseHex(t.Border, parseHex(def.Border, color.RGBA{30, 32, 40, 255}))
 	} else if isLight {
 		border = mixRGBA(surface, color.RGBA{0, 0, 0, 255}, 0.16)
 	} else {
-		border = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.12)
+		border = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.10)
 	}
 
 	accent := parseHex(t.Accent, parseHex(def.Accent, color.RGBA{225, 29, 72, 255}))
-	rawText := parseHex(t.Text, parseHex(def.Text, color.RGBA{242, 242, 243, 255}))
+	rawText := parseHex(t.Text, parseHex(def.Text, color.RGBA{245, 245, 247, 255}))
 	text := EnsureContrast(rawText, surface, 4.5)
 	text = EnsureContrast(text, surfaceRaised, 4.5)
 
@@ -210,10 +219,10 @@ func resolvePalette(t Theme) palette {
 	rawOnAccent := parseHex(t.OnAccent, color.RGBA{255, 255, 255, 255})
 	onAccent := EnsureContrast(rawOnAccent, accent, 4.5)
 
-	rawMuted := parseHex(t.Muted, parseHex(def.Muted, color.RGBA{156, 163, 175, 255}))
+	rawMuted := parseHex(t.Muted, parseHex(def.Muted, color.RGBA{154, 159, 168, 255}))
 	muted := EnsureContrast(rawMuted, surface, 4.5)
 
-	rawSubtle := parseHex(t.Subtle, parseHex(def.Subtle, color.RGBA{125, 131, 143, 255}))
+	rawSubtle := parseHex(t.Subtle, parseHex(def.Subtle, color.RGBA{138, 143, 152, 255}))
 	subtle := EnsureContrast(rawSubtle, surface, 4.5)
 	subtle = EnsureContrast(subtle, surfaceRaised, 4.5)
 
@@ -223,10 +232,31 @@ func resolvePalette(t Theme) palette {
 	info := EnsureContrast(parseHex(t.Info, parseHex(def.Info, color.RGBA{108, 182, 255, 255})), surface, 3.5)
 	mcAccent := EnsureContrast(parseHex(t.McAccent, parseHex(def.McAccent, color.RGBA{95, 184, 78, 255})), surface, 3.5)
 
+	var featuredFill, featuredBdr, tagFill, hairline, pillBorder color.RGBA
+	if isLight {
+		featuredFill = mixRGBA(surface, accent, 0.08)
+		featuredBdr = mixRGBA(surface, accent, 0.40)
+		tagFill = mixRGBA(surface, accent, 0.12)
+		hairline = mixRGBA(surface, color.RGBA{0, 0, 0, 255}, 0.12)
+		pillBorder = mixRGBA(surface, color.RGBA{0, 0, 0, 255}, 0.18)
+	} else {
+		featuredFill = mixRGBA(surface, accent, 0.09)
+		featuredBdr = mixRGBA(surface, accent, 0.36)
+		tagFill = mixRGBA(surface, accent, 0.14)
+		hairline = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.10)
+		pillBorder = mixRGBA(surface, color.RGBA{255, 255, 255, 255}, 0.16)
+		accentText = EnsureContrast(accentText, tagFill, 4.5)
+	}
+
 	return palette{
 		bg:            bg,
 		surface:       surface,
 		surfaceRaised: surfaceRaised,
+		featuredFill:  featuredFill,
+		featuredBdr:   featuredBdr,
+		tagFill:       tagFill,
+		hairline:      hairline,
+		pillBorder:    pillBorder,
 		border:        border,
 		accent:        accent,
 		accentText:    accentText,
@@ -294,13 +324,13 @@ func ContrastRatio(a, b color.RGBA) float64 {
 
 // EnsureContrast guarantees that the returned foreground color achieves at least
 // minRatio WCAG contrast against bg. When fg already passes, it is returned
-// untouched; otherwise it is stepped toward the higher-contrast anchor (#f2f2f3
+// untouched; otherwise it is stepped toward the higher-contrast anchor (#f5f5f7
 // or #060608) until the threshold is satisfied.
 func EnsureContrast(fg, bg color.RGBA, minRatio float64) color.RGBA {
 	if ContrastRatio(fg, bg) >= minRatio {
 		return fg
 	}
-	light := color.RGBA{R: 0xf2, G: 0xf2, B: 0xf3, A: 255}
+	light := color.RGBA{R: 0xf5, G: 0xf5, B: 0xf7, A: 255}
 	dark := color.RGBA{R: 0x06, G: 0x06, B: 0x08, A: 255}
 	anchor := light
 	if ContrastRatio(dark, bg) > ContrastRatio(light, bg) {

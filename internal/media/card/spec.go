@@ -37,37 +37,42 @@ type ChangelogEntry struct {
 	Text     string `json:"text"`
 }
 
-// SpecItem represents one hardware specification tile (e.g. CPU -> Ryzen 9 9950X).
+// SpecItem represents one hardware specification tile or pricing hairline row.
 type SpecItem struct {
-	Label string `json:"label"`
-	Value string `json:"value"`
+	Label    string `json:"label"`
+	Value    string `json:"value"`
+	Subtext  string `json:"subtext,omitempty"`
+	Featured bool   `json:"featured,omitempty"`
 }
 
 // Spec describes a deterministic social card to render.
 type Spec struct {
-	Template    string   `json:"template"`
-	AspectRatio string   `json:"aspectRatio,omitempty"`
-	Badge       string   `json:"badge,omitempty"`
-	Headline    string   `json:"headline"`
-	Subline     string   `json:"subline,omitempty"`
-	Highlights  []string `json:"highlights,omitempty"`
-	CTA         string   `json:"cta,omitempty"`
-	FooterURL   string   `json:"footerUrl,omitempty"`
-	OutputMIME  string   `json:"outputMime,omitempty"` // "image/png" or "image/jpeg"
+	Template       string   `json:"template"`
+	AspectRatio    string   `json:"aspectRatio,omitempty"`
+	Category       string   `json:"category,omitempty"`
+	Badge          string   `json:"badge,omitempty"`
+	Headline       string   `json:"headline"`
+	HeadlineAccent string   `json:"headlineAccent,omitempty"`
+	Subline        string   `json:"subline,omitempty"`
+	Highlights     []string `json:"highlights,omitempty"`
+	CTA            string   `json:"cta,omitempty"`
+	FooterURL      string   `json:"footerUrl,omitempty"`
+	OutputMIME     string   `json:"outputMime,omitempty"` // "image/png" or "image/jpeg"
 
 	// Changelog fields
 	Version       string           `json:"version,omitempty"`
 	ChangelogSlug string           `json:"changelogSlug,omitempty"`
 	Entries       []ChangelogEntry `json:"entries,omitempty"`
 
-	// Hardware fields
+	// Hardware / structured spec row fields
 	Specs    []SpecItem `json:"specs,omitempty"`
 	Location string     `json:"location,omitempty"`
 
 	// Pricing fields
-	Price     string `json:"price,omitempty"`
-	PriceUnit string `json:"priceUnit,omitempty"`
-	PriceNote string `json:"priceNote,omitempty"`
+	Price       string `json:"price,omitempty"`
+	PricePrefix string `json:"pricePrefix,omitempty"`
+	PriceUnit   string `json:"priceUnit,omitempty"`
+	PriceNote   string `json:"priceNote,omitempty"`
 
 	// Discount / promo fields
 	MetricValue string `json:"metricValue,omitempty"`
@@ -159,8 +164,10 @@ func (s *Spec) Normalize(defaultTemplate string) {
 		s.AspectRatio = "4:5"
 	}
 
+	s.Category = cleanSingleLine(s.Category, 32)
 	s.Badge = cleanSingleLine(s.Badge, 40)
 	s.Headline = cleanMultiline(s.Headline, 180)
+	s.HeadlineAccent = cleanMultiline(s.HeadlineAccent, 120)
 	s.Subline = cleanMultiline(s.Subline, 320)
 	s.CTA = cleanSingleLine(s.CTA, 48)
 	s.FooterURL = cleanSingleLine(s.FooterURL, 80)
@@ -168,8 +175,9 @@ func (s *Spec) Normalize(defaultTemplate string) {
 	s.ChangelogSlug = strings.Trim(cleanSingleLine(s.ChangelogSlug, 80), "/")
 	s.Location = cleanSingleLine(s.Location, 80)
 	s.Price = cleanSingleLine(s.Price, 36)
+	s.PricePrefix = cleanSingleLine(s.PricePrefix, 16)
 	s.PriceUnit = cleanSingleLine(s.PriceUnit, 32)
-	s.PriceNote = cleanSingleLine(s.PriceNote, 80)
+	s.PriceNote = cleanSingleLine(s.PriceNote, 96)
 	s.MetricValue = cleanSingleLine(s.MetricValue, 24)
 	s.MetricLabel = cleanSingleLine(s.MetricLabel, 60)
 	s.PromoCode = cleanSingleLine(s.PromoCode, 32)
@@ -194,19 +202,22 @@ func (s *Spec) Normalize(defaultTemplate string) {
 	if s.Badge == "" {
 		s.Badge = defaultBadge(s.Template, s.StatusKind)
 	}
+	if s.Category == "" {
+		s.Category = defaultCategory(s.Template, s.StatusKind)
+	}
 	if s.FooterURL == "" && s.Template == TemplateChangelog && s.ChangelogSlug != "" {
 		s.FooterURL = "/changelog/" + s.ChangelogSlug
 	}
 
 	if len(s.Highlights) > 0 {
-		cleaned := make([]string, 0, min(len(s.Highlights), 4))
+		cleaned := make([]string, 0, min(len(s.Highlights), 5))
 		for _, h := range s.Highlights {
 			h = cleanMultiline(h, 140)
 			if h == "" {
 				continue
 			}
 			cleaned = append(cleaned, h)
-			if len(cleaned) == 4 {
+			if len(cleaned) == 5 {
 				break
 			}
 		}
@@ -232,12 +243,18 @@ func (s *Spec) Normalize(defaultTemplate string) {
 	if len(s.Specs) > 0 {
 		cleaned := make([]SpecItem, 0, min(len(s.Specs), 6))
 		for _, it := range s.Specs {
-			lbl := cleanSingleLine(it.Label, 32)
+			lbl := cleanSingleLine(it.Label, 36)
 			val := cleanSingleLine(it.Value, 48)
+			sub := cleanSingleLine(it.Subtext, 72)
 			if lbl == "" && val == "" {
 				continue
 			}
-			cleaned = append(cleaned, SpecItem{Label: lbl, Value: val})
+			cleaned = append(cleaned, SpecItem{
+				Label:    lbl,
+				Value:    val,
+				Subtext:  sub,
+				Featured: it.Featured,
+			})
 			if len(cleaned) == 6 {
 				break
 			}
@@ -320,9 +337,9 @@ func defaultBadge(tpl, statusKind string) string {
 	case TemplateChangelog:
 		return "Changelog"
 	case TemplateHardware:
-		return "Hardware"
+		return "Unter der Haube"
 	case TemplatePricing:
-		return "Tarif"
+		return "Gameserver"
 	case TemplateDiscount:
 		return "Aktion"
 	case TemplateTip:
@@ -330,9 +347,30 @@ func defaultBadge(tpl, statusKind string) string {
 	case TemplateStatus:
 		return statusLabel(statusKind)
 	case TemplateQuote:
-		return "Zitat"
+		return "Community"
 	default:
-		return "Update"
+		return "Neuigkeiten"
+	}
+}
+
+func defaultCategory(tpl, statusKind string) string {
+	switch tpl {
+	case TemplateChangelog:
+		return "CHANGELOG"
+	case TemplateHardware:
+		return "TECHNIK"
+	case TemplatePricing:
+		return "GAMESERVER"
+	case TemplateDiscount:
+		return "AKTION"
+	case TemplateTip:
+		return "WIKI"
+	case TemplateStatus:
+		return strings.ToUpper(statusLabel(statusKind))
+	case TemplateQuote:
+		return "COMMUNITY"
+	default:
+		return "UPDATE"
 	}
 }
 
@@ -345,9 +383,7 @@ var (
 )
 
 // SpecFromPrompt builds a clean Spec from a plain-text prompt when no explicit
-// structured cardSpec is supplied. Multi-line prompts split into headline,
-// subline, and bullet highlights while extracting structured fields for
-// changelog, hardware, pricing, and discount templates.
+// structured cardSpec is supplied.
 func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 	if r := []rune(prompt); len(r) > 4000 {
 		prompt = string(r[:4000])

@@ -32,28 +32,27 @@ func StripEmojis(s string) string {
 
 func isEmojiRune(r rune) bool {
 	switch {
-	case r == '\u200D', // Zero-Width Joiner
-		r == '\u200B', // Zero-Width Space
-		r == '\uFE0E', // Text presentation selector
-		r == '\uFE0F', // Emoji presentation selector
-		r == '\u20E3': // Combining enclosing keycap
+	case r == '\u200D',
+		r == '\u200B',
+		r == '\uFE0E',
+		r == '\uFE0F',
+		r == '\u20E3':
 		return true
-	case r >= 0x1F000 && r <= 0x1FAFF: // All SMP emojis, symbols, pictographs, flags, skin tones
+	case r >= 0x1F000 && r <= 0x1FAFF:
 		return true
-	case r >= 0x2600 && r <= 0x27BF: // Miscellaneous Symbols & Dingbats
-		// Preserve check/bullet/dash-free text symbols; strip pictorial symbols.
+	case r >= 0x2600 && r <= 0x27BF:
 		return true
-	case r >= 0x2300 && r <= 0x23FF: // Misc technical emoji (watch, hourglass, etc.)
+	case r >= 0x2300 && r <= 0x23FF:
 		return true
-	case r >= 0x2B00 && r <= 0x2BFF: // Misc arrows/stars/squares
+	case r >= 0x2B00 && r <= 0x2BFF:
 		return true
-	case r >= 0x2190 && r <= 0x21FF: // Arrows often rendered as emoji
+	case r >= 0x2190 && r <= 0x21FF:
 		return true
 	case r == 0x203C || r == 0x2049 || r == 0x2122 || r == 0x2139:
 		return true
-	case r >= 0xFE00 && r <= 0xFE0F: // Variation Selectors
+	case r >= 0xFE00 && r <= 0xFE0F:
 		return true
-	case r >= 0xE0020 && r <= 0xE007F: // Tag characters
+	case r >= 0xE0020 && r <= 0xE007F:
 		return true
 	case unicode.Is(unicode.So, r) && r > 0x00FF && r != '€' && r != '™' && r != '°' && r != '§' && r != '©' && r != '®':
 		return true
@@ -67,8 +66,6 @@ func cleanSingleLine(s string, maxRunes int) string {
 	return truncateRunes(s, maxRunes)
 }
 
-// cleanMultiline strips emojis and normalizes horizontal whitespace per line
-// while preserving explicit newline breaks.
 func cleanMultiline(s string, maxRunes int) string {
 	s = StripEmojis(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -111,14 +108,10 @@ func faceDescent(face font.Face) int {
 	return face.Metrics().Descent.Ceil()
 }
 
-// centerBaseline returns the Y baseline coordinate that optically centers text
-// vertically inside [topY, bottomY].
 func centerBaseline(topY, bottomY int, face font.Face) int {
 	asc := float64(face.Metrics().Ascent) / 64.0
-	desc := float64(face.Metrics().Descent) / 64.0
 	capH := asc * 0.72
 	mid := float64(topY+bottomY) / 2.0
-	_ = desc
 	return int(mid + capH/2.0 + 0.5)
 }
 
@@ -145,9 +138,87 @@ func drawTextCentered(dst *image.RGBA, centerX, baselineY int, s string, face fo
 	drawText(dst, centerX-w/2, baselineY, s, face, col)
 }
 
-// measureTightMono measures text rendered with narrowed inter-word spaces
-// (0.28× glyph height instead of a full 0.6× monospace cell) so expressions
-// like "20 %" or "1,98 €" read crisply at large display sizes.
+// measureTrackedText measures s rendered rune-by-rune with extra pixel tracking.
+func measureTrackedText(face font.Face, s string, tracking float64) int {
+	runes := []rune(s)
+	if len(runes) == 0 {
+		return 0
+	}
+	total := 0.0
+	for i, r := range runes {
+		adv, ok := face.GlyphAdvance(r)
+		if !ok {
+			adv = fixed.I(0)
+		}
+		total += float64(adv) / 64.0
+		if i < len(runes)-1 {
+			total += tracking
+		}
+	}
+	return int(total + 0.5)
+}
+
+// drawTrackedText renders s with explicit rune letter-spacing (used for the
+// ZENIT-HOSTING wordmark, category header, and eyebrow tags).
+func drawTrackedText(dst *image.RGBA, x, baselineY int, s string, face font.Face, col color.RGBA, tracking float64) int {
+	runes := []rune(s)
+	if len(runes) == 0 {
+		return 0
+	}
+	cur := float64(x)
+	for i, r := range runes {
+		drawText(dst, int(cur+0.5), baselineY, string(r), face, col)
+		adv, ok := face.GlyphAdvance(r)
+		if ok {
+			cur += float64(adv) / 64.0
+		}
+		if i < len(runes)-1 {
+			cur += tracking
+		}
+	}
+	return int(cur - float64(x) + 0.5)
+}
+
+func drawTrackedTextRight(dst *image.RGBA, rightX, baselineY int, s string, face font.Face, col color.RGBA, tracking float64) {
+	w := measureTrackedText(face, s, tracking)
+	drawTrackedText(dst, rightX-w, baselineY, s, face, col, tracking)
+}
+
+// splitHeadlineAccent splits a headline into primary (white) and punchline
+// (crimson) parts so every card automatically carries @zenit.hosting's
+// signature two-tone headline hierarchy.
+func splitHeadlineAccent(headline, explicitAccent string) (main, accent string) {
+	main = strings.TrimSpace(headline)
+	accent = strings.TrimSpace(explicitAccent)
+	if accent != "" {
+		return main, accent
+	}
+	// Explicit newline split: last non-empty line becomes the crimson punchline.
+	if strings.Contains(main, "\n") {
+		parts := strings.Split(main, "\n")
+		var clean []string
+		for _, pt := range parts {
+			pt = strings.TrimSpace(pt)
+			if pt != "" {
+				clean = append(clean, pt)
+			}
+		}
+		if len(clean) >= 2 {
+			return strings.Join(clean[:len(clean)-1], "\n"), clean[len(clean)-1]
+		}
+	}
+	// Sentence punctuation split (". ", "? ", "! ").
+	for _, sep := range []string{". ", "? ", "! "} {
+		if idx := strings.Index(main, sep); idx > 0 {
+			tail := strings.TrimSpace(main[idx+len(sep):])
+			if tail != "" && utf8.RuneCountInString(tail) <= 44 {
+				return strings.TrimSpace(main[:idx+1]), tail
+			}
+		}
+	}
+	return main, ""
+}
+
 func measureTightMono(face font.Face, s string) int {
 	parts := strings.Split(s, " ")
 	if len(parts) <= 1 {
@@ -182,13 +253,11 @@ func drawTightMono(dst *image.RGBA, x, baselineY int, s string, face font.Face, 
 	return curX - x
 }
 
-func drawTightMonoCentered(dst *image.RGBA, centerX, baselineY int, s string, face font.Face, col color.RGBA) {
+func drawTightMonoRight(dst *image.RGBA, rightX, baselineY int, s string, face font.Face, col color.RGBA) {
 	w := measureTightMono(face, s)
-	drawTightMono(dst, centerX-w/2, baselineY, s, face, col)
+	drawTightMono(dst, rightX-w, baselineY, s, face, col)
 }
 
-// wrapText wraps text to maxWidth and maxLines, preserving explicit "\n" line
-// breaks and breaking long German compound words at "-", "–", or "/".
 func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 	if maxWidth <= 0 || maxLines <= 0 {
 		return nil
@@ -223,7 +292,6 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 				}
 				sep := " "
 				if strings.HasSuffix(cur, "-") || strings.HasSuffix(cur, "–") || strings.HasSuffix(cur, "/") {
-					// If piece came from a compound break right after hyphen/slash, don't add space.
 					if isCompoundContinuation(word, cur, piece) {
 						sep = ""
 					}
@@ -250,7 +318,6 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 		if cur != "" {
 			lines = append(lines, cur)
 			if len(lines) >= maxLines && pIdx < len(paragraphs)-1 {
-				// Check if any non-empty paragraph remains.
 				for _, rem := range paragraphs[pIdx+1:] {
 					if strings.TrimSpace(rem) != "" {
 						truncated = true
@@ -272,8 +339,6 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 	return lines
 }
 
-// isCompoundContinuation reports whether cur and piece are adjacent fragments
-// of the same compound word.
 func isCompoundContinuation(originalWord, cur, piece string) bool {
 	if piece == "" {
 		return false
@@ -281,9 +346,6 @@ func isCompoundContinuation(originalWord, cur, piece string) bool {
 	return strings.Contains(originalWord, cur+piece) || strings.HasSuffix(originalWord, piece) && strings.Contains(originalWord, "-") || strings.Contains(originalWord, "/") || strings.Contains(originalWord, "–")
 }
 
-// splitTokenIfNeeded keeps word intact if it fits in maxWidth; otherwise splits
-// German compound words after '-', '–', or '/', falling back to rune-level
-// splitting only when an individual segment still exceeds maxWidth.
 func splitTokenIfNeeded(face font.Face, word string, maxWidth int) []string {
 	if measureText(face, word) <= maxWidth {
 		return []string{word}
@@ -367,9 +429,6 @@ func forceEllipsis(face font.Face, s string, maxWidth int) string {
 	return strings.TrimRight(string(r), " -–/,.") + "…"
 }
 
-// fitFace returns a font.Face sized at startSize down to minSize so text fits
-// within maxWidth on a single line. Both bounds and iterations are capped to
-// prevent excessive font allocations.
 func fitFace(f fontLoader, text string, maxWidth int, startSize, minSize, step float64) font.Face {
 	if startSize > 256 {
 		startSize = 256

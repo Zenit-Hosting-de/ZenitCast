@@ -335,6 +335,118 @@ func TestRenderAllTemplatesAndAspectRatios(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(sampleDir, "spotlight-hybrid-4x5.png"), res.Data, 0o644)
 		}
 	}
+
+	// Render targeted @zenit.hosting Instagram v2 visual QA samples.
+	igDir := "/tmp/zenit-card-ig-v2"
+	if err := os.MkdirAll(igDir, 0o755); err == nil {
+		igSamples := map[string]Spec{
+			"zenit-flex-pricing-4x5.png": {
+				Template:       TemplatePricing,
+				AspectRatio:    "4:5",
+				Category:       "ZENIT FLEX",
+				Badge:          "Zenit Flex",
+				Headline:       "Gameserver nach Stunde.",
+				HeadlineAccent: "Mit Monatsdeckel.",
+				Subline:        "Budget-Tarif mit 3 GB RAM am Standort Nürnberg. Erster Start 60 Minuten frei.",
+				Price:          "0,038 €",
+				PriceUnit:      "/ Std.",
+				PriceNote:      "1,00 € / Monat Grundbetrag · gedeckelt bei 4,75 € / Monat",
+				Specs: []SpecItem{
+					{Label: "Grundbetrag", Value: "1,00 € / Monat"},
+					{Label: "Monatsdeckel (3 GB RAM)", Value: "4,75 € / Monat", Featured: true},
+					{Label: "RAM-Bereich", Value: "2 bis 16 GB DDR4 ECC"},
+					{Label: "Anbindung & Speicher", Value: "1 Gbit/s · NVMe"},
+				},
+				Highlights: []string{
+					"DDoS-Schutz inklusive",
+					"3 Backups (30 Tage)",
+					"Standort Nürnberg",
+				},
+				CTA: "Erster Start 60 Min. frei",
+			},
+			"zenit-flex-hardware-4x5.png": {
+				Template:       TemplateHardware,
+				AspectRatio:    "4:5",
+				Category:       "TECHNIK",
+				Badge:          "Zenit Flex",
+				Headline:       "Zahlen statt Floskeln.",
+				HeadlineAccent: "Aus Nürnberg.",
+				Subline:        "Budget-Tarif mit 3 GB RAM. Stundenweise abgerechnet mit festem Monatsdeckel.",
+				Specs: []SpecItem{
+					{Label: "Stundenpreis", Value: "0,038 € / Std.", Subtext: "Im Budget-Tarif (3 GB RAM)"},
+					{Label: "Monatsdeckel", Value: "4,75 € / Monat", Subtext: "1,00 € Grundbetrag inkl.", Featured: true},
+					{Label: "RAM (Flex)", Value: "2 bis 16 GB", Subtext: "DDR4 ECC Arbeitsspeicher"},
+					{Label: "Speicher", Value: "NVMe-SSD", Subtext: "Schnelle Ladezeiten"},
+					{Label: "Anbindung", Value: "1 Gbit/s", Subtext: "DDoS-Schutz inklusive"},
+					{Label: "Backups", Value: "3 Backups", Subtext: "30 Tage Aufbewahrung"},
+				},
+				CTA: "Link in der Bio",
+			},
+			"changelog-4x5.png": {
+				Template:       TemplateChangelog,
+				AspectRatio:    "4:5",
+				Version:        "v0.327",
+				Badge:          "Changelog",
+				Headline:       "Was sich geändert hat.",
+				HeadlineAccent: "Kurz und klar.",
+				Subline:        "Alle Neuerungen direkt im Überblick.",
+				Entries: []ChangelogEntry{
+					{Category: "Neu", Text: "Öffentliches Changelog unter zenit-hosting.de/changelog"},
+					{Category: "Verbessert", Text: "Schnellere Server-Installation und stabilere Updates"},
+					{Category: "Behoben", Text: "Filter und Datumsanzeige in der Admin-Übersicht"},
+					{Category: "Sicherheit", Text: "Striktere Token-Prüfung auf allen Integrations-Pfaden"},
+				},
+				CTA: "Weiterwischen",
+			},
+			"discount-4x5.png": {
+				Template:       TemplateDiscount,
+				AspectRatio:    "4:5",
+				Category:       "AKTION",
+				Badge:          "Aufladebonus",
+				Headline:       "Mehr Guthaben.",
+				HeadlineAccent: "Automatisch dazu.",
+				Subline:        "Bei jeder Aufladung ab 50,00 € direkt auf deinem Konto.",
+				MetricValue:    "+20 %",
+				MetricLabel:    "Bonus ab 50,00 € Aufladung",
+				Highlights:     []string{"ab 10,00 € +5 %", "ab 25,00 € +15 %", "Kein Code nötig"},
+				CTA:            "Link in der Bio",
+			},
+			"tip-4x5.png": {
+				Template:       TemplateTip,
+				AspectRatio:    "4:5",
+				Category:       "WIKI",
+				Badge:          "So geht's",
+				Headline:       "Modpacks ohne FTP.",
+				HeadlineAccent: "In drei Schritten.",
+				Subline:        "Minecraft-Server direkt im Webinterface einrichten.",
+				Highlights: []string{
+					"Loader und Version direkt im Panel auswählen",
+					"Modpack suchen und mit einem Klick installieren",
+					"Server starten und Konsole live mitlesen",
+				},
+				CTA: "Guide im Wiki",
+			},
+			"spotlight-1x1.png": {
+				Template:       TemplateSpotlight,
+				AspectRatio:    "1:1",
+				Category:       "GAMESERVER",
+				Badge:          "Nürnberg",
+				Headline:       "Eigener Gameserver.",
+				HeadlineAccent: "In Minuten online.",
+				Subline:        "Voller Zugriff auf Dateien, Mods und Konsole.",
+				Highlights: []string{
+					"DDR4 ECC und NVMe-Speicher ohne versteckte Gebühren",
+					"1 Gbit/s Anbindung und DDoS-Schutz inklusive",
+				},
+				CTA: "Spiel wählen",
+			},
+		}
+		for name, sp := range igSamples {
+			if res, err := Render(sp, theme); err == nil {
+				_ = os.WriteFile(filepath.Join(igDir, name), res.Data, 0o644)
+			}
+		}
+	}
 }
 
 func TestRenderHybridBackgroundScrim(t *testing.T) {
@@ -475,10 +587,23 @@ func TestRenderLightBrandStyleHonorsAccentAndWCAGContrast(t *testing.T) {
 	}
 
 	// Verify top accent bar uses custom blue (#2563eb), NOT Zenit crimson (#e11d48).
-	ar, ag, ab, _ := img.At(540, 50).RGBA()
-	accentPx := color.RGBA{R: uint8(ar >> 8), G: uint8(ag >> 8), B: uint8(ab >> 8), A: 255}
-	if accentPx.B <= accentPx.R {
-		t.Errorf("expected blue custom accent bar at (540,50), got %v", accentPx)
+	// On the full-bleed poster design, the eyebrow tag fill/text and wordmark hyphen carry the custom accent.
+	foundBlueAccent := false
+	for y := 70; y < 700; y += 2 {
+		for x := 70; x < 980; x += 2 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			px := color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}
+			if int(px.B)-int(px.R) > 35 {
+				foundBlueAccent = true
+				break
+			}
+		}
+		if foundBlueAccent {
+			break
+		}
+	}
+	if !foundBlueAccent {
+		t.Errorf("expected custom blue accent pixels on light theme poster card")
 	}
 
 	// Scan the body headline band for dark ink pixels (contrast >= 4.5 against white surface).
