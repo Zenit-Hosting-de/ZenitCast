@@ -3744,6 +3744,44 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return noContent(route);
     }
 
+    // Headless Chrome live capture
+    if (key === 'GET /media/browser/status') {
+      return json(route, {
+        enabled: false,
+        cdpConfigured: false,
+        authMode: 'synthetic_session',
+        siteBaseUrl: 'https://zenit-hosting.de',
+        apiBaseUrl: 'https://api.zenit-hosting.de/api/v1',
+        allowPrivate: false,
+        allowedHosts: ['zenit-hosting.de', 'api.zenit-hosting.de'],
+        maskPii: true,
+        hasSyntheticToken: false,
+        hasLoginPassword: false,
+        hasCookieHeader: false,
+      });
+    }
+    if (key === 'PUT /media/browser/credentials') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten speichern.');
+      }
+      return noContent(route);
+    }
+    if (key === 'POST /media/browser/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Browser-Tests starten.');
+      }
+      return json(route, {
+        ok: true,
+        url: String(b['url'] ?? '/flex'),
+        displayPath: 'zenit-hosting.de/flex',
+        title: 'Zenit Flex',
+        authenticated: String(b['authMode'] ?? '') === 'authenticated',
+        width: 900,
+        height: 1800,
+        durationMs: 420,
+      });
+    }
+
     // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)
     if (key === 'GET /media/google/oauth/status') {
       return json(route, state.googleOAuthStatus);

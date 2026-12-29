@@ -1078,20 +1078,34 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
       </div>
       @if (browserStatus(); as bc) {
         <z-panel padding="md">
-          <div class="app-stack">
+          <div class="app-form">
             <div class="z-cluster">
               <z-badge [status]="bc.cdpConfigured ? 'success' : 'warning'">
                 {{ bc.cdpConfigured ? 'Chrome verbunden' : 'Chrome nicht konfiguriert' }}
               </z-badge>
-              <z-badge [status]="bc.hasSyntheticToken || bc.hasLoginPassword || bc.hasCookieHeader ? 'success' : 'neutral'">
-                {{ bc.hasSyntheticToken ? 'Synthetic-Session aktiv' : bc.hasLoginPassword ? 'Login aktiv' : bc.hasCookieHeader ? 'Cookie aktiv' : 'Nur öffentlich' }}
+              <z-badge
+                [status]="
+                  bc.hasSyntheticToken || bc.hasLoginPassword || bc.hasCookieHeader
+                    ? 'success'
+                    : 'neutral'
+                "
+              >
+                {{
+                  bc.hasSyntheticToken
+                    ? 'Synthetic-Session aktiv'
+                    : bc.hasLoginPassword
+                      ? 'Login aktiv'
+                      : bc.hasCookieHeader
+                        ? 'Cookie aktiv'
+                        : 'Nur öffentlich'
+                }}
               </z-badge>
               <z-badge status="neutral">Modus: {{ bc.authMode }}</z-badge>
             </div>
-            <p class="app-hint">
+            <p class="app-text z-subtle">
               Nimmt echte mobile Seiten auf <span class="z-mono">{{ bc.siteBaseUrl }}</span> als
-              9:16-Walkthrough-Reel (<span class="z-mono">zenit-browser-reel-v1</span>) auf,
-              sowohl nicht eingeloggt als auch im eingeloggten Kundenpanel.
+              9:16-Walkthrough-Reel (<span class="z-mono">zenit-browser-reel-v1</span>) auf, sowohl
+              nicht eingeloggt als auch im eingeloggten Kundenpanel.
             </p>
             @if (isAdmin()) {
               <div class="z-cluster">
@@ -1119,21 +1133,31 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
               @if (browserTestResult(); as tr) {
                 <z-alert
                   [status]="tr.ok ? 'success' : 'danger'"
-                  [icon]="tr.ok ? 'check' : 'alert-triangle'"
+                  [icon]="tr.ok ? 'check_circle' : 'error'"
                   [title]="tr.ok ? 'Chrome-Aufruf erfolgreich' : 'Chrome-Aufruf fehlgeschlagen'"
                 >
                   @if (tr.ok) {
                     <span class="z-mono">{{ tr.displayPath }}</span>
-                    ({{ tr.authenticated ? 'eingeloggt' : 'nicht eingeloggt' }},
-                    {{ tr.width }}×{{ tr.height }} px, {{ tr.durationMs }} ms)
+                    ({{ tr.authenticated ? 'eingeloggt' : 'nicht eingeloggt' }}, {{ tr.width }}×{{
+                      tr.height
+                    }}
+                    px, {{ tr.durationMs }} ms)
                   } @else {
                     {{ tr.error }}
                   }
                 </z-alert>
               }
-              <z-disclosure label="Zugangsdaten für eingeloggte Aufnahmen">
+              <z-disclosure
+                title="Zugangsdaten für eingeloggte Aufnahmen"
+                [summary]="
+                  bc.hasSyntheticToken || bc.hasLoginPassword || bc.hasCookieHeader
+                    ? 'Hinterlegt (write-only)'
+                    : 'Nicht hinterlegt'
+                "
+              >
                 <form
-                  class="app-stack"
+                  class="app-form"
+                  novalidate
                   (submit)="$event.preventDefault(); saveBrowserCredentials()"
                 >
                   <z-field label="Synthetic-Session-Token (zst_…)" for="bc-syn-token">
