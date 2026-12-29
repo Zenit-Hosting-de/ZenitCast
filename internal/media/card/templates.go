@@ -558,9 +558,15 @@ func renderDiscount(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs f
 		y += boxH + int(m.px(30))
 	}
 	y = drawPromoCodeAndValidity(dst, m.contentX, m.contentW, y, m.bodyBottom, spec, p, fs, m, accent)
-	if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
+	if len(spec.Specs) > 0 && y+int(m.px(70)) <= m.bodyBottom {
+		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
+		if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
+			y += int(m.px(22))
+			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+		}
+	} else if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
 		y += int(m.px(16))
-		y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+		y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, false)
 	}
 	return y
 }
@@ -630,7 +636,12 @@ func renderTip(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs fontSe
 	}
 	y := drawPosterHeadline(dst, m.contentX, m.contentW, m.bodyTop, m.bodyBottom, spec, p, fs, m, accent, headBase, 3, 2)
 	y += int(m.px(36))
-	return drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, true)
+	y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, true)
+	if len(spec.Specs) > 0 && y+int(m.px(70)) <= m.bodyBottom {
+		y += int(m.px(24))
+		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
+	}
+	return y
 }
 
 // 6. STATUS: eyebrow + time window pill + two-tone headline + clean updates.
@@ -661,7 +672,14 @@ func renderSpotlight(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs 
 		headBase = 50.0
 	}
 	y := drawPosterHeadline(dst, m.contentX, m.contentW, m.bodyTop, m.bodyBottom, spec, p, fs, m, accent, headBase, 3, 3)
-	if len(spec.Highlights) > 0 && y+int(m.px(64)) <= m.bodyBottom {
+	if len(spec.Specs) > 0 && y+int(m.px(70)) <= m.bodyBottom {
+		y += int(m.px(32))
+		y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
+		if len(spec.Highlights) > 0 && y+int(m.px(56)) <= m.bodyBottom {
+			y += int(m.px(24))
+			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+		}
+	} else if len(spec.Highlights) > 0 && y+int(m.px(64)) <= m.bodyBottom {
 		y += int(m.px(36))
 		y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, true)
 	}
@@ -677,8 +695,8 @@ func renderQuote(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs font
 	}
 	qMarkFace := mustFace(fs.displayBold, m.px(110))
 	defer qMarkFace.Close()
-	drawText(dst, m.contentX-int(m.px(4)), y+int(m.px(62)), "„", qMarkFace, accent)
-	y += int(m.px(94))
+	drawText(dst, m.contentX-int(m.px(4)), y+int(m.px(54)), "„", qMarkFace, accent)
+	y += int(m.px(82))
 
 	qText := spec.QuoteText
 	if qText == "" {
@@ -728,6 +746,10 @@ func renderQuote(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs font
 			drawText(dst, m.contentX, y+faceAscent(rf), fitEllipsis(rf, spec.QuoteRole, m.contentW), rf, p.muted)
 			y += int(m.px(26))
 		}
+	}
+	if len(spec.Highlights) > 0 && y+int(m.px(58)) <= m.bodyBottom {
+		y += int(m.px(24))
+		y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
 	}
 	return y
 }

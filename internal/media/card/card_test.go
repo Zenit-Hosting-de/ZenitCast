@@ -625,3 +625,141 @@ func TestRenderLightBrandStyleHonorsAccentAndWCAGContrast(t *testing.T) {
 		t.Errorf("expected dark high-contrast text rendered on white surface (theme text clobbered?)")
 	}
 }
+
+func TestSpecFromPromptV21(t *testing.T) {
+	// URLs and hashtags stripped cleanly from lines and bullets.
+	sp := SpecFromPrompt(
+		"Zenit Flex Budget-Tarif https://zenit-hosting.de/flex #ZenitHosting #Gameserver\n- ab 0,038 € / Std.\n- Grundbetrag 1,00 € / Monat, gedeckelt bei 4,75 €\n- RAM-Bereich: 2 bis 16 GB DDR4 ECC #Flex\n- DDoS-Schutz inklusive https://zenit-hosting.de/preise",
+		"4:5",
+		"pricing",
+	)
+	if strings.Contains(sp.Headline, "http") || strings.Contains(sp.Headline, "#") {
+		t.Errorf("headline leaked URL or hashtag: %q", sp.Headline)
+	}
+	if sp.Category != "ZENIT FLEX" {
+		t.Errorf("category = %q, want ZENIT FLEX", sp.Category)
+	}
+	if sp.Price != "ab 0,038 €" || sp.PriceUnit != "/ Std." {
+		t.Errorf("price/unit = %q %q", sp.Price, sp.PriceUnit)
+	}
+	if !strings.Contains(sp.PriceNote, "Grundbetrag") {
+		t.Errorf("expected expanded PriceNote match, got %q", sp.PriceNote)
+	}
+	if len(sp.Specs) != 1 || sp.Specs[0].Label != "RAM-Bereich" || strings.Contains(sp.Specs[0].Value, "#") {
+		t.Errorf("unexpected specs: %#v", sp.Specs)
+	}
+	if len(sp.Highlights) != 1 || strings.Contains(sp.Highlights[0], "http") {
+		t.Errorf("unexpected highlights: %#v", sp.Highlights)
+	}
+
+	// Discount key:value spec extraction + category auto-detect.
+	dc := SpecFromPrompt(
+		"Aufladebonus sichern\n+20 % ab 50,00 €\n- ab 10,00 €: +5 % Bonus\n- ab 25,00 €: +15 % Bonus\n- Kein Code nötig",
+		"4:5",
+		"discount",
+	)
+	if dc.Category != "RABATTE" || len(dc.Specs) != 2 || len(dc.Highlights) != 1 {
+		t.Errorf("unexpected discount v21 spec: cat=%q specs=%#v hl=%#v", dc.Category, dc.Specs, dc.Highlights)
+	}
+
+	// Spotlight key:value spec extraction + category auto-detect.
+	sl := SpecFromPrompt(
+		"Custom Discord Bots\nVier Laufzeiten sofort startklar.\n- TypeScript: Bun\n- JavaScript: Node.js\n- Standort: Nürnberg\n- DDoS-Schutz inklusive",
+		"4:5",
+		"spotlight",
+	)
+	if sl.Category != "DISCORD BOTS" || sl.Location != "Nürnberg" || len(sl.Specs) != 2 || len(sl.Highlights) != 1 {
+		t.Errorf("unexpected spotlight v21 spec: cat=%q loc=%q specs=%#v hl=%#v", sl.Category, sl.Location, sl.Specs, sl.Highlights)
+	}
+
+	// Category auto-detect for Minecraft & Sicherheit.
+	if got := autoCategoryFromPrompt("Minecraft-Server mit PaperMC"); got != "MINECRAFT" {
+		t.Errorf("minecraft category = %q", got)
+	}
+	if got := autoCategoryFromPrompt("2FA im Konto aktivieren"); got != "SICHERHEIT" {
+		t.Errorf("security category = %q", got)
+	}
+}
+
+func TestRenderV21TemplatesWithSpecsAndHighlights(t *testing.T) {
+	theme := DefaultZenitTheme()
+	cases := []struct {
+		name string
+		spec Spec
+	}{
+		{
+			name: "discount-with-specs",
+			spec: Spec{
+				Template:       TemplateDiscount,
+				AspectRatio:    "4:5",
+				Category:       "RABATTE",
+				Badge:          "Aufladebonus",
+				Headline:       "Guthaben aufladen.",
+				HeadlineAccent: "Bonus erhalten.",
+				MetricValue:    "+20 %",
+				MetricLabel:    "Bonus ab 50,00 € Aufladung",
+				Specs: []SpecItem{
+					{Label: "ab 10,00 €", Value: "+5 % Bonus"},
+					{Label: "ab 25,00 €", Value: "+15 % Bonus"},
+					{Label: "ab 50,00 €", Value: "+20 % Bonus", Featured: true},
+				},
+				Highlights: []string{"Kein Gutscheincode nötig", "Direkt im Guthaben"},
+			},
+		},
+		{
+			name: "spotlight-with-specs",
+			spec: Spec{
+				Template:       TemplateSpotlight,
+				AspectRatio:    "4:5",
+				Category:       "DISCORD BOTS",
+				Badge:          "Bot-Hosting",
+				Headline:       "Custom Discord Bots.",
+				HeadlineAccent: "Vier Laufzeiten.",
+				Specs: []SpecItem{
+					{Label: "TypeScript / JS", Value: "Bun"},
+					{Label: "JavaScript", Value: "Node.js"},
+					{Label: "Python", Value: "Python"},
+					{Label: "Java", Value: "Java / JDA", Featured: true},
+				},
+				Highlights: []string{"NVMe & DDR4 ECC", "DDoS-Schutz inklusive"},
+			},
+		},
+		{
+			name: "tip-with-specs",
+			spec: Spec{
+				Template:    TemplateTip,
+				AspectRatio: "4:5",
+				Category:    "SICHERHEIT",
+				Badge:       "Anleitung",
+				Headline:    "Konto absichern.",
+				Highlights:  []string{"2FA aktivieren", "QR-Code scannen", "Recovery-Codes sichern"},
+				Specs:       []SpecItem{{Label: "Aufwand", Value: "unter 2 Min.", Featured: true}},
+			},
+		},
+		{
+			name: "quote-with-highlights",
+			spec: Spec{
+				Template:    TemplateQuote,
+				AspectRatio: "4:5",
+				Category:    "PRINZIP",
+				Badge:       "Zenit Hosting",
+				QuoteText:   "Echte Zahlen statt Werbeversprechen.",
+				QuoteAuthor: "Zenit Hosting",
+				QuoteRole:   "Standort Nürnberg",
+				Highlights:  []string{"DDR4 ECC & NVMe", "DDoS-Schutz inklusive"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		res, err := Render(tc.spec, theme)
+		if err != nil {
+			t.Fatalf("Render(%s): %v", tc.name, err)
+		}
+		if res.Width != 1080 || res.Height != 1350 || len(res.Data) == 0 {
+			t.Errorf("Render(%s) unexpected result: %dx%d bytes=%d", tc.name, res.Width, res.Height, len(res.Data))
+		}
+		if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
+			t.Fatalf("decode png (%s): %v", tc.name, err)
+		}
+	}
+}

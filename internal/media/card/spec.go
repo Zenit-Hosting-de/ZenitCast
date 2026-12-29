@@ -376,11 +376,60 @@ func defaultCategory(tpl, statusKind string) string {
 
 var (
 	rePromptVersion    = regexp.MustCompile(`(?i)\b(v\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)\b`)
-	rePromptPrice      = regexp.MustCompile(`(?i)\b(ab\s+)?(\d{1,5}(?:[.,]\d{1,2})?\s*€)(?:\s*(?:/|pro)\s*(monat|jahr|std\.?|stunde|woche|tag|gb))?`)
+	rePromptPrice      = regexp.MustCompile(`(?i)\b(ab\s+)?(\d{1,5}(?:[.,]\d{1,3})?\s*€)(?:\s*(?:/|pro)\s*(monat|jahr|std\.?|stunde|woche|tag|gb))?`)
 	rePromptMetric     = regexp.MustCompile(`(?i)(-?\d{1,4}(?:[.,]\d{1,2})?\s*(?:%|€))`)
 	rePromptPromoCode  = regexp.MustCompile(`(?i)\b(?:code|gutschein(?:code)?|rabattcode)\s*:?\s*([A-Z0-9][A-Z0-9_-]{2,24})\b`)
 	rePromptValidUntil = regexp.MustCompile(`(?i)\b(g(?:ü|ue)ltig\s+bis\s+[^\n,;]+|bis\s+\d{1,2}\.\d{1,2}\.\d{2,4})`)
+	rePromptURL        = regexp.MustCompile(`(?i)https?://\S+`)
+	rePromptHashtag    = regexp.MustCompile(`(?:^|\s)#[A-Za-zÄÖÜäöüß0-9_]+`)
+	reMultiSpaces      = regexp.MustCompile(`[ \t]{2,}`)
 )
+
+func stripURLsAndHashtags(s string) string {
+	s = rePromptURL.ReplaceAllString(s, " ")
+	s = rePromptHashtag.ReplaceAllString(s, " ")
+	s = reMultiSpaces.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
+func extractKeyValueSpecs(items []string, maxSpecs int) (specs []SpecItem, remaining []string, location string) {
+	for _, item := range items {
+		if k, v, ok := strings.Cut(item, ":"); ok {
+			label := strings.TrimSpace(k)
+			val := strings.TrimSpace(v)
+			if label != "" && val != "" && len([]rune(label)) <= 36 {
+				if strings.EqualFold(label, "standort") || strings.EqualFold(label, "location") {
+					location = val
+					continue
+				}
+				if len(specs) < maxSpecs {
+					specs = append(specs, SpecItem{Label: label, Value: val})
+					continue
+				}
+			}
+		}
+		remaining = append(remaining, item)
+	}
+	return specs, remaining, location
+}
+
+func autoCategoryFromPrompt(prompt string) string {
+	lower := strings.ToLower(prompt)
+	switch {
+	case strings.Contains(lower, "zenit flex"):
+		return "ZENIT FLEX"
+	case strings.Contains(lower, "minecraft"):
+		return "MINECRAFT"
+	case strings.Contains(lower, "discord"):
+		return "DISCORD BOTS"
+	case strings.Contains(lower, "2fa") || strings.Contains(lower, "ddos") || strings.Contains(lower, "sicherheit"):
+		return "SICHERHEIT"
+	case strings.Contains(lower, "aufladebonus") || strings.Contains(lower, "laufzeitrabatt") || strings.Contains(lower, "rabatt"):
+		return "RABATTE"
+	default:
+		return ""
+	}
+}
 
 // SpecFromPrompt builds a clean Spec from a plain-text prompt when no explicit
 // structured cardSpec is supplied.
@@ -404,9 +453,14 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 		}
 		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ") {
 			item := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "), "• "))
+			item = stripURLsAndHashtags(item)
 			if item != "" {
 				bullets = append(bullets, item)
 			}
+			continue
+		}
+		line = stripURLsAndHashtags(line)
+		if line == "" {
 			continue
 		}
 		contentLines = append(contentLines, line)
@@ -415,6 +469,7 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 	spec := Spec{
 		Template:    tpl,
 		AspectRatio: aspectRatio,
+		Category:    autoCategoryFromPrompt(prompt),
 	}
 	if len(contentLines) > 0 {
 		spec.Headline = contentLines[0]
@@ -438,24 +493,9 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 		}
 
 	case TemplateHardware:
-		var specs []SpecItem
-		var remaining []string
-		for _, item := range append(contentLines[min(len(contentLines), 1):], bullets...) {
-			if k, v, ok := strings.Cut(item, ":"); ok {
-				label := strings.TrimSpace(k)
-				val := strings.TrimSpace(v)
-				if label != "" && val != "" {
-					if strings.EqualFold(label, "standort") || strings.EqualFold(label, "location") {
-						spec.Location = val
-						continue
-					}
-					if len(specs) < 6 {
-						specs = append(specs, SpecItem{Label: label, Value: val})
-						continue
-					}
-				}
-			}
-			remaining = append(remaining, item)
+		specs, remaining, loc := extractKeyValueSpecs(append(contentLines[min(len(contentLines), 1):], bullets...), 6)
+		if loc != "" {
+			spec.Location = loc
 		}
 		if len(specs) > 0 {
 			spec.Specs = specs
@@ -470,7 +510,7 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 	case TemplatePricing:
 		var remainingBullets []string
 		for _, b := range bullets {
-			if spec.Price == "" {
+			if _, _, hasKV := strings.Cut(b, ":"); !hasKV && spec.Price == "" {
 				if pm := rePromptPrice.FindStringSubmatch(b); len(pm) >= 3 {
 					spec.Price = strings.TrimSpace(pm[1] + pm[2])
 					if len(pm) >= 4 && pm[3] != "" {
@@ -479,14 +519,23 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 					continue
 				}
 			}
-			if spec.PriceNote == "" {
+			if _, _, hasKV := strings.Cut(b, ":"); !hasKV && spec.PriceNote == "" {
 				lb := strings.ToLower(b)
-				if strings.Contains(lb, "mwst") || strings.Contains(lb, "kündbar") || strings.Contains(lb, "laufzeit") {
+				if strings.Contains(lb, "mwst") || strings.Contains(lb, "kündbar") || strings.Contains(lb, "laufzeit") ||
+					strings.Contains(lb, "grundbetrag") || strings.Contains(lb, "deckel") || strings.Contains(lb, "nebenzeit") ||
+					strings.Contains(lb, "teststart") || strings.Contains(lb, "frei") {
 					spec.PriceNote = b
 					continue
 				}
 			}
 			remainingBullets = append(remainingBullets, b)
+		}
+		specs, leftover, loc := extractKeyValueSpecs(remainingBullets, 5)
+		if loc != "" {
+			spec.Location = loc
+		}
+		if len(specs) > 0 {
+			spec.Specs = specs
 		}
 		if spec.Price == "" {
 			if pm := rePromptPrice.FindStringSubmatch(prompt); len(pm) >= 3 {
@@ -496,7 +545,7 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 				}
 			}
 		}
-		spec.Highlights = remainingBullets
+		spec.Highlights = leftover
 
 	case TemplateDiscount:
 		var remainingBullets []string
@@ -525,6 +574,13 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 				spec.ValidUntil = strings.TrimSpace(vm[1])
 			}
 		}
+		specs, leftover, loc := extractKeyValueSpecs(remainingBullets, 5)
+		if loc != "" {
+			spec.Location = loc
+		}
+		if len(specs) > 0 {
+			spec.Specs = specs
+		}
 		if mm := rePromptMetric.FindStringSubmatch(prompt); len(mm) > 1 {
 			spec.MetricValue = strings.TrimSpace(mm[1])
 			for _, ln := range contentLines[min(len(contentLines), 1):] {
@@ -537,7 +593,17 @@ func SpecFromPrompt(prompt, aspectRatio, templateHint string) Spec {
 				}
 			}
 		}
-		spec.Highlights = remainingBullets
+		spec.Highlights = leftover
+
+	case TemplateSpotlight:
+		specs, leftover, loc := extractKeyValueSpecs(bullets, 5)
+		if loc != "" {
+			spec.Location = loc
+		}
+		if len(specs) > 0 {
+			spec.Specs = specs
+		}
+		spec.Highlights = leftover
 
 	case TemplateQuote:
 		spec.QuoteText = spec.Headline
