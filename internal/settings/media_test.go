@@ -791,3 +791,15 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBrandStylePresetPermalinkValidation(t *testing.T) {
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+	doc := `{"brandStylePresets":[{"id":"zenit","name":"Zenit","createdAt":"2026-12-28T00:00:00Z","updatedAt":"2026-12-28T00:00:00Z","profile":{"visualStyle":"dark","colorPalette":[],"signatureHashtags":[],"doRules":[],"dontRules":[],"importedAt":"2026-12-28T00:00:00Z","topSamples":[{"id":"s1","mediaType":"image","permalink":"javascript:alert(1)"}]}}]}`
+	err := s.Validate(KeyMedia, []byte(doc))
+	if err == nil {
+		t.Fatal("expected validation error for javascript: permalink in brandStylePresets")
+	}
+	if !hasPath(err, "brandStylePresets.0.profile.topSamples.0.permalink") {
+		t.Fatalf("missing permalink error path in %v (err: %v)", fieldPaths(err), err)
+	}
+}

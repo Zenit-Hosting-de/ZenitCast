@@ -1341,6 +1341,9 @@ func (s *Server) putMediaSettings(w http.ResponseWriter, r *http.Request) {
 		if cur.BrandStyle != nil {
 			next.BrandStyle = cur.BrandStyle
 		}
+		if len(cur.BrandStylePresets) > 0 {
+			next.BrandStylePresets = cur.BrandStylePresets
+		}
 		if strings.TrimSpace(cur.Defaults.BrandVisualStyle) != "" {
 			next.Defaults.BrandVisualStyle = cur.Defaults.BrandVisualStyle
 		}

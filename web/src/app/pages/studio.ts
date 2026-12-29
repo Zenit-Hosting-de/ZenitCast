@@ -105,7 +105,15 @@ const SOURCE_LABEL: Record<string, string> = {
   ui: 'UI',
 };
 
-const MEDIA_PROVIDER_ORDER = ['gemini', 'antigravity', 'openart', 'openai', 'elevenlabs', 'custom'];
+const MEDIA_PROVIDER_ORDER = [
+  'gemini',
+  'antigravity',
+  'openart',
+  'openai',
+  'elevenlabs',
+  'social-card',
+  'custom',
+];
 
 const MEDIA_PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Google Flow (Nano Banana & Veo)',
@@ -113,6 +121,7 @@ const MEDIA_PROVIDER_LABELS: Record<string, string> = {
   openart: 'OpenArt',
   openai: 'OpenAI & Compatible',
   elevenlabs: 'ElevenLabs',
+  'social-card': 'Social-Card (Zenit)',
   custom: 'Custom / ComfyUI / Webhook',
 };
 
@@ -2626,6 +2635,7 @@ export class StudioPage implements OnInit {
     this.colorRoleErrors.set({});
     this.guideRes.reload();
     this.styleRes.reload();
+    this.presetsRes.reload();
     this.settingsRes.reload();
   }
 

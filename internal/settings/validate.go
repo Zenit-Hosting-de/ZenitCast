@@ -20,6 +20,7 @@ import (
 	"golang.org/x/text/message"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 )
 
@@ -516,87 +517,95 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 		}
 	}
 
-	if bs := c.BrandStyle; bs != nil {
-		if bs.SampleCount < 0 {
-			verr.add("brandStyle.sampleCount", "Darf nicht negativ sein.")
+	validateBrandStyleProfileSemantic("brandStyle", c.BrandStyle, verr)
+	for i := range c.BrandStylePresets {
+		validateBrandStyleProfileSemantic(fmt.Sprintf("brandStylePresets.%d.profile", i), &c.BrandStylePresets[i].Profile, verr)
+	}
+}
+
+func validateBrandStyleProfileSemantic(prefix string, bs *domain.BrandStyleProfile, verr *ValidationError) {
+	if bs == nil {
+		return
+	}
+	if bs.SampleCount < 0 {
+		verr.add(prefix+".sampleCount", "Darf nicht negativ sein.")
+	}
+	if bs.AnalyzedImages < 0 {
+		verr.add(prefix+".analyzedImages", "Darf nicht negativ sein.")
+	}
+	if len(bs.ColorPalette) > 12 {
+		verr.add(prefix+".colorPalette", "Darf höchstens 12 Einträge haben.")
+	}
+	for i, col := range bs.ColorPalette {
+		if !mediaHexColorPattern.MatchString(col) {
+			verr.add(fmt.Sprintf("%s.colorPalette.%d", prefix, i), fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", col))
 		}
-		if bs.AnalyzedImages < 0 {
-			verr.add("brandStyle.analyzedImages", "Darf nicht negativ sein.")
-		}
-		if len(bs.ColorPalette) > 12 {
-			verr.add("brandStyle.colorPalette", "Darf höchstens 12 Einträge haben.")
-		}
-		for i, col := range bs.ColorPalette {
-			if !mediaHexColorPattern.MatchString(col) {
-				verr.add(fmt.Sprintf("brandStyle.colorPalette.%d", i), fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", col))
+	}
+	if bs.ColorRoles != nil {
+		for _, role := range []struct {
+			name  string
+			value string
+		}{
+			{"background", bs.ColorRoles.Background},
+			{"surface", bs.ColorRoles.Surface},
+			{"accent", bs.ColorRoles.Accent},
+			{"text", bs.ColorRoles.Text},
+		} {
+			if role.value != "" && !mediaHexColorPattern.MatchString(role.value) {
+				verr.add(prefix+".colorRoles."+role.name, fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", role.value))
 			}
 		}
-		if bs.ColorRoles != nil {
-			for _, role := range []struct {
-				name  string
-				value string
-			}{
-				{"background", bs.ColorRoles.Background},
-				{"surface", bs.ColorRoles.Surface},
-				{"accent", bs.ColorRoles.Accent},
-				{"text", bs.ColorRoles.Text},
-			} {
-				if role.value != "" && !mediaHexColorPattern.MatchString(role.value) {
-					verr.add("brandStyle.colorRoles."+role.name, fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", role.value))
-				}
-			}
+	}
+	if len(bs.VisualElements) > 12 {
+		verr.add(prefix+".visualElements", "Darf höchstens 12 Einträge haben.")
+	}
+	if bs.VisionAnalyzedImages < 0 {
+		verr.add(prefix+".visionAnalyzedImages", "Darf nicht negativ sein.")
+	}
+	if bs.ImageCount < 0 {
+		verr.add(prefix+".imageCount", "Darf nicht negativ sein.")
+	}
+	if bs.VideoCount < 0 {
+		verr.add(prefix+".videoCount", "Darf nicht negativ sein.")
+	}
+	if bs.CarouselCount < 0 {
+		verr.add(prefix+".carouselCount", "Darf nicht negativ sein.")
+	}
+	if bs.PreferredAspectRatio != "" && !mediaAspectRatioPattern.MatchString(bs.PreferredAspectRatio) {
+		verr.add(prefix+".preferredAspectRatio", "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
+	}
+	switch bs.PreferredMediaKind {
+	case "", AutopilotMediaKindAuto, AutopilotMediaKindNone, AutopilotMediaKindImage, AutopilotMediaKindVideo, AutopilotMediaKindAudio, "carousel":
+	default:
+		verr.add(prefix+".preferredMediaKind", fmt.Sprintf("Unbekannte bevorzugte Medienart „%s“.", bs.PreferredMediaKind))
+	}
+	if len(bs.SignatureHashtags) > 30 {
+		verr.add(prefix+".signatureHashtags", "Darf höchstens 30 Einträge haben.")
+	}
+	if len(bs.DoRules) > 20 {
+		verr.add(prefix+".doRules", "Darf höchstens 20 Einträge haben.")
+	}
+	if len(bs.DontRules) > 20 {
+		verr.add(prefix+".dontRules", "Darf höchstens 20 Einträge haben.")
+	}
+	if len(bs.TopSamples) > 12 {
+		verr.add(prefix+".topSamples", "Darf höchstens 12 Einträge haben.")
+	}
+	for i, sample := range bs.TopSamples {
+		if sample.Likes < 0 {
+			verr.add(fmt.Sprintf("%s.topSamples.%d.likes", prefix, i), "Darf nicht negativ sein.")
 		}
-		if len(bs.VisualElements) > 12 {
-			verr.add("brandStyle.visualElements", "Darf höchstens 12 Einträge haben.")
+		if sample.Comments < 0 {
+			verr.add(fmt.Sprintf("%s.topSamples.%d.comments", prefix, i), "Darf nicht negativ sein.")
 		}
-		if bs.VisionAnalyzedImages < 0 {
-			verr.add("brandStyle.visionAnalyzedImages", "Darf nicht negativ sein.")
+		if sample.Permalink != "" && !isValidHTTPURL(sample.Permalink) {
+			verr.add(fmt.Sprintf("%s.topSamples.%d.permalink", prefix, i), "Muss eine gültige http- oder https-URL sein.")
 		}
-		if bs.ImageCount < 0 {
-			verr.add("brandStyle.imageCount", "Darf nicht negativ sein.")
+		if sample.AspectRatio != "" && !mediaAspectRatioPattern.MatchString(sample.AspectRatio) {
+			verr.add(fmt.Sprintf("%s.topSamples.%d.aspectRatio", prefix, i), "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
 		}
-		if bs.VideoCount < 0 {
-			verr.add("brandStyle.videoCount", "Darf nicht negativ sein.")
-		}
-		if bs.CarouselCount < 0 {
-			verr.add("brandStyle.carouselCount", "Darf nicht negativ sein.")
-		}
-		if bs.PreferredAspectRatio != "" && !mediaAspectRatioPattern.MatchString(bs.PreferredAspectRatio) {
-			verr.add("brandStyle.preferredAspectRatio", "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
-		}
-		switch bs.PreferredMediaKind {
-		case "", AutopilotMediaKindAuto, AutopilotMediaKindNone, AutopilotMediaKindImage, AutopilotMediaKindVideo, AutopilotMediaKindAudio, "carousel":
-		default:
-			verr.add("brandStyle.preferredMediaKind", fmt.Sprintf("Unbekannte bevorzugte Medienart „%s“.", bs.PreferredMediaKind))
-		}
-		if len(bs.SignatureHashtags) > 30 {
-			verr.add("brandStyle.signatureHashtags", "Darf höchstens 30 Einträge haben.")
-		}
-		if len(bs.DoRules) > 20 {
-			verr.add("brandStyle.doRules", "Darf höchstens 20 Einträge haben.")
-		}
-		if len(bs.DontRules) > 20 {
-			verr.add("brandStyle.dontRules", "Darf höchstens 20 Einträge haben.")
-		}
-		if len(bs.TopSamples) > 12 {
-			verr.add("brandStyle.topSamples", "Darf höchstens 12 Einträge haben.")
-		}
-		for i, sample := range bs.TopSamples {
-			if sample.Likes < 0 {
-				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.likes", i), "Darf nicht negativ sein.")
-			}
-			if sample.Comments < 0 {
-				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.comments", i), "Darf nicht negativ sein.")
-			}
-			if sample.Permalink != "" && !isValidHTTPURL(sample.Permalink) {
-				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.permalink", i), "Muss eine gültige http- oder https-URL sein.")
-			}
-			if sample.AspectRatio != "" && !mediaAspectRatioPattern.MatchString(sample.AspectRatio) {
-				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.aspectRatio", i), "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
-			}
-			if sample.SlideCount < 0 {
-				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.slideCount", i), "Darf nicht negativ sein.")
-			}
+		if sample.SlideCount < 0 {
+			verr.add(fmt.Sprintf("%s.topSamples.%d.slideCount", prefix, i), "Darf nicht negativ sein.")
 		}
 	}
 }
