@@ -425,9 +425,78 @@ func TestHardeningBoundsAndNilSafety(t *testing.T) {
 		t.Errorf("fitEllipsis(empty) = %q, want empty", got)
 	}
 
-	// wrapText with empty paragraphs never exceeds maxLines.
+	// wrapText with empty paragraphs never exceeds maxLines and always appends ellipsis when truncated.
 	lines := wrapText(face, "a\n\nb\n\nc\n\nd", 200, 2)
 	if len(lines) > 2 {
 		t.Errorf("wrapText exceeded maxLines=2: %#v", lines)
+	}
+	if len(lines) == 0 || !strings.HasSuffix(lines[len(lines)-1], "…") {
+		t.Errorf("expected truncated wrapText to end with ellipsis, got %#v", lines)
+	}
+}
+
+func TestRenderLightBrandStyleHonorsAccentAndWCAGContrast(t *testing.T) {
+	lightBS := &domain.BrandStyleProfile{
+		ColorRoles: &domain.BrandColorRoles{
+			Background: "#f8fafc",
+			Surface:    "#ffffff",
+			Accent:     "#2563eb", // blue accent — must NOT fall back to Zenit #ff2d4f
+			Text:       "#e2e8f0", // poor contrast on white — Render must auto-darken to dark ink
+		},
+	}
+	lightTheme := ThemeFromBrandStyle(DefaultZenitTheme(), lightBS)
+	// Confirm Render's internal withDefaults does NOT clobber cleared derived tokens.
+	wd := lightTheme.withDefaults(DefaultZenitTheme())
+	if wd.SurfaceRaised != "" || wd.Border != "" || wd.AccentText != "" || wd.OnAccent != "" {
+		t.Fatalf("withDefaults clobbered derived tokens: SurfaceRaised=%q Border=%q AccentText=%q OnAccent=%q",
+			wd.SurfaceRaised, wd.Border, wd.AccentText, wd.OnAccent)
+	}
+
+	res, err := Render(Spec{
+		Template:    TemplateSpotlight,
+		AspectRatio: "1:1",
+		Headline:    "Helles Theme Test",
+		Subline:     "Dunkler Text auf weißem Hintergrund",
+		CTA:         "Mehr erfahren",
+	}, lightTheme)
+	if err != nil {
+		t.Fatalf("Render(lightTheme): %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(res.Data))
+	if err != nil {
+		t.Fatalf("decode lightTheme png: %v", err)
+	}
+
+	// Verify frame surface is white (#ffffff).
+	fr, fg, fb, _ := img.At(120, 200).RGBA()
+	surface := color.RGBA{R: uint8(fr >> 8), G: uint8(fg >> 8), B: uint8(fb >> 8), A: 255}
+	if RelativeLuminance(surface) < 0.85 {
+		t.Fatalf("expected light card surface, got %v", surface)
+	}
+
+	// Verify top accent bar uses custom blue (#2563eb), NOT Zenit crimson (#e11d48).
+	ar, ag, ab, _ := img.At(540, 50).RGBA()
+	accentPx := color.RGBA{R: uint8(ar >> 8), G: uint8(ag >> 8), B: uint8(ab >> 8), A: 255}
+	if accentPx.B <= accentPx.R {
+		t.Errorf("expected blue custom accent bar at (540,50), got %v", accentPx)
+	}
+
+	// Scan the body headline band for dark ink pixels (contrast >= 4.5 against white surface).
+	foundDarkText := false
+	for y := 260; y < 700; y += 2 {
+		for x := 100; x < 980; x += 2 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			px := color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}
+			if ContrastRatio(px, surface) >= 4.5 && RelativeLuminance(px) < 0.2 {
+				foundDarkText = true
+				break
+			}
+		}
+		if foundDarkText {
+			break
+		}
+	}
+	if !foundDarkText {
+		t.Errorf("expected dark high-contrast text rendered on white surface (theme text clobbered?)")
 	}
 }

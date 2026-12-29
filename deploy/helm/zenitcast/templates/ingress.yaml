@@ -5,8 +5,8 @@
 {{- $ann := dict }}
 {{- /* Only for ingress-nginx (see ingress.nginxAnnotations); traefik and others get no extra annotations. */}}
 {{- if include "zenitcast.ingressNginx" . }}
-{{- /* Credential archive uploads are up to 16 MiB; the login console keeps a WebSocket open. */}}
-{{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-body-size" "17m" }}
+{{- /* Style screenshot imports accept up to 6 x 8 MiB multipart (50 MiB cap); login console keeps a WebSocket open. */}}
+{{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-body-size" "52m" }}
 {{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" }}
 {{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" }}
 {{- end }}

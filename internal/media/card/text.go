@@ -267,7 +267,7 @@ func wrapText(face font.Face, text string, maxWidth, maxLines int) []string {
 	}
 	if truncated {
 		last := len(lines) - 1
-		lines[last] = fitEllipsis(face, lines[last], maxWidth)
+		lines[last] = forceEllipsis(face, lines[last], maxWidth)
 	}
 	return lines
 }
@@ -345,6 +345,17 @@ func fitEllipsis(face font.Face, s string, maxWidth int) string {
 	}
 	if measureText(face, s) <= maxWidth {
 		return s
+	}
+	return forceEllipsis(face, s, maxWidth)
+}
+
+func forceEllipsis(face font.Face, s string, maxWidth int) string {
+	s = strings.TrimRight(s, " -–/,.")
+	if maxWidth <= 0 {
+		return ""
+	}
+	if s == "" {
+		return "…"
 	}
 	if measureText(face, s+"…") <= maxWidth {
 		return s + "…"

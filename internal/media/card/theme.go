@@ -103,16 +103,48 @@ func (t Theme) withDefaults(def Theme) Theme {
 		}
 		return fallback
 	}
+	surface := pickHex(t.Surface, def.Surface)
+	accent := pickHex(t.Accent, def.Accent)
+
+	// Only inherit derived surface/accent tokens from def when the corresponding
+	// base token still matches def; otherwise leave them empty so resolvePalette
+	// computes light/dark- and accent-appropriate contrast tokens.
+	surfaceRaised := ""
+	border := ""
+	if isHexColor(t.SurfaceRaised) {
+		surfaceRaised = strings.ToLower(strings.TrimSpace(t.SurfaceRaised))
+	} else if strings.EqualFold(surface, def.Surface) {
+		surfaceRaised = def.SurfaceRaised
+	}
+	if isHexColor(t.Border) {
+		border = strings.ToLower(strings.TrimSpace(t.Border))
+	} else if strings.EqualFold(surface, def.Surface) {
+		border = def.Border
+	}
+
+	accentText := ""
+	onAccent := ""
+	if isHexColor(t.AccentText) {
+		accentText = strings.ToLower(strings.TrimSpace(t.AccentText))
+	} else if strings.EqualFold(accent, def.Accent) {
+		accentText = def.AccentText
+	}
+	if isHexColor(t.OnAccent) {
+		onAccent = strings.ToLower(strings.TrimSpace(t.OnAccent))
+	} else if strings.EqualFold(accent, def.Accent) {
+		onAccent = def.OnAccent
+	}
+
 	return Theme{
 		BrandName:     truncateRunes(pick(t.BrandName, def.BrandName), 80),
 		Domain:        truncateRunes(pick(t.Domain, def.Domain), 120),
 		Background:    pickHex(t.Background, def.Background),
-		Surface:       pickHex(t.Surface, def.Surface),
-		SurfaceRaised: pickHex(t.SurfaceRaised, def.SurfaceRaised),
-		Border:        pickHex(t.Border, def.Border),
-		Accent:        pickHex(t.Accent, def.Accent),
-		AccentText:    pickHex(t.AccentText, def.AccentText),
-		OnAccent:      pickHex(t.OnAccent, def.OnAccent),
+		Surface:       surface,
+		SurfaceRaised: surfaceRaised,
+		Border:        border,
+		Accent:        accent,
+		AccentText:    accentText,
+		OnAccent:      onAccent,
 		Text:          pickHex(t.Text, def.Text),
 		Muted:         pickHex(t.Muted, def.Muted),
 		Subtle:        pickHex(t.Subtle, def.Subtle),

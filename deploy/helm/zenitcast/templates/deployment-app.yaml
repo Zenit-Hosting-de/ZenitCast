@@ -107,10 +107,8 @@ spec:
             - name: ZENITCAST_PUBLISH_MAX_LATENESS
               value: {{ .Values.app.publishMaxLateness | toString | quote }}
             {{- end }}
-            {{- if .Values.app.persistence.enabled }}
             - name: ZENITCAST_DATA_DIR
               value: {{ $dataDir | quote }}
-            {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:
@@ -120,28 +118,26 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.app.persistence.enabled }}
             - name: data
               mountPath: {{ $dataDir | quote }}
-            {{- end }}
-            {{- if or .Values.app.persistence.enabled $presetsCM }}
             # Extra presets; the app validates adapter configurations against them.
-            # When persistence is enabled, always mounted read-only (empty without presets)
-            # so nothing on the writable data volume can add or replace presets.
+            # Always mounted read-only (empty without presets) so nothing on the
+            # writable data volume can add or replace presets.
             - name: presets
               mountPath: {{ printf "%s/presets" $dataDir | quote }}
               readOnly: true
-            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
-        {{- if .Values.app.persistence.enabled }}
         - name: data
+          {{- if .Values.app.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ default (include "zenitcast.appDataClaimName" .) .Values.app.persistence.existingClaim | quote }}
-        {{- end }}
-        {{- if or .Values.app.persistence.enabled $presetsCM }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 512Mi
+          {{- end }}
         - name: presets
           {{- if $presetsCM }}
           configMap:
@@ -149,4 +145,3 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- end }}
