@@ -186,6 +186,15 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 			return CaptureResult{}, fmt.Errorf("%w: redirected to %s", ErrAuthRequired, displayPathForURL(curURL))
 		}
 
+		// Wait for Angular @defer / lazy chunks and skeleton loaders before cleaning overlays.
+		if waited, _ := ic.evalString(capCtx, waitForContentReadyScript); waited == "ready" || waited == "waited" {
+			select {
+			case <-capCtx.Done():
+				return CaptureResult{}, capCtx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+
 		// Hide cookie banners/chat widgets, trigger lazy images, wait briefly,
 		// and optionally mask PII inside authenticated views.
 		_, _ = ic.evalString(capCtx, cleanupDOMScript(req.MaskPII && wantAuth))
@@ -196,7 +205,8 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 		case <-time.After(350 * time.Millisecond):
 		}
 		_, _ = ic.evalString(capCtx, "window.scrollTo(0, 0); 'ok'")
-		// Re-run cleanup after hydration/scroll so late-mounted onboarding dialogs or fixed bottom bars are hidden.
+		// Re-run wait + cleanup after scroll so late-mounted @defer blocks, onboarding dialogs, or fixed bottom bars settle cleanly.
+		_, _ = ic.evalString(capCtx, waitForContentReadyScript)
 		_, _ = ic.evalString(capCtx, cleanupDOMScript(req.MaskPII && wantAuth))
 
 		var dims struct {
@@ -411,6 +421,18 @@ func displayPathForURL(rawURL string) string {
 	return out
 }
 
+const waitForContentReadyScript = `(async () => {
+	const deadline = Date.now() + 5000;
+	let waited = false;
+	while (Date.now() < deadline) {
+		const busy = document.querySelector('z-skeleton, .prf-placeholder, [aria-busy="true"], app-load-state[state="loading"]');
+		if (!busy) return waited ? 'waited' : 'ok';
+		waited = true;
+		await new Promise(r => setTimeout(r, 150));
+	}
+	return 'timeout';
+})()`
+
 const scrollLazyLoadScript = `(async () => {
 	const h = Math.min(document.documentElement ? document.documentElement.scrollHeight : 0, 2200);
 	for (let y = 0; y <= h; y += 520) {
@@ -428,19 +450,35 @@ func cleanupDOMScript(maskPII bool) string {
 		try {
 			const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 			const ibanRe = /\b[A-Z]{2}\d{2}(?:\s?\d{4}){3,5}\b/g;
+			const synthUserRe = /zenit-synthetic/gi;
 			const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
 			let node;
 			while ((node = walker.nextNode())) {
 				const t = node.nodeValue || '';
-				if (!t.includes('@') && !ibanRe.test(t)) continue;
+				const hasEmail = t.includes('@');
+				const hasSynth = /zenit-synthetic/i.test(t);
+				const hasIban = ibanRe.test(t);
 				ibanRe.lastIndex = 0;
-				if (t.includes('synthetic-check@zenit-hosting.invalid')) continue;
-				let next = t.replace(emailRe, 'demo@zenit-hosting.de').replace(ibanRe, 'DE** **** **** **** ****');
+				if (!hasEmail && !hasSynth && !hasIban) continue;
+				let next = t
+					.replace(emailRe, 'demo@zenit-hosting.de')
+					.replace(ibanRe, 'DE** **** **** **** ****')
+					.replace(synthUserRe, 'demo-kunde');
 				if (next !== t) node.nodeValue = next;
 			}
 		} catch (_) {}`
 	}
 	return fmt.Sprintf(`(() => {
+		try {
+			const emojiRe = /\p{Extended_Pictographic}\uFE0F?/gu;
+			const emojiWalker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+			let enode;
+			while ((enode = emojiWalker.nextNode())) {
+				const t = enode.nodeValue || '';
+				const next = t.replace(emojiRe, '').replace(/  +/g, ' ');
+				if (next !== t) enode.nodeValue = next;
+			}
+		} catch (_) {}
 		try {
 			if (!document.getElementById('zenitcast-capture-cleanup-style')) {
 				const style = document.createElement('style');

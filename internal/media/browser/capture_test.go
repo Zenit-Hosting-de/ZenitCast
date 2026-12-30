@@ -369,9 +369,20 @@ func TestCleanupDOMScriptHidesOnboardingAndFixedBottomBars(t *testing.T) {
 		"cs.position !== 'fixed'",
 		"rect.height <= 120",
 		"demo@zenit-hosting.de",
+		"zenit-synthetic",
+		"demo-kunde",
+		"Extended_Pictographic",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("cleanupDOMScript missing %q", want)
+		}
+	}
+	if strings.Contains(script, "synthetic-check@zenit-hosting.invalid") {
+		t.Errorf("cleanupDOMScript must not bypass masking for synthetic-check email")
+	}
+	for _, want := range []string{"z-skeleton", ".prf-placeholder", "app-load-state"} {
+		if !strings.Contains(waitForContentReadyScript, want) {
+			t.Errorf("waitForContentReadyScript missing %q", want)
 		}
 	}
 }
