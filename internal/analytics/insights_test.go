@@ -775,3 +775,107 @@ func TestAnalyzePosts_UTCBucketingSingularHashtagAndTextOnlyRecommendation(t *te
 		t.Fatalf("expected text-only recommendation branch ('reinem Text'), got:\n%s", joined)
 	}
 }
+
+func TestAnalyzePosts_ExtendedFieldsPreserveLegacyAvgScoreSort(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	fetched := now.Add(-10 * time.Minute)
+
+	// Meta has higher AvgScore (110 vs 50) but lower MedianScore (20 vs 50).
+	// Legacy AnalyzePosts MUST keep AvgScore DESC sort (meta before mastodon) while populating medians & reach.
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-3 * time.Hour),
+			MediaKind:     "video",
+			Provider:      "social-card",
+			Model:         "",
+			Hashtags:      []string{"#Alpha", "alpha"},
+			Reach:         100,
+			Likes:         10, // score 10
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			MediaKind:     "image",
+			Hashtags:      []string{"#alpha"},
+			Reach:         200,
+			Likes:         20, // score 20
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-1 * time.Hour),
+			MediaKind:     "image",
+			Hashtags:      []string{"#alpha"},
+			Reach:         900,
+			Likes:         300, // score 300
+			FetchedAt:     nil,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-4 * time.Hour),
+			MediaKind:     "image",
+			Hashtags:      []string{"#beta"},
+			Reach:         500,
+			Likes:         40,
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-5 * time.Hour),
+			MediaKind:     "image",
+			Hashtags:      []string{"#beta"},
+			Reach:         1000,
+			Likes:         50,
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-6 * time.Hour),
+			MediaKind:     "image",
+			Hashtags:      []string{"#beta"},
+			Reach:         1500,
+			Likes:         60,
+			FetchedAt:     &fetched,
+		},
+	}
+
+	report := AnalyzePosts(rows, 30, "", 10, now)
+	if len(report.ByPlatform) != 2 {
+		t.Fatalf("ByPlatform len = %d, want 2", len(report.ByPlatform))
+	}
+	if report.ByPlatform[0].Platform != "meta" || report.ByPlatform[1].Platform != "mastodon" {
+		t.Fatalf("legacy AvgScore DESC sort broken: %+v", report.ByPlatform)
+	}
+	if report.ByPlatform[0].PostsWithMetrics != 2 || report.ByPlatform[0].Reach != 1200 ||
+		report.ByPlatform[0].MedianScore != 20 || report.ByPlatform[0].MedianReach != 200 || report.ByPlatform[0].AvgReach != 400 {
+		t.Fatalf("unexpected extended ByPlatform[0]: %+v", report.ByPlatform[0])
+	}
+	if len(report.TopHashtags) != 2 || report.TopHashtags[0].Tag != "alpha" || report.TopHashtags[0].MedianScore != 20 || report.TopHashtags[0].Reach != 1200 {
+		t.Fatalf("unexpected extended TopHashtags: %+v", report.TopHashtags)
+	}
+
+	// Verify social-card empty-model video and FetchedAt on TopPosts.
+	foundMotion := false
+	for _, tp := range report.TopPosts {
+		if tp.Provider == "social-card" {
+			foundMotion = true
+			if tp.Format != "motion_reel" || tp.FormatLabel != "Motion-Reel" {
+				t.Fatalf("expected motion_reel for social-card video in AnalyzePosts, got (%q, %q)", tp.Format, tp.FormatLabel)
+			}
+			if tp.FetchedAt == nil || !tp.FetchedAt.Equal(fetched) {
+				t.Fatalf("expected FetchedAt=%v on TopPost, got %v", fetched, tp.FetchedAt)
+			}
+		}
+	}
+	if !foundMotion {
+		t.Fatal("missing social-card post in report.TopPosts")
+	}
+}

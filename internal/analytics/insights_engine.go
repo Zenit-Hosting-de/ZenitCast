@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -68,15 +70,18 @@ func insightsLocation() *time.Location {
 	return berlinLoc
 }
 
-// ClassifyFormat maps primary media kind and model into a canonical format
-// identifier and German display label.
-func ClassifyFormat(mediaKind, model string) (format, label string) {
+// ClassifyFormatWithProvider maps primary media kind, provider, and model into
+// a canonical format identifier and German display label.
+func ClassifyFormatWithProvider(mediaKind, provider, model string) (format, label string) {
 	m := strings.ToLower(strings.TrimSpace(model))
+	p := strings.ToLower(strings.TrimSpace(provider))
 	k := strings.ToLower(strings.TrimSpace(mediaKind))
 	switch {
 	case m == "zenit-browser-reel-v1":
 		return formatBrowserReel, "Live-Chrome-Reel"
 	case m == "zenit-reel-v1":
+		return formatMotionReel, "Motion-Reel"
+	case p == "social-card" && (k == "video" || k == "mux") && m == "":
 		return formatMotionReel, "Motion-Reel"
 	case k == "image":
 		return formatFeedPost, "4:5 Feed-Post"
@@ -87,6 +92,12 @@ func ClassifyFormat(mediaKind, model string) (format, label string) {
 	default:
 		return formatTextOnly, "Text-Post"
 	}
+}
+
+// ClassifyFormat maps primary media kind and model into a canonical format
+// identifier and German display label.
+func ClassifyFormat(mediaKind, model string) (format, label string) {
+	return ClassifyFormatWithProvider(mediaKind, "", model)
 }
 
 func formatLabelFor(format string) string {
@@ -115,7 +126,7 @@ func resolveRowFormat(row domain.PostMetricRow) (string, string) {
 			return f, formatLabelFor(f)
 		}
 	}
-	return ClassifyFormat(row.MediaKind, row.Model)
+	return ClassifyFormatWithProvider(row.MediaKind, row.Provider, row.Model)
 }
 
 type keywordPillarDef struct {
@@ -263,24 +274,24 @@ func matchPillarFromText(text, labelPrefix string, pillars []brand.ContentPillar
 		needle := labelPrefix + " " + strings.ToLower(pName)
 		if idx := strings.Index(lower, needle); idx >= 0 {
 			end := idx + len(needle)
-			if end >= len(lower) || isPillarDelimiter(lower[end]) {
+			if isPillarBoundaryAfter(lower[end:]) {
 				return pID, pName, true
 			}
 		}
 	}
 
 	// Generic extraction after labelPrefix.
-	idx := strings.Index(lower, labelPrefix)
-	if idx < 0 {
+	_, prefixEnd, ok := indexFoldedPrefix(trimmed, labelPrefix)
+	if !ok {
 		return "", "", false
 	}
-	rest := strings.TrimSpace(trimmed[idx+len(labelPrefix):])
+	rest := strings.TrimSpace(trimmed[prefixEnd:])
 	if rest == "" {
 		return "", "", false
 	}
 	stop := len(rest)
-	for i := 0; i < len(rest); i++ {
-		if isPillarDelimiter(rest[i]) {
+	for i, r := range rest {
+		if isPillarDelimiter(r) {
 			stop = i
 			break
 		}
@@ -299,9 +310,63 @@ func matchPillarFromText(text, labelPrefix string, pillars []brand.ContentPillar
 	return slug, extracted, true
 }
 
-func isPillarDelimiter(b byte) bool {
-	switch b {
-	case '.', ',', ';', ':', ')', ']', '|', '\n', '\r':
+func indexFoldedPrefix(s, lowerNeedle string) (start, end int, ok bool) {
+	lower := strings.ToLower(s)
+	idx := strings.Index(lower, lowerNeedle)
+	if idx < 0 {
+		return 0, 0, false
+	}
+	if len(lower) == len(s) && idx+len(lowerNeedle) <= len(s) {
+		return idx, idx + len(lowerNeedle), true
+	}
+	needleRunes := []rune(lowerNeedle)
+	if len(needleRunes) == 0 {
+		return 0, 0, true
+	}
+	for i := range s {
+		pos := i
+		matched := true
+		for _, nr := range needleRunes {
+			if pos >= len(s) {
+				matched = false
+				break
+			}
+			r, size := utf8.DecodeRuneInString(s[pos:])
+			if unicode.ToLower(r) != nr {
+				matched = false
+				break
+			}
+			pos += size
+		}
+		if matched {
+			return i, pos, true
+		}
+	}
+	return 0, 0, false
+}
+
+func isPillarBoundaryAfter(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	if isPillarDelimiter(r) {
+		return true
+	}
+	if unicode.IsSpace(r) {
+		afterSpace := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if afterSpace == "" {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(afterSpace)
+		return isPillarDelimiter(next) || next == '(' || next == '['
+	}
+	return false
+}
+
+func isPillarDelimiter(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', ')', ']', '|', '\n', '\r', '!', '?', '–', '—':
 		return true
 	default:
 		return false
@@ -312,24 +377,41 @@ func containsBoundaryPhrase(haystack, needle string) bool {
 	if needle == "" {
 		return false
 	}
-	idx := strings.Index(haystack, needle)
-	if idx < 0 {
-		return false
-	}
-	if idx > 0 {
-		prev := rune(haystack[idx-1])
-		if unicode.IsLetter(prev) || unicode.IsDigit(prev) {
+	for offset := 0; offset <= len(haystack)-len(needle); {
+		rel := strings.Index(haystack[offset:], needle)
+		if rel < 0 {
 			return false
 		}
-	}
-	end := idx + len(needle)
-	if end < len(haystack) {
-		next := rune(haystack[end])
-		if unicode.IsLetter(next) || unicode.IsDigit(next) {
-			return false
+		idx := offset + rel
+		end := idx + len(needle)
+
+		leftOK := true
+		if idx > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(haystack[:idx])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) {
+				leftOK = false
+			}
 		}
+
+		rightOK := true
+		if end < len(haystack) {
+			next, _ := utf8.DecodeRuneInString(haystack[end:])
+			if unicode.IsLetter(next) || unicode.IsDigit(next) {
+				rightOK = false
+			}
+		}
+
+		if leftOK && rightOK {
+			return true
+		}
+
+		_, step := utf8.DecodeRuneInString(haystack[idx:])
+		if step <= 0 {
+			step = 1
+		}
+		offset = idx + step
 	}
-	return true
+	return false
 }
 
 func findPillarByID(pillars []brand.ContentPillar, id string) (brand.ContentPillar, bool) {
@@ -448,6 +530,39 @@ func enrichRows(rows []domain.PostMetricRow, pillars []brand.ContentPillar) []en
 	return out
 }
 
+func hasFetchedMetrics(row domain.PostMetricRow) bool {
+	return row.FetchedAt != nil && !row.FetchedAt.IsZero()
+}
+
+func isUnfetchedZeroRow(ep enrichedPost) bool {
+	return !hasFetchedMetrics(ep.row) && ep.score == 0 && ep.denom == 0
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
+
+func maxFetchedAt(posts []enrichedPost) *time.Time {
+	var latest time.Time
+	for _, ep := range posts {
+		if !hasFetchedMetrics(ep.row) {
+			continue
+		}
+		ts := ep.row.FetchedAt.UTC()
+		if latest.IsZero() || ts.After(latest) {
+			latest = ts
+		}
+	}
+	if latest.IsZero() {
+		return nil
+	}
+	return &latest
+}
+
 func (ep enrichedPost) toTopPost() domain.TopPost {
 	return domain.TopPost{
 		PublicationID:  ep.row.PublicationID,
@@ -473,6 +588,7 @@ func (ep enrichedPost) toTopPost() domain.TopPost {
 		PillarName:     ep.pillarName,
 		Score:          ep.score,
 		EngagementRate: ep.engagementRate,
+		FetchedAt:      cloneTimePtr(ep.row.FetchedAt),
 	}
 }
 
@@ -573,18 +689,20 @@ func BuildInsightsOverview(
 	series := buildTrendSeries(currEnriched, granularity, insightsLocation())
 
 	return domain.InsightsOverview{
-		WindowDays:       windowDays,
-		Platform:         platform,
-		Timezone:         InsightsTimezone,
-		Granularity:      granularity,
-		GeneratedAt:      now,
-		SampleSize:       len(currEnriched),
-		LowSampleWarning: len(currEnriched) < minRecommendedSample,
-		Current:          currKPIs,
-		Previous:         prevKPIs,
-		Deltas:           deltas,
-		TopFormat:        topFormat,
-		Series:           series,
+		WindowDays:          windowDays,
+		Platform:            platform,
+		Timezone:            InsightsTimezone,
+		Granularity:         granularity,
+		GeneratedAt:         now,
+		SampleSize:          len(currEnriched),
+		PostsWithMetrics:    currKPIs.PostsWithMetrics,
+		LastMetricFetchedAt: maxFetchedAt(currEnriched),
+		LowSampleWarning:    len(currEnriched) < minRecommendedSample,
+		Current:             currKPIs,
+		Previous:            prevKPIs,
+		Deltas:              deltas,
+		TopFormat:           topFormat,
+		Series:              series,
 	}
 }
 
@@ -639,6 +757,8 @@ func BuildInsightsBreakdown(
 		GeneratedAt:    now,
 		ByFormat:       buildFormatPerformance(enriched),
 		ByPillar:       buildPillarPerformance(enriched),
+		ByPlatform:     buildPlatformPerformance(enriched),
+		ByHashtag:      buildHashtagPerformance(enriched),
 		Heatmap:        buildHeatmap(enriched, insightsLocation()),
 		PipelineHealth: health,
 	}
@@ -783,17 +903,40 @@ func BuildInsightsRecommendations(
 		out.Items = append(out.Items, *item)
 	}
 
-	// 5. Outlier / anomaly detection (>= 1.8x or <= 0.4x median when n >= 5).
-	if sampleSize >= minRecommendedSample {
-		scores := make([]float64, 0, sampleSize)
+	// Filter out unfetched zero-rows from anomaly and flop analysis only when
+	// at least one post in the window has fetched metrics. This preserves
+	// deterministic behavior for synthetic datasets without FetchedAt while
+	// preventing freshly published, not-yet-synced posts in production from
+	// appearing as false flop anomalies.
+	anyFetched := false
+	for _, ep := range enriched {
+		if hasFetchedMetrics(ep.row) {
+			anyFetched = true
+			break
+		}
+	}
+	evalPosts := enriched
+	if anyFetched {
+		evalPosts = make([]enrichedPost, 0, len(enriched))
 		for _, ep := range enriched {
+			if isUnfetchedZeroRow(ep) {
+				continue
+			}
+			evalPosts = append(evalPosts, ep)
+		}
+	}
+
+	// 5. Outlier / anomaly detection (>= 1.8x or <= 0.4x median when n >= 5).
+	if len(evalPosts) >= minRecommendedSample {
+		scores := make([]float64, 0, len(evalPosts))
+		for _, ep := range evalPosts {
 			scores = append(scores, ep.score)
 		}
 		med := medianFloat64(scores)
 		if med > 0 {
 			highCount, lowCount := 0, 0
 			anomalies := make([]domain.PostAnomaly, 0)
-			for _, ep := range enriched {
+			for _, ep := range evalPosts {
 				ratio := round2(ep.score / med)
 				dir := ""
 				switch {
@@ -845,8 +988,8 @@ func BuildInsightsRecommendations(
 					Severity:   "info",
 					Title:      "Ausreißer erkannt",
 					Detail:     fmt.Sprintf("%d positive Ausreißer (≥ %.1fx Median) und %d schwache Ausreißer (≤ %.1fx Median) gegenüber dem Fenster-Median %.2f.", highCount, anomalyHighRatio, lowCount, anomalyLowRatio, round2(med)),
-					Metric:     fmt.Sprintf("%d Ausreißer", len(anomalies)),
-					SampleSize: sampleSize,
+					Metric:     fmt.Sprintf("%d Ausreißer", highCount+lowCount),
+					SampleSize: len(evalPosts),
 				})
 			}
 		}
@@ -893,7 +1036,7 @@ func BuildInsightsRecommendations(
 	}
 
 	// 7. Top-5 and strictly disjoint Flop-5 posts.
-	out.TopPosts, out.FlopPosts = splitTopAndFlopPosts(enriched, topFlopLimit)
+	out.TopPosts, out.FlopPosts = splitTopAndFlopPosts(evalPosts, topFlopLimit)
 	return out
 }
 
@@ -1008,6 +1151,9 @@ func computeKPIs(posts []enrichedPost) (domain.InsightsKPIs, bool) {
 	var totalDenom int64
 	for _, ep := range posts {
 		k.Posts++
+		if hasFetchedMetrics(ep.row) {
+			k.PostsWithMetrics++
+		}
 		k.Reach = satAdd(k.Reach, ep.row.Reach)
 		k.Impressions = satAdd(k.Impressions, ep.row.Impressions)
 		k.Likes = satAdd(k.Likes, ep.row.Likes)
@@ -1271,6 +1417,160 @@ func buildPillarPerformance(posts []enrichedPost) []domain.PillarPerformance {
 		}
 		return out[i].PillarID < out[j].PillarID
 	})
+	return out
+}
+
+func collectPlatformPerformance(posts []enrichedPost) []domain.PlatformPerformance {
+	type accum struct {
+		posts            int
+		postsWithMetrics int
+		reach            int64
+		impressions      int64
+		engagements      int64
+		scores           []float64
+		rates            []float64
+		reaches          []float64
+		scoreSum         float64
+		rateSum          float64
+		reachSum         float64
+	}
+	groups := make(map[string]*accum)
+	for _, ep := range posts {
+		g, ok := groups[ep.platform]
+		if !ok {
+			g = &accum{}
+			groups[ep.platform] = g
+		}
+		g.posts++
+		if hasFetchedMetrics(ep.row) {
+			g.postsWithMetrics++
+		}
+		g.reach = satAdd(g.reach, ep.row.Reach)
+		g.impressions = satAdd(g.impressions, ep.row.Impressions)
+		g.engagements = satAdd(g.engagements, ep.engagements)
+		g.scores = append(g.scores, ep.score)
+		g.scoreSum += ep.score
+		g.reaches = append(g.reaches, float64(ep.row.Reach))
+		g.reachSum += float64(ep.row.Reach)
+		if ep.denom > 0 {
+			g.rates = append(g.rates, ep.engagementRate)
+			g.rateSum += ep.engagementRate
+		}
+	}
+
+	out := make([]domain.PlatformPerformance, 0, len(groups))
+	for platform, g := range groups {
+		out = append(out, domain.PlatformPerformance{
+			Platform:             platform,
+			Posts:                g.posts,
+			PostsWithMetrics:     g.postsWithMetrics,
+			Reach:                g.reach,
+			Impressions:          g.impressions,
+			Engagements:          g.engagements,
+			AvgScore:             round2(safeAvg(g.scoreSum, g.posts)),
+			MedianScore:          round2(medianFloat64(g.scores)),
+			AvgEngagementRate:    round4(safeAvg(g.rateSum, len(g.rates))),
+			MedianEngagementRate: round4(medianFloat64(g.rates)),
+			AvgReach:             round2(safeAvg(g.reachSum, g.posts)),
+			MedianReach:          round2(medianFloat64(g.reaches)),
+		})
+	}
+	return out
+}
+
+func buildPlatformPerformance(posts []enrichedPost) []domain.PlatformPerformance {
+	out := collectPlatformPerformance(posts)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MedianScore != out[j].MedianScore {
+			return out[i].MedianScore > out[j].MedianScore
+		}
+		if out[i].AvgScore != out[j].AvgScore {
+			return out[i].AvgScore > out[j].AvgScore
+		}
+		if out[i].Posts != out[j].Posts {
+			return out[i].Posts > out[j].Posts
+		}
+		return out[i].Platform < out[j].Platform
+	})
+	return out
+}
+
+func collectHashtagPerformance(posts []enrichedPost) []domain.HashtagPerformance {
+	type accum struct {
+		posts       int
+		impressions int64
+		reach       int64
+		engagements int64
+		scores      []float64
+		rates       []float64
+		scoreSum    float64
+		rateSum     float64
+	}
+	groups := make(map[string]*accum)
+	for _, ep := range posts {
+		seen := make(map[string]struct{}, len(ep.row.Hashtags))
+		for _, rawTag := range ep.row.Hashtags {
+			tag := normalizeHashtag(rawTag)
+			if tag == "" {
+				continue
+			}
+			if _, exists := seen[tag]; exists {
+				continue
+			}
+			seen[tag] = struct{}{}
+
+			g, ok := groups[tag]
+			if !ok {
+				g = &accum{}
+				groups[tag] = g
+			}
+			g.posts++
+			g.impressions = satAdd(g.impressions, ep.row.Impressions)
+			g.reach = satAdd(g.reach, ep.row.Reach)
+			g.engagements = satAdd(g.engagements, ep.engagements)
+			g.scores = append(g.scores, ep.score)
+			g.scoreSum += ep.score
+			if ep.denom > 0 {
+				g.rates = append(g.rates, ep.engagementRate)
+				g.rateSum += ep.engagementRate
+			}
+		}
+	}
+
+	out := make([]domain.HashtagPerformance, 0, len(groups))
+	for tag, g := range groups {
+		out = append(out, domain.HashtagPerformance{
+			Tag:                  tag,
+			Posts:                g.posts,
+			Impressions:          g.impressions,
+			Reach:                g.reach,
+			AvgScore:             round2(safeAvg(g.scoreSum, g.posts)),
+			MedianScore:          round2(medianFloat64(g.scores)),
+			TotalEngagements:     g.engagements,
+			AvgEngagementRate:    round4(safeAvg(g.rateSum, len(g.rates))),
+			MedianEngagementRate: round4(medianFloat64(g.rates)),
+		})
+	}
+	return out
+}
+
+func buildHashtagPerformance(posts []enrichedPost) []domain.HashtagPerformance {
+	out := collectHashtagPerformance(posts)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MedianScore != out[j].MedianScore {
+			return out[i].MedianScore > out[j].MedianScore
+		}
+		if out[i].AvgScore != out[j].AvgScore {
+			return out[i].AvgScore > out[j].AvgScore
+		}
+		if out[i].Posts != out[j].Posts {
+			return out[i].Posts > out[j].Posts
+		}
+		return out[i].Tag < out[j].Tag
+	})
+	if len(out) > maxInsightsHashtags {
+		out = out[:maxInsightsHashtags]
+	}
 	return out
 }
 

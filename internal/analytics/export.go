@@ -110,6 +110,7 @@ func marshalInsightsCSV(posts []domain.TopPost) ([]byte, error) {
 		"draft_id",
 		"platform",
 		"published_at",
+		"fetched_at",
 		"format",
 		"format_label",
 		"pillar_id",
@@ -140,6 +141,10 @@ func marshalInsightsCSV(posts []domain.TopPost) ([]byte, error) {
 		if !p.PublishedAt.IsZero() {
 			pubAt = p.PublishedAt.UTC().Format(time.RFC3339)
 		}
+		fetchedAt := ""
+		if p.FetchedAt != nil && !p.FetchedAt.IsZero() {
+			fetchedAt = p.FetchedAt.UTC().Format(time.RFC3339)
+		}
 		hashtags := ""
 		if len(p.Hashtags) > 0 {
 			formatted := make([]string, len(p.Hashtags))
@@ -153,6 +158,7 @@ func marshalInsightsCSV(posts []domain.TopPost) ([]byte, error) {
 			sanitizeCSVCell(p.DraftID.String()),
 			sanitizeCSVCell(p.Platform),
 			sanitizeCSVCell(pubAt),
+			sanitizeCSVCell(fetchedAt),
 			sanitizeCSVCell(p.Format),
 			sanitizeCSVCell(p.FormatLabel),
 			sanitizeCSVCell(p.PillarID),

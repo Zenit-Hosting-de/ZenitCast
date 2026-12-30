@@ -130,16 +130,6 @@ func (s *InsightsService) Report(ctx context.Context, windowDays int, platform s
 	return AnalyzePosts(rows, windowDays, platform, topLimit, now), nil
 }
 
-type scoredPost struct {
-	row            domain.PostMetricRow
-	platform       string
-	mediaKind      string
-	provider       string
-	engagements    int64
-	score          float64
-	engagementRate float64
-}
-
 type groupAccum struct {
 	posts       int
 	ratePosts   int
@@ -186,131 +176,60 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		return report
 	}
 
-	scored := make([]scoredPost, 0, len(rows))
-	platformGroups := make(map[string]*groupAccum)
+	enriched := enrichRows(rows, nil)
 	mediaGroups := make(map[string]*groupAccum)
 	providerGroups := make(map[string]*groupAccum)
-	hashtagGroups := make(map[string]*groupAccum)
 	timeGroups := make(map[timeSlotKey]*groupAccum)
 	dailyGroups := make(map[string]*groupAccum)
 
 	var totalScore float64
 
-	for _, row := range rows {
-		row = sanitizePostMetrics(row)
-		eng := postEngagements(row)
-		score := postScore(row)
-		denom := postEngagementDenominator(row)
-		rate := postEngagementRateForRow(eng, row.Reach, row.Impressions)
-		plat := normalizePlatform(row.Platform)
-		mediaKind := normalizeMediaKind(row.MediaKind)
-		provider := strings.TrimSpace(row.Provider)
-
+	for _, ep := range enriched {
 		report.TotalPosts++
-		report.TotalImpressions = satAdd(report.TotalImpressions, row.Impressions)
-		report.TotalEngagements = satAdd(report.TotalEngagements, eng)
-		totalScore += score
+		report.TotalImpressions = satAdd(report.TotalImpressions, ep.row.Impressions)
+		report.TotalEngagements = satAdd(report.TotalEngagements, ep.engagements)
+		totalScore += ep.score
 
-		scored = append(scored, scoredPost{
-			row:            row,
-			platform:       plat,
-			mediaKind:      mediaKind,
-			provider:       provider,
-			engagements:    eng,
-			score:          score,
-			engagementRate: rate,
-		})
+		addGroup(mediaGroups, ep.mediaKind, ep.row.Impressions, ep.denom, ep.engagements, ep.score, ep.engagementRate)
 
-		addGroup(platformGroups, plat, row.Impressions, denom, eng, score, rate)
-		addGroup(mediaGroups, mediaKind, row.Impressions, denom, eng, score, rate)
-
-		if provider != "" {
-			addGroup(providerGroups, provider, row.Impressions, denom, eng, score, rate)
+		if ep.provider != "" {
+			addGroup(providerGroups, ep.provider, ep.row.Impressions, ep.denom, ep.engagements, ep.score, ep.engagementRate)
 		}
 
-		// Deduplicate normalized hashtags per post so repeated tags don't inflate counts.
-		seenTags := make(map[string]struct{}, len(row.Hashtags))
-		for _, rawTag := range row.Hashtags {
-			tag := normalizeHashtag(rawTag)
-			if tag == "" {
-				continue
-			}
-			if _, exists := seenTags[tag]; exists {
-				continue
-			}
-			seenTags[tag] = struct{}{}
-			addGroup(hashtagGroups, tag, row.Impressions, denom, eng, score, rate)
-		}
-
-		if !row.PublishedAt.IsZero() {
-			ts := row.PublishedAt.UTC()
+		if !ep.row.PublishedAt.IsZero() {
+			ts := ep.row.PublishedAt.UTC()
 			slot := timeSlotKey{weekday: int(ts.Weekday()), hour: ts.Hour()}
-			addGroup(timeGroups, slot, row.Impressions, denom, eng, score, rate)
+			addGroup(timeGroups, slot, ep.row.Impressions, ep.denom, ep.engagements, ep.score, ep.engagementRate)
 
 			dayKey := ts.Format("2006-01-02")
-			addGroup(dailyGroups, dayKey, row.Impressions, denom, eng, score, rate)
+			addGroup(dailyGroups, dayKey, ep.row.Impressions, ep.denom, ep.engagements, ep.score, ep.engagementRate)
 		}
 	}
 
 	report.AvgScore = round2(safeAvg(totalScore, report.TotalPosts))
 
 	// TopPosts: Score desc, PublishedAt desc, PublicationID asc.
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].score != scored[j].score {
-			return scored[i].score > scored[j].score
+	topOrdered := make([]enrichedPost, len(enriched))
+	copy(topOrdered, enriched)
+	sort.Slice(topOrdered, func(i, j int) bool {
+		if topOrdered[i].score != topOrdered[j].score {
+			return topOrdered[i].score > topOrdered[j].score
 		}
-		if !scored[i].row.PublishedAt.Equal(scored[j].row.PublishedAt) {
-			return scored[i].row.PublishedAt.After(scored[j].row.PublishedAt)
+		if !topOrdered[i].row.PublishedAt.Equal(topOrdered[j].row.PublishedAt) {
+			return topOrdered[i].row.PublishedAt.After(topOrdered[j].row.PublishedAt)
 		}
-		return scored[i].row.PublicationID.String() < scored[j].row.PublicationID.String()
+		return topOrdered[i].row.PublicationID.String() < topOrdered[j].row.PublicationID.String()
 	})
-	if topLimit < len(scored) {
-		scored = scored[:topLimit]
+	if topLimit < len(topOrdered) {
+		topOrdered = topOrdered[:topLimit]
 	}
-	report.TopPosts = make([]domain.TopPost, 0, len(scored))
-	for _, sp := range scored {
-		tags := cleanHashtagSlice(sp.row.Hashtags)
-		format, formatLabel := resolveRowFormat(sp.row)
-		pillarID, pillarName := ClassifyPillar(sp.row, nil)
-		report.TopPosts = append(report.TopPosts, domain.TopPost{
-			PublicationID:  sp.row.PublicationID,
-			DraftID:        sp.row.DraftID,
-			Platform:       sp.platform,
-			ExternalURL:    sp.row.ExternalURL,
-			PublishedAt:    sp.row.PublishedAt,
-			TextSnippet:    truncateSnippet(sp.row.Text, maxInsightsSnippetRunes),
-			MediaKind:      sp.mediaKind,
-			Provider:       sp.provider,
-			Model:          sp.row.Model,
-			Hashtags:       tags,
-			Impressions:    sp.row.Impressions,
-			Reach:          sp.row.Reach,
-			Likes:          sp.row.Likes,
-			Shares:         sp.row.Shares,
-			Comments:       sp.row.Comments,
-			Clicks:         sp.row.Clicks,
-			Saves:          sp.row.Saves,
-			Format:         format,
-			FormatLabel:    formatLabel,
-			PillarID:       pillarID,
-			PillarName:     pillarName,
-			Score:          sp.score,
-			EngagementRate: sp.engagementRate,
-		})
+	report.TopPosts = make([]domain.TopPost, 0, len(topOrdered))
+	for _, ep := range topOrdered {
+		report.TopPosts = append(report.TopPosts, ep.toTopPost())
 	}
 
-	// ByPlatform: AvgScore desc, Posts desc, Platform asc.
-	report.ByPlatform = make([]domain.PlatformPerformance, 0, len(platformGroups))
-	for k, g := range platformGroups {
-		report.ByPlatform = append(report.ByPlatform, domain.PlatformPerformance{
-			Platform:          k,
-			Posts:             g.posts,
-			Impressions:       g.impressions,
-			Engagements:       g.engagements,
-			AvgScore:          round2(safeAvg(g.scoreSum, g.posts)),
-			AvgEngagementRate: round4(safeAvg(g.rateSum, g.ratePosts)),
-		})
-	}
+	// ByPlatform: AvgScore desc, Posts desc, Platform asc (legacy sort preserved).
+	report.ByPlatform = collectPlatformPerformance(enriched)
 	sort.Slice(report.ByPlatform, func(i, j int) bool {
 		if report.ByPlatform[i].AvgScore != report.ByPlatform[j].AvgScore {
 			return report.ByPlatform[i].AvgScore > report.ByPlatform[j].AvgScore
@@ -364,16 +283,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		return report.ByProvider[i].Provider < report.ByProvider[j].Provider
 	})
 
-	// TopHashtags: AvgScore desc, Posts desc, Tag asc (top 20).
-	report.TopHashtags = make([]domain.HashtagPerformance, 0, len(hashtagGroups))
-	for k, g := range hashtagGroups {
-		report.TopHashtags = append(report.TopHashtags, domain.HashtagPerformance{
-			Tag:              k,
-			Posts:            g.posts,
-			AvgScore:         round2(safeAvg(g.scoreSum, g.posts)),
-			TotalEngagements: g.engagements,
-		})
-	}
+	// TopHashtags: AvgScore desc, Posts desc, Tag asc (top 20, legacy sort preserved).
+	report.TopHashtags = collectHashtagPerformance(enriched)
 	sort.Slice(report.TopHashtags, func(i, j int) bool {
 		if report.TopHashtags[i].AvgScore != report.TopHashtags[j].AvgScore {
 			return report.TopHashtags[i].AvgScore > report.TopHashtags[j].AvgScore
