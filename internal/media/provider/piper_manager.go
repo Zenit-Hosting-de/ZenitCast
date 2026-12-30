@@ -31,10 +31,11 @@ const (
 	defaultPiperReleaseBaseURL = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2"
 	defaultPiperVoiceBaseURL   = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 
-	piperBinaryFileAMD64 = "piper_linux_x86_64.tar.gz"
-	piperBinarySizeAMD64 = int64(26460462)
-	piperBinaryFileARM64 = "piper_linux_aarch64.tar.gz"
-	piperBinarySizeARM64 = int64(26004717)
+	piperBinaryFileAMD64   = "piper_linux_x86_64.tar.gz"
+	piperBinarySizeAMD64   = int64(26460462)
+	piperBinarySHA256AMD64 = "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992"
+	piperBinaryFileARM64   = "piper_linux_aarch64.tar.gz"
+	piperBinarySizeARM64   = int64(26004717)
 
 	piperDownloadTimeout   = 10 * time.Minute
 	maxBinaryTarballBytes  = int64(100 << 20)
@@ -516,23 +517,24 @@ func (m *PiperManager) runSingleflight(ctx context.Context, key string, fn func(
 	}
 }
 
-func (m *PiperManager) releaseBinarySpec() (rawURL string, expectedSize int64, enforceExactSize bool, err error) {
+func (m *PiperManager) releaseBinarySpec() (rawURL string, expectedSize int64, expectedSHA string, enforceExact bool, err error) {
 	var fileName string
 	switch m.arch {
 	case "amd64":
 		fileName = piperBinaryFileAMD64
 		expectedSize = piperBinarySizeAMD64
+		expectedSHA = piperBinarySHA256AMD64
 	case "arm64":
 		fileName = piperBinaryFileARM64
 		expectedSize = piperBinarySizeARM64
 	default:
-		return "", 0, false, fmt.Errorf("%w: unsupported piper architecture %q (supported: amd64, arm64)", ErrNotSupported, m.arch)
+		return "", 0, "", false, fmt.Errorf("%w: unsupported piper architecture %q (supported: amd64, arm64)", ErrNotSupported, m.arch)
 	}
 
 	if m.releaseBaseURL != "" {
-		return m.releaseBaseURL + "/" + fileName, 0, false, nil
+		return m.releaseBaseURL + "/" + fileName, 0, "", false, nil
 	}
-	return defaultPiperReleaseBaseURL + "/" + fileName, expectedSize, true, nil
+	return defaultPiperReleaseBaseURL + "/" + fileName, expectedSize, expectedSHA, true, nil
 }
 
 func (m *PiperManager) resolveVoiceURL(origURL string) string {
@@ -546,7 +548,7 @@ func (m *PiperManager) resolveVoiceURL(origURL string) string {
 }
 
 func (m *PiperManager) installBinary(ctx context.Context) error {
-	rawURL, expectedSize, enforceExactSize, err := m.releaseBinarySpec()
+	rawURL, expectedSize, expectedSHA, enforceExactSize, err := m.releaseBinarySpec()
 	if err != nil {
 		return err
 	}
@@ -572,7 +574,7 @@ func (m *PiperManager) installBinary(ctx context.Context) error {
 		"url", rawURL,
 	)
 
-	n, _, err := m.downloadToFile(ctx, rawURL, tarPath, maxBinaryTarballBytes, expectedSize, enforceExactSize, false)
+	n, gotSHA, err := m.downloadToFile(ctx, rawURL, tarPath, maxBinaryTarballBytes, expectedSize, enforceExactSize, expectedSHA != "")
 	if err != nil {
 		return fmt.Errorf("download piper binary: %w", err)
 	}
@@ -581,6 +583,9 @@ func (m *PiperManager) installBinary(ctx context.Context) error {
 	}
 	if enforceExactSize && n != expectedSize {
 		return fmt.Errorf("%w: piper archive size mismatch (got %d bytes, want %d)", ErrInvalidResponse, n, expectedSize)
+	}
+	if expectedSHA != "" && subtle.ConstantTimeCompare([]byte(gotSHA), []byte(expectedSHA)) != 1 {
+		return fmt.Errorf("%w: piper archive SHA-256 mismatch (got %s, want %s)", ErrInvalidResponse, gotSHA, expectedSHA)
 	}
 
 	extractDir := filepath.Join(stageDir, "extract")
@@ -949,7 +954,7 @@ func safeExtractTarGz(tarGzPath, destRoot string) error {
 				return err
 			}
 
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if hdr.Size < 0 || hdr.Size > maxTarExtractBytes {
 				return fmt.Errorf("%w: tar file %q size %d exceeds limit", ErrInvalidResponse, hdr.Name, hdr.Size)
 			}

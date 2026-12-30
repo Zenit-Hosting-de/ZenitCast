@@ -1290,6 +1290,14 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	req.VoiceProvider = strings.TrimSpace(req.VoiceProvider)
 	req.VoiceoverScript = strings.TrimSpace(req.VoiceoverScript)
 	req.ReelAudioMode = strings.TrimSpace(req.ReelAudioMode)
+	// Never allow untrusted callers to pass an arbitrary server filesystem path to ffmpeg.
+	if len(req.Params) > 0 {
+		if _, hasVOPath := req.Params["voiceoverPath"]; hasVOPath {
+			cleaned := cloneParamsMap(req.Params)
+			delete(cleaned, "voiceoverPath")
+			req.Params = cleaned
+		}
+	}
 
 	muxOnly := req.Kind == domain.MediaKindVideo && req.MuxWithVideo && req.Prompt == "" && req.SourceAssetID != nil && req.AttachAudioAssetID != nil
 	if req.Prompt == "" && !muxOnly {
@@ -1700,6 +1708,8 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 		}
 		if isSocialCardVideoRequest(req, cfg) {
 			params := cloneParamsMap(vr.Params)
+			// Never allow untrusted params to inject a local filesystem path into ffmpeg.
+			delete(params, "voiceoverPath")
 			rawMode := strings.TrimSpace(req.ReelAudioMode)
 			if rawMode == "" {
 				if existing, ok := params["reelAudioMode"].(string); ok {
@@ -1709,8 +1719,7 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			if rawMode == "" {
 				rawMode = strings.TrimSpace(cfg.Defaults.ReelAudioMode)
 			}
-			voPath, _ := params["voiceoverPath"].(string)
-			params["reelAudioMode"] = normalizeSocialCardReelAudioMode(rawMode, strings.TrimSpace(voPath) != "")
+			params["reelAudioMode"] = normalizeSocialCardReelAudioMode(rawMode, false)
 			vr.Params = params
 		}
 		if req.SourceAssetID != nil {

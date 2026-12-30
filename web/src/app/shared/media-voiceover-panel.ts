@@ -250,7 +250,7 @@ export class MediaVoiceoverPanel {
   });
 
   protected readonly submitAriaLabel = computed(
-    () => `Stimme hinzufügen oder neu vertonen für Video ${this.assetId()}`,
+    () => `Stimme hinzufügen / Neu vertonen für Video ${this.assetId()}`,
   );
 
   constructor() {

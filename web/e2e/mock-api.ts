@@ -1272,7 +1272,7 @@ function initialState(options: MockOptions): MockState {
     piperStatus: {
       installed: true,
       binaryPath: '/data/tools/piper/piper/piper',
-      arch: 'linux/amd64',
+      arch: 'amd64',
       defaultVoiceId: 'de_DE-thorsten-high',
       installing: false,
       voices: [

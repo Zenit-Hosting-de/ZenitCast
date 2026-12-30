@@ -559,6 +559,10 @@ func (s *Server) generateMedia(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("kind", "Wähle image, video oder audio."))
 		return
 	}
+	if strings.ContainsRune(in.VoiceoverScript, '\x00') || utf8.RuneCountInString(in.VoiceoverScript) > maxVoiceoverScriptRunes {
+		s.fail(w, r, invalid("voiceoverScript", "Das Voiceover-Skript ist ungültig oder zu lang (max. 1200 Zeichen)."))
+		return
+	}
 	// Empty prompt is forwarded to svc.Generate (required for mux-only video+audio jobs).
 	res, err := svc.Generate(r.Context(), draftID, in, auth.Actor(r.Context()))
 	if err != nil {
@@ -1030,6 +1034,8 @@ func (s *Server) installMediaPiper(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "conflict", "Eine Piper-Installation läuft bereits.", nil)
 		case errors.Is(err, media.ErrInvalidMedia):
 			writeErr(w, http.StatusBadRequest, "invalid_media", "Die gewählte Piper-Stimme ist ungültig.", nil)
+		case errors.Is(err, provider.ErrInvalidResponse) && strings.Contains(strings.ToLower(err.Error()), "unknown piper voice"):
+			writeErr(w, http.StatusBadRequest, "invalid_voice", "Die gewählte Piper-Stimme ist nicht im Katalog.", nil)
 		case errors.Is(err, provider.ErrNotSupported):
 			writeErr(w, http.StatusUnprocessableEntity, "not_supported", "Piper TTS wird auf dieser Plattform nicht unterstützt.", nil)
 		case errors.Is(err, provider.ErrNotConfigured):
@@ -1089,6 +1095,10 @@ func (s *Server) previewMediaPiper(w http.ResponseWriter, r *http.Request) {
 
 	audioBytes, mimeType, err := svc.PreviewPiperVoice(ctx, text, voiceID)
 	if err != nil {
+		if errors.Is(err, provider.ErrInvalidResponse) && strings.Contains(strings.ToLower(err.Error()), "unknown piper voice") {
+			writeErr(w, http.StatusBadRequest, "invalid_voice", "Die gewählte Piper-Stimme ist nicht im Katalog.", nil)
+			return
+		}
 		s.mediaFail(w, r, err)
 		return
 	}
@@ -1170,12 +1180,7 @@ func (s *Server) addMediaVoiceover(w http.ResponseWriter, r *http.Request) {
 	}
 	asset, err := svc.AddVoiceoverToAsset(ctx, assetID, req, actor)
 	if err != nil {
-		switch {
-		case errors.Is(err, media.ErrFFmpegUnavailable):
-			writeErr(w, http.StatusServiceUnavailable, "ffmpeg_unavailable", "ffmpeg ist auf dem Server nicht verfügbar.", nil)
-		default:
-			s.mediaFail(w, r, err)
-		}
+		s.mediaFail(w, r, err)
 		return
 	}
 	targetID := asset.ID.String()

@@ -555,7 +555,7 @@ func TestAddMediaVoiceoverValidationAuditAndErrorMapping(t *testing.T) {
 		assertErrorCode(t, rec, http.StatusUnprocessableEntity, "invalid")
 	}
 
-	// 5. Error status mapping: 404, 503 ffmpeg_unavailable, 422 not_configured, 400 invalid_media.
+	// 5. Error status mapping: 404, 422 ffmpeg_unavailable, 422 not_configured, 400 invalid_media.
 	for _, tc := range []struct {
 		name       string
 		err        error
@@ -563,7 +563,7 @@ func TestAddMediaVoiceoverValidationAuditAndErrorMapping(t *testing.T) {
 		wantCode   string
 	}{
 		{"not_found", store.ErrNotFound, http.StatusNotFound, "not_found"},
-		{"ffmpeg_unavailable", media.ErrFFmpegUnavailable, http.StatusServiceUnavailable, "ffmpeg_unavailable"},
+		{"ffmpeg_unavailable", media.ErrFFmpegUnavailable, http.StatusUnprocessableEntity, "ffmpeg_unavailable"},
 		{"not_configured", provider.ErrNotConfigured, http.StatusUnprocessableEntity, "not_configured"},
 		{"invalid_media", media.ErrInvalidMedia, http.StatusBadRequest, "invalid_media"},
 	} {

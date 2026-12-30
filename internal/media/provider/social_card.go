@@ -294,22 +294,14 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 
 func reelOptionsFromParams(params map[string]any) card.ReelOptions {
 	rawMode := strings.ToLower(paramString(params, "reelAudioMode"))
-	voiceoverPath := paramString(params, "voiceoverPath")
 
 	var audioOpts card.ReelAudioOptions
 	switch rawMode {
 	case string(card.ReelAudioAmbient):
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioAmbient}
-	case string(card.ReelAudioVoiceover):
-		if voiceoverPath != "" {
-			audioOpts = card.ReelAudioOptions{
-				Mode:          card.ReelAudioVoiceover,
-				VoiceoverPath: voiceoverPath,
-			}
-		} else {
-			audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
-		}
-	case "", string(card.ReelAudioSilent), "silence":
+	case string(card.ReelAudioVoiceover), "", string(card.ReelAudioSilent), "silence":
+		// Inline voiceover muxing runs via Service's MuxVoiceover after video render;
+		// untrusted params["voiceoverPath"] is intentionally ignored to prevent local file inclusion.
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
 	default:
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}

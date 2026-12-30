@@ -1320,10 +1320,6 @@ export interface GoogleFlowRequest {
   durationSeconds?: number;
   generateAudio?: boolean;
   referenceAssetId?: string;
-  voiceoverScript?: string;
-  voiceProvider?: string;
-  voiceId?: string;
-  reelAudioMode?: ReelAudioMode;
 }
 
 export interface GoogleFlowResult {

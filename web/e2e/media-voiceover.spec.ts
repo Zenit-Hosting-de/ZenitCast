@@ -43,7 +43,7 @@ test.describe('Deutsches Voiceover & Piper TTS (Desktop 1440px)', () => {
     await expect(piperSection.locator('audio')).toBeVisible();
 
     const piperCard = page.locator('z-panel', {
-      has: page.getByRole('heading', { level: 3, name: /Piper/i }),
+      has: page.getByRole('heading', { level: 3, name: /Piper \(Lokale KI-Stimme DE\)/i }),
     });
     await expect(piperCard).toBeVisible();
     await expect(piperCard.getByText(/Lokal \(kein API-Key nötig\)/i)).toBeVisible();

@@ -936,57 +936,6 @@ function formatFileSize(bytes: number): string {
               </div>
 
               <div class="z-cluster">
-                <z-toggle
-                  [checked]="flowVoiceoverEnabled()"
-                  ariaLabelledby="ms-flow-voiceover-label"
-                  (checkedChange)="flowVoiceoverEnabled.set($event)"
-                />
-                <span id="ms-flow-voiceover-label">Deutsches Voiceover hinzufügen (optional)</span>
-              </div>
-
-              @if (flowVoiceoverEnabled()) {
-                <z-field
-                  label="Voiceover-Skript (Deutsch)"
-                  for="ms-flow-voiceover-script"
-                  hint="Sprechtext für das Reel-Voiceover (empfohlen: 25–38 Wörter für 12–15 s)."
-                >
-                  <textarea
-                    zInput
-                    id="ms-flow-voiceover-script"
-                    rows="3"
-                    [value]="flowVoiceoverScript()"
-                    (input)="flowVoiceoverScript.set($any($event.target).value)"
-                  ></textarea>
-                </z-field>
-
-                @if (voiceProviderId()) {
-                  <z-field
-                    label="Voiceover-Stimme"
-                    for="ms-flow-voice"
-                    [hint]="voicesLoadingHint()"
-                  >
-                    <z-select>
-                      <select
-                        id="ms-flow-voice"
-                        [value]="flowVoiceId()"
-                        (change)="flowVoiceId.set($any($event.target).value)"
-                      >
-                        <option value="" [selected]="!flowVoiceId()">Standardstimme</option>
-                        @for (v of voiceList(); track v.id) {
-                          <option [value]="v.id" [selected]="flowVoiceId() === v.id">
-                            {{ v.name }}
-                            @if (v.language) {
-                              ({{ v.language }})
-                            }
-                          </option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                }
-              }
-
-              <div class="z-cluster">
                 <button
                   zBtn="primary"
                   type="button"
@@ -2159,9 +2108,6 @@ export class MediaStudio {
   protected readonly flowDurationSeconds = signal(6);
   protected readonly flowReferenceAssetId = signal('');
   protected readonly flowGenerateAudio = signal(true);
-  protected readonly flowVoiceoverEnabled = signal(false);
-  protected readonly flowVoiceoverScript = signal('');
-  protected readonly flowVoiceId = signal('');
   protected readonly startingFlow = signal(false);
 
   // Optional audio section — collapsed and disabled by default!
@@ -2554,7 +2500,6 @@ export class MediaStudio {
     const needsVoices =
       (mode === 'audio' && this.audioMode() === 'tts') ||
       (mode === 'video' && this.audioEnabled() && this.audioMode() === 'tts') ||
-      (mode === 'google-flow' && this.flowVoiceoverEnabled()) ||
       this.voiceoverPanelActivated();
     if (!needsVoices) {
       return undefined;
@@ -2695,7 +2640,6 @@ export class MediaStudio {
         this.altDrafts.set({});
         this.muxAudioSelections.set({});
         this.voiceoverScript.set('');
-        this.flowVoiceoverScript.set('');
         this.voiceoverFeedback.set({});
         this.failedImageIds.set(new Set());
         this.uploadFeedback.set(null);
@@ -3076,15 +3020,6 @@ export class MediaStudio {
       generateAudio: this.flowGenerateAudio(),
       referenceAssetId: validRefId,
     };
-    if (this.flowVoiceoverEnabled()) {
-      const flowScript = this.flowVoiceoverScript().trim();
-      if (flowScript) {
-        req.voiceoverScript = flowScript;
-      }
-      if (this.flowVoiceId()) {
-        req.voiceId = this.flowVoiceId();
-      }
-    }
     const reqDraftId = this.draftId();
     this.startingFlow.set(true);
     try {

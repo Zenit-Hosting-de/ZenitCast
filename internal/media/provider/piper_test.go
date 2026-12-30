@@ -84,13 +84,13 @@ func buildTestTarGz(t *testing.T, entries []tarTestEntry) []byte {
 			Size:     int64(len(e.body)),
 			Linkname: e.linkname,
 		}
-		if e.typeflag != tar.TypeReg && e.typeflag != tar.TypeRegA {
+		if e.typeflag != tar.TypeReg {
 			hdr.Size = 0
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatalf("write tar header %q: %v", e.name, err)
 		}
-		if len(e.body) > 0 && (e.typeflag == tar.TypeReg || e.typeflag == tar.TypeRegA) {
+		if len(e.body) > 0 && e.typeflag == tar.TypeReg {
 			if _, err := tw.Write(e.body); err != nil {
 				t.Fatalf("write tar body %q: %v", e.name, err)
 			}
