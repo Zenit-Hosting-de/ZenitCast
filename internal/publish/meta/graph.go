@@ -47,6 +47,7 @@ const (
 	codePageRateLimit     = 32
 	codeAccessToken       = 190
 	codeCustomRateLimit   = 613
+	codeAliasNotFound     = 803
 	codeTooManyCalls      = 341
 	codeBUCRateLimitFirst = 80001
 	codeBUCRateLimitLast  = 80014
@@ -66,7 +67,9 @@ func statusFor(e graphError, orig int) int {
 		return http.StatusUnauthorized
 	case e.Code == codePermission || (e.Code >= 200 && e.Code <= 299):
 		return http.StatusForbidden
-	case e.Code == codeParam && e.Subcode == codeObjectMissing:
+	case e.Code == codeAliasNotFound ||
+		(e.Code == codeParam && (e.Subcode == codeObjectMissing ||
+			(e.Subcode == 0 && strings.Contains(strings.ToLower(e.Message), "does not exist")))):
 		return http.StatusNotFound
 	case e.IsTransient || e.Code == codeUnknown || e.Code == codeService:
 		return http.StatusServiceUnavailable
@@ -150,7 +153,11 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func setUsageRetryAfter(resp *http.Response) {
-	if resp.Header == nil || resp.Header.Get("Retry-After") != "" {
+	if resp.Header == nil {
+		return
+	}
+	ra := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if ra != "" && ra != "0" {
 		return
 	}
 	if d := usageRetryAfter(resp.Header); d > 0 {

@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -498,6 +499,9 @@ func TestPublishBotForumThreadWithTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if res.ExternalID != "600000000000000006:"+testMsgID {
+		t.Fatalf("unexpected ExternalID %q, want %q", res.ExternalID, "600000000000000006:"+testMsgID)
+	}
 	if res.URL != "https://discord.com/channels/"+testGuildID+"/600000000000000006/"+testMsgID {
 		t.Fatalf("unexpected url %q", res.URL)
 	}
@@ -509,6 +513,22 @@ func TestPublishBotForumThreadWithTags(t *testing.T) {
 	tags, _ := got["applied_tags"].([]any)
 	if len(tags) != 2 || tags[0] != "500000000000000001" || tags[1] != "500000000000000002" {
 		t.Fatalf("applied_tags=%v", got["applied_tags"])
+	}
+
+	// When forum starter message ID equals thread ID, ExternalID stays plain msgID.
+	cSame, accSame := setupBot(t, Settings{
+		GuildID:     testGuildID,
+		ChannelID:   testChannelID,
+		ChannelType: ChannelTypeForum,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testMsgID + `"}`))
+	})
+	resSame, err := cSame.Publish(context.Background(), accSame, publish.PostContent{Text: "Same ID"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resSame.ExternalID != testMsgID {
+		t.Fatalf("unexpected ExternalID %q, want %q", resSame.ExternalID, testMsgID)
 	}
 }
 
@@ -898,6 +918,32 @@ func TestResolveBotHonorsUseGlobalBotOverStaleToken(t *testing.T) {
 	noResolver := New(Options{})
 	if _, _, _, err := noResolver.resolveBot(context.Background(), publish.Account{Credentials: creds}); publish.ErrorCode(err) != publish.CodeInvalidAccount {
 		t.Fatalf("expected CodeInvalidAccount when UseGlobalBot=true without resolver, got %v", err)
+	}
+
+	// Resolver errors are classified as *publish.Error without leaking secrets or raw internal errors.
+	errResolver := New(Options{
+		GlobalBotToken: func(context.Context) (string, error) {
+			return "", errors.New("vault decrypt failed: Bot SUPER-SECRET-RAW-TOKEN")
+		},
+	})
+	for _, tc := range []struct {
+		name  string
+		creds Credentials
+	}{
+		{"UseGlobalBot true", Credentials{Mode: ModeBot, UseGlobalBot: true}},
+		{"empty BotToken fallback", Credentials{Mode: ModeBot}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(tc.creds)
+			_, _, _, err := errResolver.resolveBot(context.Background(), publish.Account{Credentials: raw})
+			var pe *publish.Error
+			if !errors.As(err, &pe) || pe.Code != publish.CodeServer || !publish.IsTransient(err) {
+				t.Fatalf("got err=%v, want transient *publish.Error with CodeServer", err)
+			}
+			if strings.Contains(err.Error(), "SUPER-SECRET-RAW-TOKEN") || strings.Contains(err.Error(), "vault decrypt") {
+				t.Fatalf("raw resolver error leaked: %v", err)
+			}
+		})
 	}
 }
 

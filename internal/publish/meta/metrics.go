@@ -7,28 +7,32 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
-// FetchMetrics reads engagement numbers. External IDs of the form
-// "{page-id}_{post-id}" are Facebook Page posts, plain numeric IDs Instagram
-// media. Insights that are not permitted (missing permission, metric not
-// available for the post) are skipped; transient insight errors are
-// returned so the caller retries.
+// FetchMetrics reads engagement numbers. Plain numeric IDs on an Instagram
+// account are fetched as Instagram media; all other IDs (including
+// "{page-id}_{post-id}" and plain numeric Facebook media/video IDs on Page
+// accounts) are fetched as Facebook Page posts. Insights that are not
+// permitted (missing permission, metric not available for the post) are
+// skipped; transient insight errors and 401 auth errors are returned so the
+// caller retries or flags the account.
 func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
 	s, err := c.session(ctx, acc)
 	if err != nil {
 		return nil, err
 	}
+	externalID = strings.TrimSpace(externalID)
 	if !postIDRe.MatchString(externalID) {
 		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Beitrags-ID.", nil)
 	}
-	if strings.Contains(externalID, "_") {
-		return c.pageMetrics(ctx, s, externalID)
+	if s.settings.Target == TargetInstagram && !strings.Contains(externalID, "_") {
+		return c.instagramMetrics(ctx, s, externalID)
 	}
-	return c.instagramMetrics(ctx, s, externalID)
+	return c.pageMetrics(ctx, s, externalID)
 }
 
 // Meta replaced impressions by views (Facebook post_impressions by
@@ -134,6 +138,12 @@ func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) 
 		return nil, err
 	}
 	for k, v := range ins {
+		if k == "saved" {
+			if v >= 0 {
+				raw["saved"] = v
+			}
+			continue
+		}
 		raw[k] = v
 	}
 	if v, ok := ins["views"]; ok {
@@ -153,20 +163,12 @@ func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) 
 	return m, nil
 }
 
-// insights reads GET /{id}/insights?metric=…. Permanent errors (missing
-// permission, unsupported metric) yield no values; transient ones are
-// returned.
-func (c *Connector) insights(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
-	out := map[string]int64{}
-	filtered := make([]string, 0, len(metrics))
-	for _, m := range metrics {
-		if t := strings.TrimSpace(m); t != "" {
-			filtered = append(filtered, t)
-		}
-	}
-	if len(filtered) == 0 {
-		return out, nil
-	}
+func isFatalInsightsError(err error) bool {
+	var pe *publish.Error
+	return publish.IsTransient(err) || (errors.As(err, &pe) && pe.Status == http.StatusUnauthorized)
+}
+
+func (c *Connector) fetchInsightsBatch(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
 	var resp struct {
 		Data []struct {
 			Name   string `json:"name"`
@@ -178,14 +180,11 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 			} `json:"total_value"`
 		} `json:"data"`
 	}
-	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(filtered, ",")}})
+	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}})
 	if _, err := c.do(ctx, gc, &resp); err != nil {
-		var pe *publish.Error
-		if publish.IsTransient(err) || (errors.As(err, &pe) && pe.Status == http.StatusUnauthorized) {
-			return nil, err
-		}
-		return out, nil
+		return nil, err
 	}
+	out := make(map[string]int64, len(resp.Data))
 	for _, d := range resp.Data {
 		if d.Name == "" {
 			continue
@@ -201,6 +200,76 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 				out[d.Name] = n
 				break
 			}
+		}
+	}
+	return out, nil
+}
+
+// insights reads GET /{id}/insights?metric=…. Permanent errors (missing
+// permission, unsupported metric) yield no values; transient ones and 401
+// auth errors are returned. When a multi-metric batch fails with CodeRejected
+// (HTTP 400), it retries once without "saved" (if present) and falls back to
+// per-metric requests if the batch is still rejected.
+func (c *Connector) insights(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	filtered := make([]string, 0, len(metrics))
+	for _, m := range metrics {
+		if t := strings.TrimSpace(m); t != "" {
+			filtered = append(filtered, t)
+		}
+	}
+	if len(filtered) == 0 {
+		return out, nil
+	}
+	res, err := c.fetchInsightsBatch(ctx, s, id, filtered)
+	if err == nil {
+		return res, nil
+	}
+	if isFatalInsightsError(err) {
+		return nil, err
+	}
+	if publish.ErrorCode(err) != publish.CodeRejected || len(filtered) <= 1 {
+		return out, nil
+	}
+
+	var skippedSingle string
+	if slices.Contains(filtered, "saved") {
+		withoutSaved := make([]string, 0, len(filtered)-1)
+		for _, m := range filtered {
+			if m != "saved" {
+				withoutSaved = append(withoutSaved, m)
+			}
+		}
+		if len(withoutSaved) > 0 {
+			res, retryErr := c.fetchInsightsBatch(ctx, s, id, withoutSaved)
+			if retryErr == nil {
+				return res, nil
+			}
+			if isFatalInsightsError(retryErr) {
+				return nil, retryErr
+			}
+			if publish.ErrorCode(retryErr) != publish.CodeRejected {
+				return out, nil
+			}
+			if len(withoutSaved) == 1 {
+				skippedSingle = withoutSaved[0]
+			}
+		}
+	}
+
+	for _, m := range filtered {
+		if m == skippedSingle {
+			continue
+		}
+		singleRes, singleErr := c.fetchInsightsBatch(ctx, s, id, []string{m})
+		if singleErr != nil {
+			if isFatalInsightsError(singleErr) {
+				return nil, singleErr
+			}
+			continue
+		}
+		for k, v := range singleRes {
+			out[k] = v
 		}
 	}
 	return out, nil

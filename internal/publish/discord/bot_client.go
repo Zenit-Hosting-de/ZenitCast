@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -46,6 +48,66 @@ type BotClient struct {
 	allowAnyHost bool
 }
 
+type globalRateLimitKey struct{}
+
+type globalRateLimitState struct {
+	global atomic.Bool
+}
+
+type botRateLimitTransport struct {
+	base         http.RoundTripper
+	maxBodyBytes int64
+}
+
+func (t botRateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		return resp, err
+	}
+	state, ok := req.Context().Value(globalRateLimitKey{}).(*globalRateLimitState)
+	if !ok || state == nil {
+		return resp, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-RateLimit-Global")), "true") {
+		state.global.Store(true)
+		return resp, nil
+	}
+	if resp.Body == nil {
+		return resp, nil
+	}
+	limit := t.maxBodyBytes
+	if limit <= 0 {
+		limit = 1 << 20
+	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	_ = resp.Body.Close()
+	if rerr != nil {
+		resp.Body = http.NoBody
+		return resp, nil
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	var rl struct {
+		Global bool `json:"global"`
+	}
+	if json.Unmarshal(body, &rl) == nil && rl.Global {
+		state.global.Store(true)
+	}
+	return resp, nil
+}
+
+func wrapBotHTTP(h *publish.HTTP) *publish.HTTP {
+	opts := h.Options()
+	if _, already := opts.Transport.(botRateLimitTransport); already {
+		return h
+	}
+	base := opts.Transport
+	if base == nil {
+		base = publish.NewTransport(opts)
+	}
+	opts.Transport = botRateLimitTransport{base: base, maxBodyBytes: opts.MaxBodyBytes}
+	return publish.NewHTTP(opts)
+}
+
 // NewBotClient returns a BotClient configured with o.
 func NewBotClient(o BotClientOptions) *BotClient {
 	if o.HTTP == nil {
@@ -61,7 +123,7 @@ func NewBotClient(o BotClientOptions) *BotClient {
 	}
 	return &BotClient{
 		token:        strings.TrimSpace(o.Token),
-		http:         o.HTTP,
+		http:         wrapBotHTTP(o.HTTP),
 		baseURL:      strings.TrimRight(baseURL, "/"),
 		allowAnyHost: o.AllowAnyHost,
 	}
@@ -738,13 +800,15 @@ func (c *BotClient) doPayload(ctx context.Context, method, path string, rawJSON 
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		rlState := &globalRateLimitState{}
+		reqCtx := context.WithValue(ctx, globalRateLimitKey{}, rlState)
 		var bodyReader *bytes.Reader
 		var req *http.Request
 		if len(reqBody) > 0 {
 			bodyReader = bytes.NewReader(reqBody)
-			req, err = http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+			req, err = http.NewRequestWithContext(reqCtx, method, endpoint, bodyReader)
 		} else {
-			req, err = http.NewRequestWithContext(ctx, method, endpoint, nil)
+			req, err = http.NewRequestWithContext(reqCtx, method, endpoint, nil)
 		}
 		if err != nil {
 			return publish.Permanent(publish.CodeInvalidAccount, "Die Discord-API-Adresse ist ungültig.", nil)
@@ -767,17 +831,24 @@ func (c *BotClient) doPayload(ctx context.Context, method, path string, rawJSON 
 		if !errors.As(err, &pe) || pe.Status != http.StatusTooManyRequests {
 			return err
 		}
+		if rlState.global.Load() {
+			return err
+		}
 		wait := pe.RetryAfter
-		if wait > maxInlineRetryWait {
+		if wait <= 0 || wait > maxInlineRetryWait {
+			return err
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", ctx.Err())
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
 			return err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", ctxErr)
 		}
-		if wait > 0 {
-			if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
-				return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", sleepErr)
-			}
+		if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
+			return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", sleepErr)
 		}
 	}
 	return lastErr

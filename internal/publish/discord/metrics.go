@@ -39,9 +39,16 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		} else {
 			channelID = messageID
 		}
-	}
-	if channelID == "" {
-		return nil, nil
+		if validateSnowflake(channelID) != nil || validateSnowflake(messageID) != nil {
+			return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Discord-Nachrichten-ID.", nil)
+		}
+	} else {
+		if validateSnowflake(messageID) != nil {
+			return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Discord-Nachrichten-ID.", nil)
+		}
+		if channelID == "" {
+			return nil, nil
+		}
 	}
 	msg, err := c.botClient(token).GetMessage(ctx, channelID, messageID)
 	if err != nil {

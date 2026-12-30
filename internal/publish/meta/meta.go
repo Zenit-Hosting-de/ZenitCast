@@ -27,17 +27,19 @@
 // insights in Options.PageMetrics (default post_media_view,
 // post_total_media_view_unique); like_count and comments_count of Instagram media
 // plus the media insights in Options.InstagramMetrics (default views, reach,
-// shares). Insights need read_insights / instagram_manage_insights; when
+// shares, saved). Insights need read_insights / instagram_manage_insights; when
 // they are not permitted the remaining numbers are still returned.
 package meta
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -216,7 +218,7 @@ func New(o Options) *Connector {
 		o.PageMetrics = []string{"post_media_view", "post_total_media_view_unique"}
 	}
 	if o.InstagramMetrics == nil {
-		o.InstagramMetrics = []string{"views", "reach", "shares"}
+		o.InstagramMetrics = []string{"views", "reach", "shares", "saved"}
 	}
 	if o.ContainerPollInterval <= 0 {
 		o.ContainerPollInterval = DefaultContainerPollInterval
@@ -237,8 +239,8 @@ func New(o Options) *Connector {
 		version:     o.GraphVersion,
 		graphBase:   strings.TrimRight(o.GraphBaseURL, "/"),
 		dialogBase:  strings.TrimRight(o.DialogBaseURL, "/"),
-		pageMet:     o.PageMetrics,
-		igMet:       o.InstagramMetrics,
+		pageMet:     slices.Clone(o.PageMetrics),
+		igMet:       slices.Clone(o.InstagramMetrics),
 		pollEvery:   o.ContainerPollInterval,
 		pollTries:   o.ContainerPollAttempts,
 		pollTimeout: o.ContainerPollTimeout,
@@ -435,13 +437,28 @@ func (s session) call(method, path string, params url.Values) graphCall {
 }
 
 // proofAndSecret returns the appsecret_proof for token and the app secret used
-// to compute it, or empty strings when no app secret is configured.
-func (c *Connector) proofAndSecret(ctx context.Context, token string) (string, string) {
+// to compute it, or empty strings when no app secret is configured. Errors from
+// c.client are propagated so a vault/config outage does not silently drop
+// appsecret_proof.
+func (c *Connector) proofAndSecret(ctx context.Context, token string) (string, string, error) {
 	cfg, err := c.client(ctx)
-	if err != nil || cfg.ClientSecret == "" {
-		return "", ""
+	if err != nil {
+		var pe *publish.Error
+		if errors.As(err, &pe) {
+			return "", "", err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", publish.Transient(publish.CodeNetwork, "Die Meta-App-Konfiguration konnte nicht gelesen werden.", ctxErr)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "", "", publish.Transient(publish.CodeNetwork, "Die Meta-App-Konfiguration konnte nicht gelesen werden.", err)
+		}
+		return "", "", publish.Transient(publish.CodeServer, "Die Meta-App-Konfiguration konnte nicht gelesen werden.", nil)
 	}
-	return appSecretProof(cfg.ClientSecret, token), cfg.ClientSecret
+	if cfg.ClientSecret == "" {
+		return "", "", nil
+	}
+	return appSecretProof(cfg.ClientSecret, token), cfg.ClientSecret, nil
 }
 
 func (c *Connector) session(ctx context.Context, acc publish.Account) (session, error) {
@@ -453,7 +470,8 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (session, 
 	if err := acc.DecodeCredentials(&creds); err != nil {
 		return session{}, err
 	}
-	if creds.PageAccessToken == "" {
+	token := strings.TrimSpace(creds.PageAccessToken)
+	if token == "" {
 		return session{}, publish.Permanent(publish.CodeAuth, "Für das Meta-Konto ist kein Zugriffstoken hinterlegt.", nil)
 	}
 	st.Target = st.target()
@@ -464,8 +482,11 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (session, 
 		return session{}, publish.Permanent(publish.CodeInvalidAccount,
 			"Für das Meta-Konto ist kein Instagram-Konto hinterlegt. Verbinde das Konto neu.", nil)
 	}
-	proof, appSecret := c.proofAndSecret(ctx, creds.PageAccessToken)
-	return session{settings: st, token: creds.PageAccessToken, proof: proof, appSecret: appSecret}, nil
+	proof, appSecret, err := c.proofAndSecret(ctx, token)
+	if err != nil {
+		return session{}, err
+	}
+	return session{settings: st, token: token, proof: proof, appSecret: appSecret}, nil
 }
 
 type idResponse struct {
