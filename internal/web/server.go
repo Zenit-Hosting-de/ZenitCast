@@ -76,6 +76,15 @@ type GoogleFlowService interface {
 	GoogleOAuthStatus(ctx context.Context, redirectURI string) domain.GoogleOAuthStatus
 }
 
+// PiperTTSService is the subset of *media.Service used by the local Piper TTS
+// and on-demand reel voiceover HTTP handlers.
+type PiperTTSService interface {
+	PiperStatus(ctx context.Context) domain.PiperStatus
+	InstallPiper(ctx context.Context, voiceID string) (domain.PiperStatus, error)
+	PreviewPiperVoice(ctx context.Context, text, voiceID string) ([]byte, string, error)
+	AddVoiceoverToAsset(ctx context.Context, assetID uuid.UUID, req media.VoiceoverRequest, actor string) (domain.MediaAsset, error)
+}
+
 // InsightsService is the subset of *analytics.InsightsService used by the HTTP handlers.
 type InsightsService interface {
 	Report(ctx context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error)
@@ -164,6 +173,7 @@ type Options struct {
 	MediaStorage   MediaStorageService   // S3/storage status & probe endpoints (optional; 503 when nil)
 	BrowserCapture BrowserCaptureService // live Chrome capture status & probe endpoints (optional; 503 when nil)
 	GoogleFlow     GoogleFlowService     // Google Flow & Google OAuth endpoints (optional; 503 when nil)
+	PiperTTS       PiperTTSService       // local Piper TTS & reel voiceover endpoints (optional; 503 when nil)
 	// GoogleOAuthOptions configures Google OAuth token/userinfo calls (tests only; nil in prod).
 	GoogleOAuthOptions []provider.Option
 	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)
@@ -264,6 +274,10 @@ type Server struct {
 	insightsSyncLimiter      *mediaLimiter
 	insightsExportLimitOnce  sync.Once
 	insightsExportLimiter    *mediaLimiter
+	piperInstallLimitOnce    sync.Once
+	piperInstallLimiter      *mediaLimiter
+	piperPreviewLimitOnce    sync.Once
+	piperPreviewLimiter      *mediaLimiter
 	discordCacheMu           sync.Mutex
 	discordCache             discordStatusCache
 	discordCacheGen          uint64
@@ -301,6 +315,11 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.Metrics == nil {
 		opts.Metrics = NewMetricsRegistry()
+	}
+	if opts.PiperTTS == nil && opts.Media != nil {
+		if p, ok := opts.Media.(PiperTTSService); ok {
+			opts.PiperTTS = p
+		}
 	}
 	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
 		community: opts.Community,

@@ -201,12 +201,26 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 	}
 
 	antigravityReady := false
+	piperReady := false
 	if s.opts.Media != nil {
 		caps := s.opts.Media.Capabilities(ctx)
 		for _, p := range caps.Providers {
 			if p.ID == "antigravity" {
 				antigravityReady = p.Enabled && p.Configured
-				break
+			}
+			if p.ID == "piper" {
+				piperReady = p.Enabled && p.Configured
+			}
+		}
+	}
+	if piperSvc := s.piperTTSService(); piperSvc != nil {
+		st := piperSvc.PiperStatus(ctx)
+		if st.Installed {
+			for _, v := range st.Voices {
+				if v.Installed {
+					piperReady = true
+					break
+				}
 			}
 		}
 	}
@@ -515,6 +529,18 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			WhereToGet:       "LLM-Seite (/llm) installieren und anmelden",
 			HowBackendUsesIt: "Nutzt das integrierte Antigravity image-generator Subagent-Tool (Nano Banana) für kostenlose/abo-basierte Bildgenerierung.",
 			OptimalDefault:   "Optional — kostenlose/abo-basierte Bildgenerierung über den Worker",
+		},
+		{
+			ID:               "piper_local_tts",
+			Category:         "providers_mcp",
+			Name:             "Piper TTS (Lokale KI-Stimme DE)",
+			Required:         false,
+			Configured:       piperReady,
+			Source:           "local",
+			KeyName:          "media.tts.piper (/studio?tab=settings)",
+			WhereToGet:       "Im Studio unter Einstellungen per 1-Klick-Installation herunterladen (kein API-Key nötig).",
+			HowBackendUsesIt: "Synthetisiert natürliche deutsche Voiceovers für Reels komplett lokal und kostenlos ohne externe API.",
+			OptimalDefault:   "Optional — de_DE-thorsten-high lokal installiert (kostenloses deutsches Reel-Voiceover)",
 		},
 		{
 			ID:               "other_provider_keys",

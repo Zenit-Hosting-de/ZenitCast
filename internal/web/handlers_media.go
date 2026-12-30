@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
@@ -36,6 +39,10 @@ const (
 	auditActionMediaStorageTest  = "media.storage.test"
 	auditActionMediaStorageCreds = "media.storage.credentials"
 	auditTargetMediaStorage      = "media_storage"
+	auditActionMediaPiperInstall = "media.piper.install"
+	auditActionMediaVoiceover    = "media.voiceover"
+	auditTargetMediaPiper        = "media_piper"
+	auditTargetMediaAsset        = "media_asset"
 	maxMediaSecretLen            = 8192
 	maxS3AccessKeyLen            = 256
 	maxS3SecretKeyLen            = 512
@@ -44,6 +51,14 @@ const (
 	mediaProviderTestTimeout     = 30 * time.Second
 	mediaLogSSEKeepalive         = 15 * time.Second
 	mediaLogSSEWriteTimeout      = 5 * time.Second
+
+	piperInstallTimeout     = 5 * time.Minute
+	piperPreviewTimeout     = 45 * time.Second
+	mediaVoiceoverTimeout   = 3 * time.Minute
+	maxPiperVoiceIDInputLen = 120
+	maxPiperPreviewRunes    = 400
+	maxVoiceoverScriptRunes = 1200
+	defaultPiperPreviewText = "Hallo! Das ist deine neue deutsche Stimme für Zenit Hosting Reels."
 
 	mediaGenRatePerMin          = 20
 	mediaGenBurst               = 6
@@ -55,10 +70,16 @@ const (
 	storageProbeBurst           = 3
 	autopilotRatePerMin         = 6
 	autopilotBurst              = 2
+	piperInstallRatePerMin      = 3
+	piperInstallBurst           = 1
+	piperPreviewRatePerMin      = 10
+	piperPreviewBurst           = 3
 	mediaUploadMaxConcurrent    = 4
 	mediaLimiterTTL             = 5 * time.Minute
 	mediaLimiterMaxItems        = 4096
 )
+
+var piperVoiceIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
 
 type mediaBucket struct {
 	tokens float64
@@ -216,6 +237,39 @@ func (s *Server) allowStorageProbe(w http.ResponseWriter, r *http.Request) bool 
 func (s *Server) allowAutopilotRun(w http.ResponseWriter, r *http.Request) bool {
 	s.initMediaLimiters()
 	return s.allowMediaRequest(w, r, s.autopilotLimiter)
+}
+
+func (s *Server) allowPiperInstall(w http.ResponseWriter, r *http.Request) bool {
+	s.piperInstallLimitOnce.Do(func() {
+		s.piperInstallLimiter = newMediaLimiter(piperInstallRatePerMin, piperInstallBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+	})
+	return s.allowMediaRequest(w, r, s.piperInstallLimiter)
+}
+
+func (s *Server) allowPiperPreview(w http.ResponseWriter, r *http.Request) bool {
+	s.piperPreviewLimitOnce.Do(func() {
+		s.piperPreviewLimiter = newMediaLimiter(piperPreviewRatePerMin, piperPreviewBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+	})
+	return s.allowMediaRequest(w, r, s.piperPreviewLimiter)
+}
+
+func (s *Server) piperTTSService() PiperTTSService {
+	if s.opts.PiperTTS != nil {
+		return s.opts.PiperTTS
+	}
+	if p, ok := s.opts.Media.(PiperTTSService); ok {
+		return p
+	}
+	return nil
+}
+
+func (s *Server) requirePiperTTS(w http.ResponseWriter, r *http.Request) PiperTTSService {
+	svc := s.piperTTSService()
+	if svc == nil {
+		s.fail(w, r, errUnavailable)
+		return nil
+	}
+	return svc
 }
 
 func (s *Server) requireMediaStorage(w http.ResponseWriter, r *http.Request) MediaStorageService {
@@ -706,8 +760,12 @@ func (s *Server) putMediaProviderKey(w http.ResponseWriter, r *http.Request) {
 	if s.requireMedia(w, r) == nil {
 		return
 	}
-	if strings.TrimSpace(r.PathValue("id")) == "antigravity" {
+	switch strings.TrimSpace(r.PathValue("id")) {
+	case "antigravity":
 		writeErr(w, http.StatusBadRequest, "invalid_provider", "Antigravity (agy) nutzt die CLI-Anmeldung unter LLM statt eines API-Schlüssels.", nil)
+		return
+	case "piper":
+		writeErr(w, http.StatusBadRequest, "invalid_provider", "Piper TTS läuft lokal ohne API-Schlüssel.", nil)
 		return
 	}
 	id, err := s.mediaProviderID(r)
@@ -740,8 +798,12 @@ func (s *Server) deleteMediaProviderKey(w http.ResponseWriter, r *http.Request) 
 	if s.requireMedia(w, r) == nil {
 		return
 	}
-	if strings.TrimSpace(r.PathValue("id")) == "antigravity" {
+	switch strings.TrimSpace(r.PathValue("id")) {
+	case "antigravity":
 		writeErr(w, http.StatusBadRequest, "invalid_provider", "Antigravity (agy) nutzt die CLI-Anmeldung unter LLM statt eines API-Schlüssels.", nil)
+		return
+	case "piper":
+		writeErr(w, http.StatusBadRequest, "invalid_provider", "Piper TTS läuft lokal ohne API-Schlüssel.", nil)
 		return
 	}
 	id, err := s.mediaProviderID(r)
@@ -906,4 +968,226 @@ func (s *Server) deleteMediaStorageCredentials(w http.ResponseWriter, r *http.Re
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaStorageCreds, auditTargetMediaStorage, "s3",
 		map[string]any{"set": false})
 	noContent(w)
+}
+
+func writePrivateNoStoreJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	if v == nil {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) mediaPiperStatus(w http.ResponseWriter, r *http.Request) {
+	svc := s.requirePiperTTS(w, r)
+	if svc == nil {
+		return
+	}
+	st := svc.PiperStatus(r.Context())
+	if st.Voices == nil {
+		st.Voices = []domain.PiperVoiceStatus{}
+	}
+	writePrivateNoStoreJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) installMediaPiper(w http.ResponseWriter, r *http.Request) {
+	svc := s.requirePiperTTS(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowPiperInstall(w, r) {
+		return
+	}
+	var in struct {
+		VoiceID string `json:"voiceId"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	voiceID := strings.TrimSpace(in.VoiceID)
+	if voiceID != "" && (len(voiceID) > maxPiperVoiceIDInputLen || !piperVoiceIDRe.MatchString(voiceID)) {
+		s.fail(w, r, invalid("voiceId", "Ungültige Stimmen-ID."))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), piperInstallTimeout)
+	defer cancel()
+
+	targetID := voiceID
+	if targetID == "" {
+		targetID = "default"
+	}
+	st, err := svc.InstallPiper(ctx, voiceID)
+	if err != nil {
+		_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaPiperInstall, auditTargetMediaPiper, targetID,
+			map[string]any{"voiceId": voiceID, "ok": false})
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			writeErr(w, http.StatusConflict, "conflict", "Eine Piper-Installation läuft bereits.", nil)
+		case errors.Is(err, media.ErrInvalidMedia):
+			writeErr(w, http.StatusBadRequest, "invalid_media", "Die gewählte Piper-Stimme ist ungültig.", nil)
+		case errors.Is(err, provider.ErrNotSupported):
+			writeErr(w, http.StatusUnprocessableEntity, "not_supported", "Piper TTS wird auf dieser Plattform nicht unterstützt.", nil)
+		case errors.Is(err, provider.ErrNotConfigured):
+			writeErr(w, http.StatusUnprocessableEntity, "not_configured", "Piper TTS ist nicht konfiguriert.", nil)
+		case errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusGatewayTimeout, "timeout", "Die Piper-Installation hat das Zeitlimit überschritten.", nil)
+		case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
+			// Client disconnected.
+		default:
+			if s.log != nil {
+				s.log.Warn("piper install failed", "voiceId", voiceID, "err", publish.Redact(err.Error()))
+			}
+			writeErr(w, http.StatusBadGateway, "piper_install_failed", "Piper TTS oder das Sprachmodell konnte nicht heruntergeladen oder installiert werden.", nil)
+		}
+		return
+	}
+	if st.Voices == nil {
+		st.Voices = []domain.PiperVoiceStatus{}
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaPiperInstall, auditTargetMediaPiper, targetID,
+		map[string]any{"voiceId": voiceID, "installed": st.Installed, "ok": true})
+	writePrivateNoStoreJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) previewMediaPiper(w http.ResponseWriter, r *http.Request) {
+	svc := s.requirePiperTTS(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowPiperPreview(w, r) {
+		return
+	}
+	var in struct {
+		Text    string `json:"text"`
+		VoiceID string `json:"voiceId"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		text = defaultPiperPreviewText
+	}
+	if strings.ContainsRune(text, '\x00') || utf8.RuneCountInString(text) > maxPiperPreviewRunes {
+		s.fail(w, r, invalid("text", "Der Vorschautext ist ungültig oder zu lang (max. 400 Zeichen)."))
+		return
+	}
+	voiceID := strings.TrimSpace(in.VoiceID)
+	if voiceID != "" && (len(voiceID) > maxPiperVoiceIDInputLen || !piperVoiceIDRe.MatchString(voiceID)) {
+		s.fail(w, r, invalid("voiceId", "Ungültige Stimmen-ID."))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), piperPreviewTimeout)
+	defer cancel()
+
+	audioBytes, mimeType, err := svc.PreviewPiperVoice(ctx, text, voiceID)
+	if err != nil {
+		s.mediaFail(w, r, err)
+		return
+	}
+
+	mime := normalizeMediaMIME(mimeType)
+	if !isSafeAudioMIME(mime) {
+		mime = "audio/wav"
+	}
+
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", `inline; filename="piper-preview.wav"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(audioBytes)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(audioBytes)
+}
+
+func isSafeAudioMIME(mime string) bool {
+	sub, ok := strings.CutPrefix(mime, "audio/")
+	if !ok || len(sub) == 0 || len(sub) > 64 {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '+' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) addMediaVoiceover(w http.ResponseWriter, r *http.Request) {
+	svc := s.requirePiperTTS(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowMediaGen(w, r) {
+		return
+	}
+	assetID, err := uuid.Parse(strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_id", "Ungültige Medien-ID.", nil)
+		return
+	}
+	var in struct {
+		Script   string `json:"script"`
+		VoiceID  string `json:"voiceId"`
+		Provider string `json:"provider"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	script := strings.TrimSpace(in.Script)
+	if strings.ContainsRune(script, '\x00') || utf8.RuneCountInString(script) > maxVoiceoverScriptRunes {
+		s.fail(w, r, invalid("script", "Das Voiceover-Skript ist ungültig oder zu lang (max. 1200 Zeichen)."))
+		return
+	}
+	voiceID := strings.TrimSpace(in.VoiceID)
+	if voiceID != "" && (len(voiceID) > maxPiperVoiceIDInputLen || !piperVoiceIDRe.MatchString(voiceID)) {
+		s.fail(w, r, invalid("voiceId", "Ungültige Stimmen-ID."))
+		return
+	}
+	prov := strings.ToLower(strings.TrimSpace(in.Provider))
+	if prov != "" && !isValidMediaProviderID(prov) {
+		s.fail(w, r, invalid("provider", "Ungültiger Audio-Anbieter."))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), mediaVoiceoverTimeout)
+	defer cancel()
+
+	actor := auth.Actor(r.Context())
+	req := media.VoiceoverRequest{
+		Script:   script,
+		VoiceID:  voiceID,
+		Provider: prov,
+	}
+	asset, err := svc.AddVoiceoverToAsset(ctx, assetID, req, actor)
+	if err != nil {
+		switch {
+		case errors.Is(err, media.ErrFFmpegUnavailable):
+			writeErr(w, http.StatusServiceUnavailable, "ffmpeg_unavailable", "ffmpeg ist auf dem Server nicht verfügbar.", nil)
+		default:
+			s.mediaFail(w, r, err)
+		}
+		return
+	}
+	targetID := asset.ID.String()
+	if asset.ID == uuid.Nil {
+		targetID = assetID.String()
+	}
+	_ = s.opts.Audit.Log(r.Context(), actor, auditActionMediaVoiceover, auditTargetMediaAsset, targetID,
+		map[string]any{
+			"sourceAssetId": assetID.String(),
+			"provider":      prov,
+			"voiceId":       voiceID,
+			"hasScript":     script != "",
+		})
+	writeJSON(w, http.StatusCreated, asset)
 }
