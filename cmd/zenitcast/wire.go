@@ -28,6 +28,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/card"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -358,7 +359,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Insights:    insightsSvc,
 		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc},
 		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
-		Media:       &autopilotMedia{st: st, media: mediaSvc, pipe: pipe, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL},
+		Media:       &autopilotMedia{st: st, media: mediaSvc, pipe: pipe, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL, log: log},
 		Scheduler:   &autopilotScheduler{st: st, pipe: pipe, rv: rv, sched: sched, mediaPublicURLReady: mediaPublicURLReady},
 		Logger:      log,
 	})
@@ -469,6 +470,8 @@ func mediaConfigFromSettings(sc settings.MediaConfig) media.Config {
 			AspectRatios:          sc.Defaults.AspectRatios,
 			AudioEnabledByDefault: sc.Defaults.AudioEnabledByDefault,
 			AutoMuxAudioWithVideo: sc.Defaults.AutoMuxAudioWithVideo,
+			ReelAudioMode:         sc.Defaults.ReelAudioMode,
+			DefaultVoiceID:        sc.Defaults.DefaultVoiceID,
 			MaxImageMB:            sc.Defaults.MaxImageMB,
 			MaxVideoMB:            sc.Defaults.MaxVideoMB,
 			MaxAudioMB:            sc.Defaults.MaxAudioMB,
@@ -987,6 +990,67 @@ type autopilotMedia struct {
 	cfg       *settings.Service
 	registry  *publish.Registry
 	publicURL string
+	log       *slog.Logger
+}
+
+func (m *autopilotMedia) warnLog(msg string, args ...any) {
+	if m != nil && m.log != nil {
+		m.log.Warn(msg, args...)
+	}
+}
+
+func shouldAttachReelVoiceover(includeAudio bool, reelAudioMode string) bool {
+	switch strings.ToLower(strings.TrimSpace(reelAudioMode)) {
+	case settings.ReelAudioModeSilence, settings.ReelAudioModeAmbient:
+		return false
+	case settings.ReelAudioModeVoiceover:
+		return true
+	default:
+		return includeAudio
+	}
+}
+
+type mediaAssetGetter interface {
+	GetMediaAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, error)
+}
+
+func (m *autopilotMedia) waitForAudioAsset(ctx context.Context, _ uuid.UUID, assetID uuid.UUID, timeout time.Duration) (*domain.MediaAsset, error) {
+	if m.st == nil {
+		return nil, nil
+	}
+	return waitForAudioAssetStatus(ctx, m.st, assetID, 250*time.Millisecond, timeout)
+}
+
+func waitForAudioAssetStatus(ctx context.Context, st mediaAssetGetter, assetID uuid.UUID, pollInterval, timeout time.Duration) (*domain.MediaAsset, error) {
+	if st == nil {
+		return nil, nil
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	if pollInterval <= 0 {
+		pollInterval = 250 * time.Millisecond
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		asset, err := st.GetMediaAsset(waitCtx, assetID)
+		if err != nil {
+			return nil, err
+		}
+		switch asset.Status {
+		case domain.MediaStatusReady, domain.MediaStatusFailed:
+			return asset, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return asset, waitCtx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (m *autopilotMedia) AttachDailyMedia(ctx context.Context, draftID uuid.UUID, kind domain.MediaKind, includeAudio bool, actor string) ([]uuid.UUID, error) {
@@ -1075,8 +1139,12 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	if tpl := strings.TrimSpace(req.PreferredCardTemplate); tpl != "" {
 		params["cardTemplate"] = tpl
 	}
+	reelAudioMode := ""
+	defaultVoiceID := ""
 	if m.cfg != nil {
 		mc := m.cfg.Media()
+		reelAudioMode = mc.Defaults.ReelAudioMode
+		defaultVoiceID = strings.TrimSpace(mc.Defaults.DefaultVoiceID)
 		if mc.Autopilot.UseImportedStyle && mc.BrandStyle != nil {
 			params["brandStyle"] = mc.BrandStyle
 		}
@@ -1105,6 +1173,28 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	if req.Kind == domain.MediaKindVideo {
 		aspect = "9:16"
 	}
+	wantVoiceover := req.Kind == domain.MediaKindVideo && shouldAttachReelVoiceover(req.IncludeAudio, reelAudioMode)
+
+	var resolvedCardSpec *card.Spec
+	ensureCardSpec := func(specAspect string) *card.Spec {
+		if resolvedCardSpec != nil {
+			return resolvedCardSpec
+		}
+		if existing, ok := params["cardSpec"].(card.Spec); ok {
+			cp := existing
+			resolvedCardSpec = &cp
+			return resolvedCardSpec
+		}
+		if m.pipe != nil && draft != nil {
+			if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, specAspect); serr == nil && spec != nil {
+				resolvedCardSpec = spec
+				params["cardSpec"] = *spec
+				return resolvedCardSpec
+			}
+		}
+		return nil
+	}
+
 	explicitSocialCardVideo := req.Kind == domain.MediaKindVideo &&
 		(strings.EqualFold(strings.TrimSpace(req.VideoModel), "zenit-browser-reel-v1") ||
 			strings.EqualFold(strings.TrimSpace(req.VideoModel), "zenit-reel-v1"))
@@ -1113,11 +1203,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 			(explicitSocialCardVideo && (prefProvider == "" || prefProvider == brand.PillarMediaAuto)))
 
 	if useSocialCardDirectly && draftPrompt != "" {
-		if m.pipe != nil && draft != nil {
-			if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
-				params["cardSpec"] = *spec
-			}
-		}
+		ensureCardSpec(aspect)
 		cardModel := m.resolveSocialCardModel(ctx, req, params)
 		genIn = media.GenerateInput{
 			Kind:        req.Kind,
@@ -1131,7 +1217,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		var err error
 		sugg, err = m.media.SuggestPrompt(ctx, req.DraftID, media.PromptSuggestInput{
 			Kind:             req.Kind,
-			IncludeVoiceover: req.IncludeAudio,
+			IncludeVoiceover: req.IncludeAudio && !wantVoiceover,
 		})
 		if err != nil {
 			if isSocialCardKind && draftPrompt != "" {
@@ -1139,13 +1225,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				if req.Kind == domain.MediaKindVideo {
 					fbAspect = "9:16"
 				}
-				if m.pipe != nil && draft != nil {
-					if _, ok := params["cardSpec"]; !ok {
-						if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, fbAspect); serr == nil && spec != nil {
-							params["cardSpec"] = *spec
-						}
-					}
-				}
+				ensureCardSpec(fbAspect)
 				genIn = media.GenerateInput{
 					Kind:        req.Kind,
 					Provider:    brand.PillarMediaSocialCard,
@@ -1168,6 +1248,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				Params:          params,
 			}
 			if useSocialCardDirectly {
+				ensureCardSpec(aspect)
 				genIn.Provider = brand.PillarMediaSocialCard
 				genIn.Model = m.resolveSocialCardModel(ctx, req, params)
 				if req.Kind == domain.MediaKindVideo {
@@ -1181,14 +1262,67 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 
-	runCardFallback := func() (media.GenerateJobResult, error) {
+	var audioAssetID *uuid.UUID
+	if wantVoiceover {
+		var (
+			voScript string
+			voAlt    string
+			voDur    = 12
+		)
 		if m.pipe != nil && draft != nil {
-			if _, ok := params["cardSpec"]; !ok {
-				if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
-					params["cardSpec"] = *spec
+			voScript, voAlt, voDur = m.pipe.SuggestVoiceoverForCard(ctx, *draft, resolvedCardSpec, 12)
+		} else {
+			voScript = fallbackVoiceoverText(resolvedCardSpec, draftPrompt, sugg.VoiceoverScript)
+			voAlt = voScript
+		}
+		if strings.TrimSpace(voScript) != "" {
+			audioRes, aerr := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
+				Kind:            domain.MediaKindAudio,
+				Prompt:          voScript,
+				AltText:         voAlt,
+				DurationSeconds: voDur,
+				AudioMode:       domain.AudioModeTTS,
+				VoiceID:         defaultVoiceID,
+			}, req.Actor)
+			if aerr != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				m.warnLog("autopilot reel voiceover generation failed; continuing with silent reel",
+					"draftId", req.DraftID, "err", aerr)
+			} else {
+				audioAsset, awerr := m.waitForAudioAsset(ctx, req.DraftID, audioRes.Asset.ID, 60*time.Second)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if awerr != nil || audioAsset == nil || audioAsset.Status != domain.MediaStatusReady {
+					status := domain.MediaStatus("")
+					errMsg := ""
+					if audioAsset != nil {
+						status = audioAsset.Status
+						errMsg = audioAsset.Error
+					}
+					m.warnLog("autopilot reel voiceover not ready; continuing with silent reel",
+						"draftId", req.DraftID, "audioAssetId", audioRes.Asset.ID, "status", status, "assetErr", errMsg, "err", awerr)
+				} else {
+					selectedFalse := false
+					if _, perr := m.media.PatchAsset(ctx, audioAsset.ID, media.AssetPatch{Selected: &selectedFalse}); perr != nil {
+						m.warnLog("autopilot failed to deselect intermediate voiceover asset",
+							"draftId", req.DraftID, "audioAssetId", audioAsset.ID, "err", perr)
+					}
+					id := audioAsset.ID
+					audioAssetID = &id
 				}
 			}
 		}
+		if audioAssetID != nil {
+			genIn.AttachAudioAssetID = audioAssetID
+			genIn.MuxWithVideo = true
+		}
+	}
+
+	runCardFallback := func() (media.GenerateJobResult, error) {
+		ensureCardSpec(aspect)
 		fb := m.buildSocialCardFallbackInput(ctx, req, draftPrompt, aspect, genIn, params)
 		return m.media.Generate(ctx, req.DraftID, fb, req.Actor)
 	}
@@ -1224,6 +1358,10 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 
+	if req.Kind == domain.MediaKindVideo {
+		return []uuid.UUID{res.Asset.ID}, nil
+	}
+
 	ids := []uuid.UUID{res.Asset.ID}
 	if req.IncludeAudio && req.Kind != domain.MediaKindAudio {
 		audioPrompt := strings.TrimSpace(sugg.VoiceoverScript)
@@ -1244,6 +1382,39 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 	return ids, nil
+}
+
+func fallbackVoiceoverText(spec *card.Spec, draftPrompt, suggestedVO string) string {
+	if spec != nil {
+		var facts []string
+		for _, item := range spec.Specs {
+			if v := strings.TrimSpace(item.Value); v != "" {
+				if l := strings.TrimSpace(item.Label); l != "" {
+					facts = append(facts, l+": "+v)
+				} else {
+					facts = append(facts, v)
+				}
+			}
+		}
+		facts = append(facts, spec.Highlights...)
+		for _, e := range spec.Entries {
+			if t := strings.TrimSpace(e.Text); t != "" {
+				facts = append(facts, t)
+			}
+		}
+		summary := strings.TrimSpace(spec.Subline)
+		if summary == "" {
+			summary = strings.TrimSpace(spec.QuoteText)
+		}
+		if s := provider.BuildFallbackVoiceoverScript(spec.Headline, spec.HeadlineAccent, summary, facts, spec.CTA); s != "" {
+			return s
+		}
+	}
+	src := strings.TrimSpace(suggestedVO)
+	if src == "" {
+		src = strings.TrimSpace(draftPrompt)
+	}
+	return provider.BuildFallbackVoiceoverScript("", "", src, nil, "")
 }
 
 func (m *autopilotMedia) resolveSocialCardModel(ctx context.Context, req autopilot.MediaAttachRequest, params map[string]any) string {
@@ -1324,6 +1495,11 @@ func (m *autopilotMedia) buildSocialCardFallbackInput(
 		AltText:     genIn.AltText,
 		AspectRatio: fbAspect,
 		Params:      params,
+	}
+	if fbKind == domain.MediaKindVideo && genIn.AttachAudioAssetID != nil {
+		id := *genIn.AttachAudioAssetID
+		fb.AttachAudioAssetID = &id
+		fb.MuxWithVideo = true
 	}
 	if fb.Prompt == "" {
 		fb.Prompt = genIn.Prompt

@@ -11,12 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/card"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -26,11 +29,15 @@ type mediaConfigProvider interface {
 }
 
 const (
-	mediaPromptTemplatePath     = "prompts/media_prompt.txt"
-	voiceoverScriptTemplatePath = "prompts/voiceover_script.txt"
-	defaultMediaPromptTimeout   = 60 * time.Second
-	defaultCardSpecTimeout      = 120 * time.Second
-	mediaPromptPollInterval     = 250 * time.Millisecond
+	mediaPromptTemplatePath      = "prompts/media_prompt.txt"
+	voiceoverScriptTemplatePath  = "prompts/voiceover_script.txt"
+	defaultMediaPromptTimeout    = 60 * time.Second
+	defaultCardSpecTimeout       = 120 * time.Second
+	mediaPromptPollInterval      = 250 * time.Millisecond
+	defaultVoiceoverDurationSecs = 12
+	minVoiceoverDurationSecs     = 10
+	maxVoiceoverDurationSecs     = 20
+	maxVoiceoverWordBudget       = 38
 )
 
 // MediaPromptSuggester adapts a *pipeline.Service to media.PromptSuggester.
@@ -593,6 +600,321 @@ func parseCardSpecResult(raw json.RawMessage, defaultTpl, aspectRatio string) (*
 	spec.AspectRatio = aspectRatio
 	spec.Normalize(defaultTpl)
 	return &spec, nil
+}
+
+type llmJobGetter interface {
+	GetLLMJob(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error)
+}
+
+// SuggestVoiceoverForCard produces a clean, natural German spoken Reel
+// voiceover script targeting targetDurationSecs (default 12s, clamped 10..20s).
+// When an LLM adapter is available it requests a concise script via
+// voiceover_script.txt and sanitizes the result with NormalizeGermanSpeechText
+// and TrimSpeechToWordBudget(..., 38). Whenever the LLM is unavailable, fails,
+// times out, or yields empty/unusable output, it deterministically falls back
+// to provider.BuildFallbackVoiceoverScript built from spec or sanitized draft text.
+func (s *Service) SuggestVoiceoverForCard(ctx context.Context, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (script string, altText string, durationSecs int) {
+	var getter llmJobGetter
+	if s != nil && s.st != nil {
+		getter = s.st
+	}
+	return s.suggestVoiceoverForCard(ctx, getter, draft, spec, targetDurationSecs)
+}
+
+func (s *Service) suggestVoiceoverForCard(ctx context.Context, getter llmJobGetter, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (script string, altText string, durationSecs int) {
+	dur := clampVoiceoverDuration(targetDurationSecs)
+	fallback := func() (string, string, int) {
+		return fallbackVoiceoverForCard(draft, spec, dur)
+	}
+
+	if s == nil || s.opts.Jobs == nil || getter == nil || ctx.Err() != nil {
+		return fallback()
+	}
+
+	prompt, err := s.buildVoiceoverCardPromptText(draft, spec, dur)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("build voiceover prompt failed; using deterministic fallback", "draftId", draft.ID, "err", err)
+		}
+		return fallback()
+	}
+
+	job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{
+		Task:       domain.TaskMediaPrompt,
+		Prompt:     prompt,
+		ExpectJSON: true,
+		Correlation: map[string]any{
+			"draftId":          draft.ID,
+			"kind":             domain.MediaKindAudio,
+			"voiceoverForCard": true,
+		},
+	})
+	if err != nil {
+		if !errors.Is(err, jobs.ErrNoAdapters) && s.log != nil {
+			s.log.Warn("enqueue voiceover job failed; using deterministic fallback", "draftId", draft.ID, "err", err)
+		}
+		return fallback()
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, defaultMediaPromptTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(mediaPromptPollInterval)
+	defer ticker.Stop()
+
+	for {
+		cur, gerr := getter.GetLLMJob(waitCtx, job.ID)
+		if gerr != nil {
+			return fallback()
+		}
+		switch cur.Status {
+		case domain.JobDone:
+			suggestion, perr := parseMediaPromptResult(cur.Result, "")
+			if perr != nil {
+				if s.log != nil {
+					s.log.Warn("parse voiceover suggestion failed; using deterministic fallback", "job", job.ID, "err", perr)
+				}
+				return fallback()
+			}
+			rawScript := strings.TrimSpace(suggestion.VoiceoverScript)
+			if rawScript == "" {
+				rawScript = strings.TrimSpace(suggestion.Prompt)
+			}
+			cleaned := provider.NormalizeGermanSpeechText(rawScript)
+			cleaned = provider.TrimSpeechToWordBudget(cleaned, maxVoiceoverWordBudget)
+			if cleaned == "" {
+				return fallback()
+			}
+			alt := provider.NormalizeGermanSpeechText(strings.TrimSpace(suggestion.AltText))
+			if alt == "" {
+				alt = truncate(cleaned, 160)
+			} else {
+				alt = truncate(alt, 240)
+			}
+			outDur := dur
+			if suggestion.DurationSeconds > 0 {
+				outDur = clampVoiceoverDuration(suggestion.DurationSeconds)
+			}
+			return cleaned, alt, outDur
+		case domain.JobFailed:
+			return fallback()
+		}
+		select {
+		case <-waitCtx.Done():
+			return fallback()
+		case <-ticker.C:
+		}
+	}
+}
+
+func clampVoiceoverDuration(secs int) int {
+	if secs <= 0 {
+		return defaultVoiceoverDurationSecs
+	}
+	if secs < minVoiceoverDurationSecs {
+		return minVoiceoverDurationSecs
+	}
+	if secs > maxVoiceoverDurationSecs {
+		return maxVoiceoverDurationSecs
+	}
+	return secs
+}
+
+func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (string, error) {
+	var rawTmpl []byte
+	var err error
+	if s.opts.Prompts != nil {
+		rawTmpl, err = fs.ReadFile(s.opts.Prompts.fsys(), voiceoverScriptTemplatePath)
+	}
+	if len(rawTmpl) == 0 || err != nil {
+		rawTmpl, err = fs.ReadFile(defaults.FS, voiceoverScriptTemplatePath)
+		if err != nil {
+			return "", fmt.Errorf("pipeline: load prompt template %s: %w", voiceoverScriptTemplatePath, err)
+		}
+	}
+
+	lang := "Deutsch"
+	var brandHeader string
+	if s.opts.Config != nil {
+		br := s.opts.Config.Brand()
+		if strings.EqualFold(strings.TrimSpace(br.Language), "en") {
+			lang = "English"
+		}
+		brandHeader = strings.TrimSpace(brand.Render(br))
+	}
+
+	platformName := strings.TrimSpace(draft.Platform)
+	if s.opts.Prompts != nil {
+		if pn := strings.TrimSpace(s.opts.Prompts.PlatformName(draft.Platform)); pn != "" {
+			platformName = pn
+		}
+	}
+	if platformName == "" {
+		platformName = "Instagram"
+	}
+
+	vars := map[string]string{
+		"platformName":          platformName,
+		"language":              lang,
+		"targetDurationSeconds": strconv.Itoa(targetDurationSecs),
+	}
+
+	type cardInput struct {
+		Template       string                `json:"template,omitempty"`
+		Category       string                `json:"category,omitempty"`
+		Badge          string                `json:"badge,omitempty"`
+		Headline       string                `json:"headline,omitempty"`
+		HeadlineAccent string                `json:"headlineAccent,omitempty"`
+		Subline        string                `json:"subline,omitempty"`
+		Price          string                `json:"price,omitempty"`
+		MetricValue    string                `json:"metricValue,omitempty"`
+		MetricLabel    string                `json:"metricLabel,omitempty"`
+		Specs          []card.SpecItem       `json:"specs,omitempty"`
+		Highlights     []string              `json:"highlights,omitempty"`
+		Entries        []card.ChangelogEntry `json:"entries,omitempty"`
+		QuoteText      string                `json:"quoteText,omitempty"`
+		CTA            string                `json:"cta,omitempty"`
+	}
+
+	data := struct {
+		Platform string     `json:"platform"`
+		Text     string     `json:"text"`
+		Hint     string     `json:"hint,omitempty"`
+		Card     *cardInput `json:"card,omitempty"`
+	}{
+		Platform: draft.Platform,
+		Text:     truncate(draft.Text, 2000),
+		Hint:     "Reel-Voiceover für @zenit.hosting: 25 bis 35 Wörter, klarer Einstieg, 1 bis 2 konkrete Fakten, knapper Abschluss.",
+	}
+	if spec != nil {
+		data.Card = &cardInput{
+			Template:       strings.TrimSpace(spec.Template),
+			Category:       strings.TrimSpace(spec.Category),
+			Badge:          strings.TrimSpace(spec.Badge),
+			Headline:       strings.TrimSpace(spec.Headline),
+			HeadlineAccent: strings.TrimSpace(spec.HeadlineAccent),
+			Subline:        strings.TrimSpace(spec.Subline),
+			Price:          joinNonEmpty(" ", spec.PricePrefix, spec.Price, spec.PriceUnit),
+			MetricValue:    strings.TrimSpace(spec.MetricValue),
+			MetricLabel:    strings.TrimSpace(spec.MetricLabel),
+			Specs:          spec.Specs,
+			Highlights:     spec.Highlights,
+			Entries:        spec.Entries,
+			QuoteText:      strings.TrimSpace(spec.QuoteText),
+			CTA:            strings.TrimSpace(spec.CTA),
+		}
+	}
+
+	var sb strings.Builder
+	if brandHeader != "" {
+		sb.WriteString(brandHeader)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(strings.TrimSpace(RenderTemplate(string(rawTmpl), vars)))
+	sb.WriteString("\n\n")
+	block, err := dataBlock(data)
+	if err != nil {
+		return "", err
+	}
+	sb.WriteString(block)
+	return sb.String(), nil
+}
+
+func fallbackVoiceoverForCard(draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (string, string, int) {
+	dur := clampVoiceoverDuration(targetDurationSecs)
+	var script string
+	if spec != nil {
+		headline := strings.TrimSpace(spec.Headline)
+		accent := strings.TrimSpace(spec.HeadlineAccent)
+		summary := strings.TrimSpace(spec.Subline)
+		if summary == "" {
+			summary = strings.TrimSpace(spec.QuoteText)
+		}
+		facts := collectCardVoiceoverFacts(spec)
+		cta := strings.TrimSpace(spec.CTA)
+		script = provider.BuildFallbackVoiceoverScript(headline, accent, summary, facts, cta)
+	}
+	if script == "" {
+		script = provider.BuildFallbackVoiceoverScript("", "", draft.Text, nil, "")
+	}
+	altText := truncate(script, 160)
+	return script, altText, dur
+}
+
+func collectCardVoiceoverFacts(spec *card.Spec) []string {
+	if spec == nil {
+		return nil
+	}
+	var facts []string
+	if p := joinNonEmpty(" ", spec.PricePrefix, spec.Price, spec.PriceUnit); p != "" {
+		facts = append(facts, p)
+	}
+	if m := joinNonEmpty(" ", spec.MetricValue, spec.MetricLabel); m != "" {
+		facts = append(facts, m)
+	}
+	if len(spec.Specs) > 0 {
+		ordered := make([]card.SpecItem, 0, len(spec.Specs))
+		for _, item := range spec.Specs {
+			if item.Featured {
+				ordered = append(ordered, item)
+			}
+		}
+		for _, item := range spec.Specs {
+			if !item.Featured {
+				ordered = append(ordered, item)
+			}
+		}
+		added := 0
+		for _, item := range ordered {
+			if added >= 3 {
+				break
+			}
+			label := strings.TrimSpace(item.Label)
+			val := strings.TrimSpace(item.Value)
+			switch {
+			case label != "" && val != "":
+				facts = append(facts, label+": "+val)
+				added++
+			case val != "":
+				facts = append(facts, val)
+				added++
+			case label != "":
+				facts = append(facts, label)
+				added++
+			}
+		}
+	}
+	addedHL := 0
+	for _, h := range spec.Highlights {
+		if addedHL >= 3 {
+			break
+		}
+		if t := strings.TrimSpace(h); t != "" {
+			facts = append(facts, t)
+			addedHL++
+		}
+	}
+	addedEntries := 0
+	for _, e := range spec.Entries {
+		if addedEntries >= 3 {
+			break
+		}
+		if t := strings.TrimSpace(e.Text); t != "" {
+			facts = append(facts, t)
+			addedEntries++
+		}
+	}
+	return facts
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	return strings.Join(clean, sep)
 }
 
 // Compile-time checks.
