@@ -44,6 +44,7 @@ import {
   BrandStyleProfile,
   MediaConfigDoc,
   MediaProviderConfigDoc,
+  ReelAudioMode,
   SetupGuideStep,
   SetupGuideStepStatus,
   StorageBackend,
@@ -111,6 +112,7 @@ const MEDIA_PROVIDER_ORDER = [
   'openart',
   'openai',
   'elevenlabs',
+  'piper',
   'social-card',
   'custom',
 ];
@@ -121,6 +123,7 @@ const MEDIA_PROVIDER_LABELS: Record<string, string> = {
   openart: 'OpenArt',
   openai: 'OpenAI & Compatible',
   elevenlabs: 'ElevenLabs',
+  piper: 'Piper (Lokale KI-Stimme)',
   'social-card': 'Social-Card (Zenit)',
   custom: 'Custom / ComfyUI / Webhook',
 };
@@ -171,6 +174,7 @@ interface SettingsFormState {
   brandVisualStyle: string;
   audioEnabledByDefault: boolean;
   autoMuxAudioWithVideo: boolean;
+  reelAudioMode: ReelAudioMode;
   maxImageMB: number;
   maxVideoMB: number;
   maxAudioMB: number;
@@ -203,6 +207,7 @@ const DEFAULT_SETTINGS_FORM: SettingsFormState = {
   brandVisualStyle: '',
   audioEnabledByDefault: false,
   autoMuxAudioWithVideo: false,
+  reelAudioMode: 'voiceover',
   maxImageMB: 16,
   maxVideoMB: 200,
   maxAudioMB: 32,
@@ -241,6 +246,7 @@ function formFromConfig(cfg: MediaConfigDoc): SettingsFormState {
     brandVisualStyle: d?.brandVisualStyle ?? '',
     audioEnabledByDefault: d?.audioEnabledByDefault ?? false,
     autoMuxAudioWithVideo: d?.autoMuxAudioWithVideo ?? false,
+    reelAudioMode: d?.reelAudioMode || 'voiceover',
     maxImageMB: d?.maxImageMB ?? 16,
     maxVideoMB: d?.maxVideoMB ?? 200,
     maxAudioMB: d?.maxAudioMB ?? 32,
@@ -269,6 +275,7 @@ function mergeFormIntoConfig(base: MediaConfigDoc, f: SettingsFormState): MediaC
       ...(base.defaults ?? {}),
       audioEnabledByDefault: f.audioEnabledByDefault,
       autoMuxAudioWithVideo: f.autoMuxAudioWithVideo,
+      reelAudioMode: f.reelAudioMode || undefined,
       maxImageMB: f.maxImageMB,
       maxVideoMB: f.maxVideoMB,
       maxAudioMB: f.maxAudioMB,
@@ -2124,6 +2131,25 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       />
                       <span id="cfg-default-mux-label">Audio automatisch mit Video muxen</span>
                     </div>
+                  </div>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="Reel-Audio-Standard" for="cfg-reel-audio-mode">
+                      <z-select>
+                        <select
+                          id="cfg-reel-audio-mode"
+                          [value]="settingsForm().reelAudioMode"
+                          [disabled]="!isAdmin()"
+                          (change)="
+                            updateSettingsField('reelAudioMode', $any($event.target).value)
+                          "
+                        >
+                          <option value="voiceover">Mit deutscher Stimme (Voiceover)</option>
+                          <option value="silence">Stumm (ohne Störton)</option>
+                          <option value="ambient">Dezenter Hintergrundton</option>
+                        </select>
+                      </z-select>
+                    </z-field>
                   </div>
 
                   <div class="app-row app-row--top">

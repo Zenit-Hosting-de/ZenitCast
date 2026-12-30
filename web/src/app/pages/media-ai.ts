@@ -22,6 +22,7 @@ import {
   ZMetrics,
   ZPageHeader,
   ZPanel,
+  ZSelect,
   ZTable,
   ZTableContainer,
   ZToast,
@@ -44,6 +45,8 @@ import {
   MediaProviderInfo,
   MediaProviderTestResult,
   MediaStatus,
+  PiperStatus,
+  PiperVoiceInfo,
   StorageBackend,
   StorageCredentialsRequest,
   StorageProbeResult,
@@ -184,6 +187,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
     ZMetrics,
     ZPageHeader,
     ZPanel,
+    ZSelect,
     ZTable,
     ZTableContainer,
     ZToggle,
@@ -320,6 +324,17 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
       .log-entry--error {
         border-inline-start: 0.25rem solid var(--danger);
+      }
+
+      .piper-preview-player {
+        display: grid;
+        gap: var(--space-2);
+        min-inline-size: 0;
+      }
+
+      .piper-audio {
+        inline-size: 100%;
+        max-inline-size: 100%;
       }
     `,
   ],
@@ -654,6 +669,11 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
                       p.configured ? 'CLI bereit' : 'CLI nicht bereit'
                     }}</z-badge>
+                  } @else if (isLocalProvider(p)) {
+                    <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
+                      p.configured ? 'Bereit' : 'Nicht installiert'
+                    }}</z-badge>
+                    <z-badge status="neutral">Lokal (kein API-Key nötig)</z-badge>
                   } @else {
                     <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
                       p.configured ? 'Konfiguriert' : 'Kein Schlüssel'
@@ -667,6 +687,10 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 @if (p.error) {
                   @if (isCliProvider(p)) {
                     <z-alert status="warning" icon="warning" title="CLI-Hinweis">
+                      {{ p.error }}
+                    </z-alert>
+                  } @else if (isLocalProvider(p)) {
+                    <z-alert status="warning" icon="warning" title="Hinweis des lokalen Anbieters">
                       {{ p.error }}
                     </z-alert>
                   } @else {
@@ -791,6 +815,15 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                         >CLI auf LLM-Seite verwalten</a
                       >
                     </div>
+                  } @else if (isLocalProvider(p)) {
+                    <z-alert
+                      status="info"
+                      icon="info"
+                      title="Lokaler Anbieter (kein API-Key nötig)"
+                    >
+                      Dieser Anbieter läuft direkt auf dem Server. Es ist kein API-Schlüssel
+                      erforderlich.
+                    </z-alert>
                   } @else {
                     <z-disclosure
                       title="API-Schlüssel verwalten"
@@ -1189,6 +1222,171 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   </div>
                 </form>
               </z-disclosure>
+            }
+          </div>
+        </z-panel>
+      }
+    </section>
+
+    <section class="app-content" aria-labelledby="piper-tts-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="piper-tts-heading" class="app-subheading">
+          Lokale deutsche KI-Stimme (Piper TTS)
+        </h2>
+        <div class="z-cluster">
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="piperRes.isLoading()"
+            [disabled]="piperInstalling() || piperPreviewing()"
+            (click)="piperRes.reload()"
+          >
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (piperRes.error()) {
+        <app-load-error
+          [error]="piperRes.error()"
+          title="Piper-TTS-Status konnte nicht geladen werden"
+          (retry)="piperRes.reload()"
+        />
+      } @else if (piperRes.isLoading() && !piperRes.hasValue()) {
+        <app-loading label="Piper-TTS-Status wird geladen" />
+      } @else if (piperStatus(); as ps) {
+        <z-panel title="Piper TTS (Offline-Voiceover)" headingLevel="3">
+          <div class="app-form">
+            <div class="z-cluster">
+              <z-badge [status]="piperStatusBadge(ps)" dot>{{ piperStatusLabel(ps) }}</z-badge>
+              @if (ps.arch) {
+                <z-badge status="neutral">Architektur: {{ ps.arch }}</z-badge>
+              }
+              @if (selectedPiperVoice(); as voice) {
+                <z-badge [status]="voice.installed ? 'success' : 'neutral'">{{
+                  voice.installed ? 'Stimme installiert' : 'Stimme nicht geladen'
+                }}</z-badge>
+                @if (voice.sizeBytes > 0) {
+                  <z-badge status="neutral">Größe: {{ formatVoiceSize(voice.sizeBytes) }}</z-badge>
+                }
+              }
+            </div>
+
+            <p class="app-text z-subtle">
+              Erzeugt natürliche deutsche Voiceover direkt auf dem Server — ohne externe API-Kosten
+              und ohne API-Schlüssel.
+            </p>
+
+            @if (ps.error) {
+              <z-alert role="alert" status="warning" icon="warning" title="Piper-Hinweis">
+                {{ ps.error }}
+              </z-alert>
+            }
+
+            @if (piperInstallError()) {
+              <z-alert role="alert" status="danger" icon="error" title="Installation fehlgeschlagen">
+                {{ piperInstallError() }}
+              </z-alert>
+            }
+
+            @if (piperPreviewError()) {
+              <z-alert role="alert" status="danger" icon="error" title="Hörprobe fehlgeschlagen">
+                {{ piperPreviewError() }}
+              </z-alert>
+            }
+
+            @if (ps.binaryPath || ps.defaultVoiceId) {
+              <dl class="app-facts">
+                @if (ps.binaryPath) {
+                  <dt>Binary-Pfad</dt>
+                  <dd class="z-mono">{{ ps.binaryPath }}</dd>
+                }
+                @if (ps.defaultVoiceId) {
+                  <dt>Standard-Stimme</dt>
+                  <dd class="z-mono">{{ ps.defaultVoiceId }}</dd>
+                }
+              </dl>
+            }
+
+            @if (ps.voices.length > 0) {
+              <div class="app-row app-row--top">
+                <z-field label="Deutsche Stimme" for="piper-voice-select">
+                  <z-select>
+                    <select
+                      id="piper-voice-select"
+                      [value]="selectedPiperVoiceId()"
+                      [disabled]="piperInstalling() || piperPreviewing()"
+                      (change)="piperVoiceSelection.set($any($event.target).value)"
+                    >
+                      @for (v of ps.voices; track v.id) {
+                        <option [value]="v.id">{{ piperVoiceOptionLabel(v) }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              @if (selectedPiperVoice(); as voice) {
+                @if (voice.description) {
+                  <p class="app-text z-subtle">{{ voice.description }}</p>
+                }
+              }
+            }
+
+            @if (canPreviewPiper()) {
+              <z-field label="Testtext für Hörprobe" for="piper-preview-text">
+                <input
+                  zInput
+                  id="piper-preview-text"
+                  type="text"
+                  [value]="piperPreviewText()"
+                  [disabled]="piperPreviewing()"
+                  (input)="piperPreviewText.set($any($event.target).value)"
+                  placeholder="Kurzer deutscher Beispieltext für die Hörprobe …"
+                />
+              </z-field>
+            }
+
+            <div class="z-cluster">
+              @if (isAdmin()) {
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="piperInstalling() || ps.installing"
+                  [disabled]="piperInstalling() || ps.installing"
+                  (click)="installPiperVoice()"
+                >
+                  Stimme installieren
+                </button>
+              }
+              @if (canPreviewPiper()) {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="piperPreviewing()"
+                  [disabled]="
+                    piperPreviewing() ||
+                    piperInstalling() ||
+                    ps.installing ||
+                    !canPlaySelectedPiperVoice(ps)
+                  "
+                  (click)="previewPiperVoice()"
+                >
+                  Hörprobe
+                </button>
+              }
+            </div>
+
+            @if (piperPreviewUrl(); as audioUrl) {
+              <div class="piper-preview-player" role="region" aria-label="Hörprobe">
+                @if (piperPreviewVoiceLabel()) {
+                  <span class="z-subtle">Hörprobe: {{ piperPreviewVoiceLabel() }}</span>
+                }
+                <audio class="piper-audio" controls playsinline [src]="audioUrl"></audio>
+              </div>
             }
           </div>
         </z-panel>
@@ -1647,6 +1845,7 @@ export class MediaAiPage implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly isAdmin = this.session.isAdmin;
+  protected readonly canPreviewPiper = computed(() => this.session.hasRole('EDITOR'));
   protected readonly date = formatDateTime;
   protected readonly num = formatNumber;
 
@@ -1670,6 +1869,38 @@ export class MediaAiPage implements OnInit {
   protected readonly browserTestResult = signal<BrowserCaptureTestResult | null>(null);
   protected readonly browserSynToken = signal('');
   protected readonly browserLoginPw = signal('');
+  protected readonly piperRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaPiperStatus(abortSignal),
+  });
+  protected readonly piperStatus = computed<PiperStatus | null>(
+    () => resourceValue(this.piperRes) ?? null,
+  );
+  protected readonly piperVoiceSelection = signal('');
+  protected readonly selectedPiperVoiceId = computed(() => {
+    const picked = this.piperVoiceSelection();
+    const ps = this.piperStatus();
+    if (!ps) {
+      return picked;
+    }
+    if (picked && ps.voices.some((v) => v.id === picked)) {
+      return picked;
+    }
+    return ps.defaultVoiceId || ps.voices[0]?.id || '';
+  });
+  protected readonly selectedPiperVoice = computed<PiperVoiceInfo | null>(() => {
+    const ps = this.piperStatus();
+    const id = this.selectedPiperVoiceId();
+    return ps?.voices.find((v) => v.id === id) ?? null;
+  });
+  protected readonly piperPreviewText = signal(
+    'Hallo! Das ist eine Hörprobe der lokalen deutschen KI-Stimme für deine ZenitCast-Reels.',
+  );
+  protected readonly piperInstalling = signal(false);
+  protected readonly piperInstallError = signal('');
+  protected readonly piperPreviewing = signal(false);
+  protected readonly piperPreviewError = signal('');
+  protected readonly piperPreviewUrl = signal<string | null>(null);
+  protected readonly piperPreviewVoiceLabel = signal('');
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
@@ -1731,6 +1962,7 @@ export class MediaAiPage implements OnInit {
       this.closeLogsStream();
       this.clearLogsPollTimer();
       this.clearLogsCopiedTimer();
+      this.revokePiperPreviewUrl();
     });
     effect(() => {
       if (this.logsStreamMode() === 'polling' && this.hasActiveLogs()) {
@@ -2465,6 +2697,113 @@ export class MediaAiPage implements OnInit {
 
   protected isCliProvider(p: MediaProviderInfo): boolean {
     return p.authType === 'cli' || p.id === 'antigravity';
+  }
+
+  protected isLocalProvider(p: MediaProviderInfo): boolean {
+    return p.authType === 'none';
+  }
+
+  protected piperStatusBadge(ps: PiperStatus): 'success' | 'warning' | 'info' {
+    if (ps.installing || this.piperInstalling()) {
+      return 'info';
+    }
+    return ps.installed ? 'success' : 'warning';
+  }
+
+  protected piperStatusLabel(ps: PiperStatus): string {
+    if (ps.installing || this.piperInstalling()) {
+      return 'Installation läuft …';
+    }
+    return ps.installed ? 'Installiert' : 'Nicht installiert';
+  }
+
+  protected formatVoiceSize(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      return '–';
+    }
+    const mb = bytes / (1024 * 1024);
+    if (mb < 1) {
+      return `${formatNumber(Math.max(1, Math.round(bytes / 1024)))}\u00a0KB`;
+    }
+    return `${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format(mb)}\u00a0MB`;
+  }
+
+  protected piperVoiceOptionLabel(v: PiperVoiceInfo): string {
+    const meta = [v.gender, v.quality].filter(Boolean).join(', ');
+    const size = v.sizeBytes > 0 ? ` · ${this.formatVoiceSize(v.sizeBytes)}` : '';
+    const tag = v.installed ? ' [Installiert]' : '';
+    return meta ? `${v.name} (${meta}${size})${tag}` : `${v.name}${size}${tag}`;
+  }
+
+  protected canPlaySelectedPiperVoice(ps: PiperStatus): boolean {
+    if (!ps.installed) {
+      return false;
+    }
+    const voice = this.selectedPiperVoice();
+    return voice ? voice.installed : true;
+  }
+
+  private revokePiperPreviewUrl(): void {
+    const prev = this.piperPreviewUrl();
+    if (prev) {
+      URL.revokeObjectURL(prev);
+      this.piperPreviewUrl.set(null);
+    }
+  }
+
+  protected async installPiperVoice(): Promise<void> {
+    if (!this.isAdmin() || this.piperInstalling()) {
+      return;
+    }
+    const voiceId = this.selectedPiperVoiceId();
+    this.piperInstalling.set(true);
+    this.piperInstallError.set('');
+    try {
+      const updated = await this.api.installMediaPiper(voiceId ? { voiceId } : {});
+      this.piperRes.set(updated);
+      this.toast.success(
+        updated.installed
+          ? 'Piper-Stimme erfolgreich installiert.'
+          : 'Piper-Installation gestartet.',
+      );
+      this.piperRes.reload();
+      this.caps.reload();
+    } catch (e) {
+      const msg = actionErrorMessage(e);
+      this.piperInstallError.set(msg);
+      this.toast.error(`Installation fehlgeschlagen: ${msg}`);
+    } finally {
+      this.piperInstalling.set(false);
+    }
+  }
+
+  protected async previewPiperVoice(): Promise<void> {
+    if (!this.canPreviewPiper() || this.piperPreviewing()) {
+      return;
+    }
+    const voiceId = this.selectedPiperVoiceId();
+    const text = this.piperPreviewText().trim();
+    this.piperPreviewing.set(true);
+    this.piperPreviewError.set('');
+    try {
+      const blob = await this.api.previewMediaPiper({
+        voiceId: voiceId || undefined,
+        text: text || undefined,
+      });
+      if (this.logsDestroyed) {
+        return;
+      }
+      const nextUrl = URL.createObjectURL(blob);
+      this.revokePiperPreviewUrl();
+      this.piperPreviewUrl.set(nextUrl);
+      this.piperPreviewVoiceLabel.set(this.selectedPiperVoice()?.name ?? voiceId);
+    } catch (e) {
+      const msg = actionErrorMessage(e);
+      this.piperPreviewError.set(msg);
+      this.toast.error(`Hörprobe fehlgeschlagen: ${msg}`);
+    } finally {
+      this.piperPreviewing.set(false);
+    }
   }
 
   protected modelsText(p: MediaProviderInfo): string {

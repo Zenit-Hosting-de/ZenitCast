@@ -96,10 +96,14 @@ import {
   MediaProviderTestResult,
   MediaSettingsResponse,
   MediaVoice,
+  MediaVoiceoverRequest,
   MetaAccountPatch,
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
+  PiperInstallRequest,
+  PiperPreviewRequest,
+  PiperStatus,
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
@@ -599,6 +603,66 @@ export class Api {
   }
   deleteMedia(id: string): Promise<void> {
     return this.http.delete(`/media/${enc(id)}`);
+  }
+  addMediaVoiceover(assetId: string, body: MediaVoiceoverRequest = {}): Promise<MediaAsset> {
+    return this.http.post(`/media/${enc(assetId)}/voiceover`, body);
+  }
+  mediaPiperStatus(signal?: AbortSignal): Promise<PiperStatus> {
+    return this.http.get('/media/tts/piper/status', { signal });
+  }
+  installMediaPiper(body: PiperInstallRequest = {}): Promise<PiperStatus> {
+    return this.http.post('/media/tts/piper/install', body);
+  }
+  async previewMediaPiper(
+    body: PiperPreviewRequest = {},
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const url = this.http.url('/media/tts/piper/preview');
+    const headers: Record<string, string> = {
+      Accept: 'audio/wav, audio/mpeg, application/octet-stream, application/json',
+      'Content-Type': 'application/json',
+    };
+    const token = this.http.csrfToken();
+    if (token) {
+      headers['X-CSRF-Token'] = token;
+    }
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        credentials: 'same-origin',
+        signal,
+      });
+    } catch (err) {
+      if (
+        err !== null &&
+        typeof err === 'object' &&
+        'name' in err &&
+        (err as { name?: unknown }).name === 'AbortError'
+      ) {
+        throw err;
+      }
+      throw new ApiError(0, 'network', 'Der Server ist nicht erreichbar. Prüfe deine Verbindung.');
+    }
+    if (!response.ok) {
+      let code = 'http_' + response.status;
+      let message = `Hörprobe fehlgeschlagen (HTTP ${response.status}).`;
+      try {
+        const payload = (await response.json()) as {
+          error?: { code?: string; message?: string };
+        };
+        if (payload?.error) {
+          code = payload.error.code ?? code;
+          message = payload.error.message ?? message;
+        }
+      } catch {
+        // Response body is not JSON; keep the fallback error message.
+      }
+      throw new ApiError(response.status, code, message);
+    }
+    return response.blob();
   }
   setMediaProviderKey(id: string, apiKey: string): Promise<void> {
     return this.http.put(`/media/providers/${enc(id)}/key`, { apiKey });

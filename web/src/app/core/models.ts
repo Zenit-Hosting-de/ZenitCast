@@ -571,6 +571,43 @@ export type MediaKind = 'image' | 'video' | 'audio';
 export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
 export type MediaSource = 'ai' | 'mcp' | 'upload' | 'mux';
 export type MediaAudioMode = 'none' | 'tts' | 'sfx' | 'music';
+export type ReelAudioMode = '' | 'voiceover' | 'silence' | 'ambient';
+
+export interface PiperVoiceInfo {
+  id: string;
+  name: string;
+  language: string;
+  gender: string;
+  quality: string;
+  description: string;
+  installed: boolean;
+  sizeBytes: number;
+}
+
+export interface PiperStatus {
+  installed: boolean;
+  binaryPath?: string;
+  arch?: string;
+  defaultVoiceId: string;
+  voices: PiperVoiceInfo[];
+  installing: boolean;
+  error?: string;
+}
+
+export interface PiperInstallRequest {
+  voiceId?: string;
+}
+
+export interface PiperPreviewRequest {
+  text?: string;
+  voiceId?: string;
+}
+
+export interface MediaVoiceoverRequest {
+  script?: string;
+  voiceId?: string;
+  provider?: string;
+}
 
 /** Generated, uploaded or muxed media asset attached to a draft. */
 export interface MediaAsset {
@@ -782,6 +819,9 @@ export interface MediaGenerateRequest {
   audioMode?: MediaAudioMode;
   attachAudioAssetId?: string;
   muxWithVideo?: boolean;
+  voiceoverScript?: string;
+  voiceProvider?: string;
+  reelAudioMode?: ReelAudioMode;
   params?: Record<string, unknown>;
 }
 
@@ -1280,6 +1320,10 @@ export interface GoogleFlowRequest {
   durationSeconds?: number;
   generateAudio?: boolean;
   referenceAssetId?: string;
+  voiceoverScript?: string;
+  voiceProvider?: string;
+  voiceId?: string;
+  reelAudioMode?: ReelAudioMode;
 }
 
 export interface GoogleFlowResult {
@@ -1433,6 +1477,8 @@ export interface MediaDefaultsConfigDoc {
   aspectRatios?: Record<string, string>;
   audioEnabledByDefault: boolean;
   autoMuxAudioWithVideo: boolean;
+  reelAudioMode?: ReelAudioMode;
+  defaultVoiceId?: string;
   maxImageMB?: number;
   maxVideoMB?: number;
   maxAudioMB?: number;
