@@ -179,10 +179,6 @@ func (s *Service) checkLiveContext(ctx context.Context, tag string) bool {
 	return ok
 }
 
-func (s *Service) choosePillar(ctx context.Context, cfg Config, requestedID string) (*brand.ContentPillar, error) {
-	return s.choosePillarForKind(ctx, cfg, requestedID, "")
-}
-
 func (s *Service) choosePillarForKind(ctx context.Context, cfg Config, requestedID, preferredKind string) (*brand.ContentPillar, error) {
 	if len(cfg.Pillars) == 0 {
 		if strings.TrimSpace(requestedID) != "" {
