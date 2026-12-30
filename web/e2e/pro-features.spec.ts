@@ -524,7 +524,7 @@ test('Media Lightbox & Alt-Text from Prompt: applies prompt as alt text, opens d
   await expect(zoomBtn).toBeFocused();
 });
 
-test('Insights Bar Charts & CSV Export: renders semantic charts without NaN/Infinity and triggers CSV download', async ({
+test('Insights Charts & Exports: renders SVG trend, format bars, heatmap, and triggers CSV and JSON downloads', async ({
   page,
   api,
 }) => {
@@ -532,32 +532,42 @@ test('Insights Bar Charts & CSV Export: renders semantic charts without NaN/Infi
   await page.goto('/insights');
   await expect(page.getByRole('heading', { level: 1, name: 'Insights & Autopilot' })).toBeVisible();
 
-  const platformChart = page.getByRole('list', {
-    name: 'Plattform-Verteilung nach Ø Beliebtheits-Score und Interaktionen',
-  });
-  await expect(platformChart).toBeVisible();
-  await expect(platformChart).toContainText('Mastodon');
-  await expect(platformChart).not.toContainText(/NaN|Infinity/);
+  const trendChart = page.getByRole('img', { name: /Tagesverlauf für Reichweite und Engagement-Rate/ });
+  await expect(trendChart).toBeVisible();
 
-  const bestTimesChart = page.getByRole('list', {
-    name: 'Beste Posting-Zeiten nach Ø Beliebtheits-Score',
+  const formatChart = page.getByRole('list', {
+    name: 'Format-Vergleich nach Median Engagement-Rate und Ø Reichweite',
   });
-  await expect(bestTimesChart).toBeVisible();
-  await expect(bestTimesChart).toContainText('Dienstag');
-  await expect(bestTimesChart).not.toContainText(/NaN|Infinity/);
-  await checkPage(page, 'Insights mit Balkendiagrammen');
+  await expect(formatChart).toBeVisible();
+  await expect(formatChart).toContainText('4:5 Feed-Post');
+  await expect(formatChart).not.toContainText(/NaN|Infinity/);
 
-  const downloadPromise = page.waitForEvent('download');
+  const heatmap = page.getByRole('grid', {
+    name: 'Wochentag mal Uhrzeit Heatmap in Europe/Berlin',
+  });
+  await expect(heatmap).toBeVisible();
+  await expect(heatmap).not.toContainText(/NaN|Infinity/);
+  await checkPage(page, 'Insights mit Trend-SVG, Format-Balken und Heatmap');
+
+  const csvDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'CSV exportieren' }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/^insights-\d+d\.csv$/);
-  const insightsCsv = await readDownload(download);
+  const csvDownload = await csvDownloadPromise;
+  expect(csvDownload.suggestedFilename()).toMatch(/^insights-\d+d\.csv$/);
+  const insightsCsv = await readDownload(csvDownload);
   expect(insightsCsv.startsWith('\uFEFF')).toBe(true);
   expect(insightsCsv).toContain('Sektion;Bezeichnung;Plattform;');
   expect(insightsCsv).toContain('Übersicht;');
   expect(insightsCsv).toContain('Mastodon');
   await expect(
     page.locator('z-toast-outlet').getByText('Insights als CSV exportiert.'),
+  ).toBeVisible();
+
+  const jsonDownloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'JSON exportieren' }).click();
+  const jsonDownload = await jsonDownloadPromise;
+  expect(jsonDownload.suggestedFilename()).toMatch(/^insights-\d+d\.json$/);
+  await expect(
+    page.locator('z-toast-outlet').getByText('Insights als JSON exportiert.'),
   ).toBeVisible();
 });
 

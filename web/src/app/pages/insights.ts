@@ -99,6 +99,15 @@ const MEDIA_KIND_STATUS: Record<string, StatusLabel> = {
   audio: { label: 'Audio', badge: 'info' },
 };
 
+const FORMAT_LABEL: Record<string, string> = {
+  browser_reel: 'Live-Chrome-Reel',
+  motion_reel: 'Motion-Reel',
+  feed_post: '4:5 Feed-Post',
+  video: 'Video / Mux',
+  audio: 'Audio',
+  text_only: 'Text-Post',
+};
+
 const RUN_STATUS: Record<AutopilotRunStatus, StatusLabel> = {
   running: { label: 'Läuft', badge: 'info' },
   completed: { label: 'Abgeschlossen', badge: 'success' },
@@ -616,6 +625,7 @@ function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
   ],
   styles: [
     `
+      z-panel { min-inline-size: 0; }
       .insights-filters { align-items: flex-end; }
       .insights-filter-select { max-inline-size: 28ch; flex: 1 1 22ch; }
       .insights-filter-status { margin-block-end: var(--space-2); color: var(--text-muted); }
@@ -682,12 +692,12 @@ function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
       .insights-sort-btn:hover { color: var(--text); }
       .insights-sort-btn:focus-visible { outline: 0.125rem solid var(--focus); outline-offset: var(--space-1); border-radius: var(--radius-sm); }
       .insights-heatmap-best { margin: 0 0 var(--space-3); }
-      .insights-heatmap-wrap { max-inline-size: 100%; overflow-x: auto; }
+      .insights-heatmap-wrap { position: relative; min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
       .insights-heatmap-grid { display: grid; gap: var(--space-1); min-inline-size: 31rem; }
       .insights-heatmap-row { display: grid; grid-template-columns: 3.25rem repeat(6, minmax(4.5rem, 1fr)); gap: var(--space-1); }
       .insights-heatmap-head { text-align: center; padding-block: var(--space-1); font-family: var(--font-mono); }
       .insights-heatmap-day { display: flex; align-items: center; font-weight: 600; }
-      .insights-heatmap-cell { display: grid; place-items: center; min-block-size: var(--control-md); padding: var(--space-1); border: thin solid var(--border); border-radius: var(--radius-sm); text-align: center; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+      .insights-heatmap-cell { position: relative; display: grid; place-items: center; min-block-size: var(--control-md); padding: var(--space-1); border: thin solid var(--border); border-radius: var(--radius-sm); text-align: center; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       .insights-heatmap-swatch { display: inline-block; inline-size: var(--space-3); block-size: var(--space-3); border: thin solid var(--border); border-radius: var(--radius-sm); }
       [data-level='0'] { background: var(--surface-raised); color: var(--text-subtle); border-color: var(--border); }
       [data-level='1'] { background: var(--surface-hover); color: var(--text-muted); border-color: var(--border); }
@@ -1213,7 +1223,7 @@ function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
                     {{ best.valueText }} · n&nbsp;=&nbsp;{{ num(best.posts) }}
                   </p>
                 }
-                <div class="insights-heatmap-wrap">
+                <div class="insights-heatmap-wrap" tabindex="0">
                   <div
                     class="insights-heatmap-grid"
                     role="grid"
@@ -1241,11 +1251,13 @@ function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
                             [attr.data-level]="cell.level"
                             [attr.data-best]="cell.isBest ? 'true' : null"
                             [attr.title]="cell.ariaLabel"
-                            [attr.aria-label]="cell.ariaLabel"
                           >
-                            <span>{{ cell.valueText }}</span>
+                            <span class="z-visually-hidden">{{ cell.ariaLabel }}</span>
+                            <span aria-hidden="true">{{ cell.valueText }}</span>
                             @if (cell.postsText) {
-                              <span class="insights-heatmap-count">{{ cell.postsText }}</span>
+                              <span class="insights-heatmap-count" aria-hidden="true">{{
+                                cell.postsText
+                              }}</span>
                             }
                           </div>
                         }
@@ -1432,7 +1444,7 @@ function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
                             an.textSnippet || '(ohne Text)'
                           }}</a>
                           <div class="z-muted caption insights-meta">
-                            {{ platformLabel(an.platform) }} · {{ an.format || '–' }} ·
+                            {{ platformLabel(an.platform) }} · {{ formatLabel(an.format) }} ·
                             <app-time [value]="an.publishedAt" />
                           </div>
                         </td>
@@ -2229,6 +2241,14 @@ export class InsightsPage {
 
   protected mediaKindStatus(kind: string | undefined): StatusLabel {
     return statusOf(MEDIA_KIND_STATUS, kind ?? 'none');
+  }
+
+  protected formatLabel(format: string | null | undefined): string {
+    const key = (format ?? '').trim();
+    if (!key) {
+      return '–';
+    }
+    return FORMAT_LABEL[key] ?? key;
   }
 
   protected runStatus(status: AutopilotRunStatus): StatusLabel {

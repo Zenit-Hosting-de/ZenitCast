@@ -1,23 +1,80 @@
 import { checkPage, expect, test } from './fixtures';
 
-const EMPTY_INSIGHTS = {
-  windowDays: 60,
-  generatedAt: '2026-12-07T09:00:00Z',
-  totalPosts: 0,
-  totalImpressions: 0,
-  totalEngagements: 0,
+const EMPTY_KPIS = {
+  posts: 0,
+  reach: 0,
+  impressions: 0,
+  likes: 0,
+  comments: 0,
+  shares: 0,
+  saves: 0,
+  clicks: 0,
+  engagements: 0,
+  engagementRate: 0,
   avgScore: 0,
-  topPosts: [],
-  byPlatform: [],
-  byMediaKind: [],
-  byProvider: [],
-  topHashtags: [],
-  bestTimes: [],
-  dailyTrend: [],
-  recommendations: [],
 };
 
-test('Insights & Autopilot: filter window/platform, view analytics tables, trigger manual autopilot run and pass a11y', async ({
+function emptyOverview(windowDays = 30, platform?: string) {
+  return {
+    windowDays,
+    platform,
+    timezone: 'Europe/Berlin',
+    granularity: windowDays > 90 ? 'week' : 'day',
+    generatedAt: '2026-12-07T09:00:00Z',
+    sampleSize: 0,
+    lowSampleWarning: true,
+    current: { ...EMPTY_KPIS },
+    previous: { ...EMPTY_KPIS },
+    deltas: {},
+    series: [],
+  };
+}
+
+function emptyBreakdown(windowDays = 30, platform?: string) {
+  return {
+    windowDays,
+    platform,
+    timezone: 'Europe/Berlin',
+    generatedAt: '2026-12-07T09:00:00Z',
+    byFormat: [],
+    byPillar: [],
+    heatmap: [],
+    pipelineHealth: {
+      totalPublications: 0,
+      publishedCount: 0,
+      failedCount: 0,
+      pendingCount: 0,
+      successRate: 0,
+      errorRate: 0,
+      avgMediaDurationMs: 0,
+      mediaReadyCount: 0,
+      mediaFailedCount: 0,
+      mediaCostHints: [],
+      llmTotalCalls: 0,
+      llmSuccessRate: 0,
+      llmAvgDurationMs: 0,
+      llmTotalCharsIn: 0,
+      llmTotalCharsOut: 0,
+    },
+  };
+}
+
+function emptyRecommendations(windowDays = 30, platform?: string) {
+  return {
+    windowDays,
+    platform,
+    generatedAt: '2026-12-07T09:00:00Z',
+    sampleSize: 0,
+    minRecommendedSample: 5,
+    lowSampleWarning: true,
+    items: [],
+    topPosts: [],
+    flopPosts: [],
+    anomalies: [],
+  };
+}
+
+test('Insights & Autopilot: filter window/platform, sort pillars, inspect heatmap/ranking, trigger manual autopilot run and pass a11y', async ({
   page,
   api,
 }) => {
@@ -26,56 +83,80 @@ test('Insights & Autopilot: filter window/platform, view analytics tables, trigg
 
   await expect(page.getByRole('heading', { level: 1, name: 'Insights & Autopilot' })).toBeVisible();
   for (const heading of [
+    'Reichweite & Engagement-Verlauf',
+    'Format-Vergleich',
+    'Pillar-Performance',
+    'Wochentag × Uhrzeit-Heatmap (Europe/Berlin)',
+    'Pipeline- & Produktions-Gesundheit',
     'Empfehlungen („Was am besten funktioniert“)',
-    'Beliebteste Beiträge (Top-Posts)',
-    'Medientyp-Performance',
-    'Plattform-Performance',
-    'KI-Provider-Performance',
-    'Top-Hashtags',
-    'Beste Posting-Zeiten',
-    'Täglicher Verlauf',
+    'Ausreißer & Anomalien',
+    'Beitrags-Ranking',
   ]) {
     await expect(page.getByRole('heading', { level: 2, name: heading })).toBeVisible();
   }
   await expect(page.getByText('Auto-Freigabe: Aus (Sicher)')).toBeVisible();
-  await expect(page.getByRole('rowheader', { name: 'Dienstag' })).toBeVisible();
 
-  // Verify KPI overview and metrics tables are readable without NaN/Infinity.
+  // Verify KPI overview and period-over-period deltas without NaN/Infinity.
   const kpiSection = page.getByRole('region', { name: 'Kennzahlen-Übersicht' });
-  await expect(kpiSection).toContainText('Veröffentlichte Posts');
-  await expect(kpiSection).toContainText('Impressionen');
-  await expect(kpiSection).toContainText('Interaktionen');
-  await expect(kpiSection).toContainText('Ø Beliebtheits-Score');
+  await expect(kpiSection).toContainText('Reichweite');
+  await expect(kpiSection).toContainText('Engagement-Rate');
+  await expect(kpiSection).toContainText('Veröffentlichte Beiträge');
+  await expect(kpiSection).toContainText('Top-Format');
+  await expect(kpiSection).toContainText('ggü. Vorperiode');
   await expect(kpiSection).not.toContainText(/NaN|Infinity/);
 
-  // Verify Top-Posts table columns and row content readability.
-  const topPostsTable = page.getByRole('table', { name: /Beliebteste veröffentlichte Beiträge/ });
-  await expect(topPostsTable.getByRole('columnheader', { name: /Impressionen/ })).toBeVisible();
-  await expect(topPostsTable.getByRole('columnheader', { name: /Likes/ })).toBeVisible();
-  await expect(topPostsTable.getByRole('columnheader', { name: /Kommentare/ })).toBeVisible();
-  await expect(topPostsTable.getByRole('columnheader', { name: /Score/ })).toBeVisible();
-  await expect(topPostsTable.getByRole('columnheader', { name: /Engagement-Rate/ })).toBeVisible();
+  // Verify Trend SVG and Heatmap grid.
   await expect(
-    topPostsTable.getByRole('link', {
+    page.getByRole('img', { name: /Tagesverlauf für Reichweite und Engagement-Rate/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('grid', { name: 'Wochentag mal Uhrzeit Heatmap in Europe/Berlin' }),
+  ).toBeVisible();
+
+  // Verify sortable Pillar table updates aria-sort.
+  const pillarTable = page.getByRole('table', { name: /Sortierbare Performance-Übersicht/ });
+  const scoreHeader = pillarTable.getByRole('columnheader', { name: /Ø Score/ });
+  await scoreHeader.getByRole('button').click();
+  await expect(scoreHeader).toHaveAttribute('aria-sort', 'descending');
+  await scoreHeader.getByRole('button').click();
+  await expect(scoreHeader).toHaveAttribute('aria-sort', 'ascending');
+
+  // Verify Top/Flop ranking toggle and links.
+  const rankingPanel = page.getByRole('table', { name: /Top-Beiträge/ });
+  await expect(
+    rankingPanel.getByRole('link', {
       name: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
     }),
   ).toBeVisible();
   await checkPage(page, 'Insights & Autopilot (Editor)');
 
-  // Filter window and platform; verify live summary, KPI region, and filtered table rows.
+  await page.getByRole('button', { name: 'Flop-Beiträge' }).click();
+  await expect(
+    page.getByRole('link', { name: 'Kurzer Text-Hinweis zur nächtlichen Wartung.' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Top-Beiträge' }).click();
+
+  // Verify anomaly format label is humanized (not raw slug).
+  await expect(page.getByRole('table', { name: /Beiträge mit starker Abweichung/ })).toContainText(
+    '4:5 Feed-Post',
+  );
+
+  // Filter window (7T/30T/90T/1J) and platform; verify live summary and KPI updates.
   const filterGroup = page.getByRole('group', { name: 'Insights filtern' });
-  await filterGroup.getByRole('button', { name: '30 Tage' }).click();
-  await expect(kpiSection).toContainText('letzte 30 Tage');
-  await expect(page.getByRole('status').filter({ hasText: 'letzte 30 Tage' })).toBeVisible();
+  await filterGroup.getByRole('button', { name: '90T' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'letzte 90 Tage' })).toBeVisible();
+  await filterGroup.getByRole('button', { name: '1J' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'letztes Jahr (365 Tage)' })).toBeVisible();
+  await filterGroup.getByRole('button', { name: '7T' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'letzte 7 Tage' })).toBeVisible();
   await filterGroup.getByLabel('Plattform', { exact: true }).selectOption('mastodon');
   await expect(page.getByText('Kurzvideo: So beschleunigst du die Redaktionsplanung.')).toHaveCount(
     0,
   );
-  await expect(kpiSection).toContainText('Mastodon');
   await expect(page.getByRole('status').filter({ hasText: 'Mastodon' })).toBeVisible();
   await expect(filterGroup.getByRole('button', { name: 'Zurücksetzen' })).toBeVisible();
 
-  // Trigger manual autopilot run
+  // Trigger manual autopilot run.
   await page.getByLabel('Themen-Hinweis (optional)').fill('S3-Speicher und Performance');
   await page.getByLabel('Medientyp', { exact: true }).selectOption('image');
   await page.getByRole('switch', { name: 'Erzwingen (Tageslimit ignorieren)' }).click();
@@ -112,15 +193,15 @@ test('Insights & Autopilot: REVIEWER sees read-only status without manual trigge
   await checkPage(page, 'Insights & Autopilot (Reviewer)');
 });
 
-test('Insights: empty period state renders cleanly and resets to 90 days', async ({
+test('Insights: empty period state renders cleanly and expands to 90 days', async ({
   page,
   api,
 }) => {
   await api({ loggedIn: true, role: 'EDITOR' });
   const requestedDays: string[] = [];
-  await page.route('**/api/insights/posts**', async (route) => {
+  await page.route('**/api/insights/overview**', async (route) => {
     const url = new URL(route.request().url());
-    const days = url.searchParams.get('days') ?? '60';
+    const days = url.searchParams.get('days') ?? '30';
     requestedDays.push(days);
     if (days === '90') {
       await route.fallback();
@@ -129,7 +210,33 @@ test('Insights: empty period state renders cleanly and resets to 90 days', async
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ...EMPTY_INSIGHTS, windowDays: Number(days) }),
+      body: JSON.stringify(emptyOverview(Number(days))),
+    });
+  });
+  await page.route('**/api/insights/breakdown**', async (route) => {
+    const url = new URL(route.request().url());
+    const days = url.searchParams.get('days') ?? '30';
+    if (days === '90') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(emptyBreakdown(Number(days))),
+    });
+  });
+  await page.route('**/api/insights/recommendations**', async (route) => {
+    const url = new URL(route.request().url());
+    const days = url.searchParams.get('days') ?? '30';
+    if (days === '90') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(emptyRecommendations(Number(days))),
     });
   });
 
@@ -144,24 +251,20 @@ test('Insights: empty period state renders cleanly and resets to 90 days', async
   ).toBeVisible();
 
   const kpiSection = page.getByRole('region', { name: 'Kennzahlen-Übersicht' });
-  await expect(kpiSection.locator('z-metric', { hasText: 'Veröffentlichte Posts' })).toContainText(
+  await expect(kpiSection.locator('z-metric', { hasText: 'Veröffentlichte Beiträge' })).toContainText(
     '0',
   );
-  await expect(kpiSection.locator('z-metric', { hasText: 'Impressionen' })).toContainText('0');
-  await expect(kpiSection.locator('z-metric', { hasText: 'Interaktionen' })).toContainText('0');
-  await expect(kpiSection.locator('z-metric', { hasText: 'Ø Beliebtheits-Score' })).toContainText(
-    '0',
-  );
+  await expect(kpiSection.locator('z-metric', { hasText: 'Reichweite' })).toContainText('0');
   await expect(kpiSection).not.toContainText(/NaN|Infinity/);
   await checkPage(page, 'Insights leerer Zeitraum');
 
   await page.getByRole('button', { name: '90 Tage anzeigen' }).click();
-  await expect(kpiSection).toContainText('letzte 90 Tage');
+  await expect(page.getByRole('status').filter({ hasText: 'letzte 90 Tage' })).toBeVisible();
   await expect(
-    page.getByRole('heading', { level: 2, name: 'Beliebteste Beiträge (Top-Posts)' }),
+    page.getByRole('heading', { level: 2, name: 'Reichweite & Engagement-Verlauf' }),
   ).toBeVisible();
   expect(requestedDays).toContain('90');
-  await checkPage(page, 'Insights nach Filter-Reset auf 90 Tage');
+  await checkPage(page, 'Insights nach Erweiterung auf 90 Tage');
 });
 
 test('Insights: Discord zero-impression metrics and empty Discord filter reset cleanly', async ({
@@ -169,15 +272,66 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
   api,
 }) => {
   await api({ loggedIn: true, role: 'EDITOR' });
-  await page.route('**/api/insights/posts**', async (route) => {
+  await page.route('**/api/insights/overview**', async (route) => {
     const url = new URL(route.request().url());
     const platform = url.searchParams.get('platform') ?? '';
-    const days = Number(url.searchParams.get('days') ?? 60);
+    const days = Number(url.searchParams.get('days') ?? 30);
     if (platform === 'discord') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ...EMPTY_INSIGHTS, windowDays: days, platform: 'discord' }),
+        body: JSON.stringify(emptyOverview(days, 'discord')),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        windowDays: days,
+        timezone: 'Europe/Berlin',
+        granularity: 'day',
+        generatedAt: '2026-12-07T09:00:00Z',
+        sampleSize: 1,
+        lowSampleWarning: true,
+        current: {
+          posts: 1,
+          reach: 0,
+          impressions: 0,
+          likes: 14,
+          comments: 6,
+          shares: 0,
+          saves: 0,
+          clicks: 0,
+          engagements: 20,
+          engagementRate: 0,
+          avgScore: 72.4,
+        },
+        previous: { ...EMPTY_KPIS },
+        deltas: {},
+        series: [],
+      }),
+    });
+  });
+  await page.route('**/api/insights/breakdown**', async (route) => {
+    const url = new URL(route.request().url());
+    const platform = url.searchParams.get('platform') ?? '';
+    const days = Number(url.searchParams.get('days') ?? 30);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(emptyBreakdown(days, platform || undefined)),
+    });
+  });
+  await page.route('**/api/insights/recommendations**', async (route) => {
+    const url = new URL(route.request().url());
+    const platform = url.searchParams.get('platform') ?? '';
+    const days = Number(url.searchParams.get('days') ?? 30);
+    if (platform === 'discord') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(emptyRecommendations(days, 'discord')),
       });
       return;
     }
@@ -187,10 +341,10 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
       body: JSON.stringify({
         windowDays: days,
         generatedAt: '2026-12-07T09:00:00Z',
-        totalPosts: 1,
-        totalImpressions: 0,
-        totalEngagements: 20,
-        avgScore: null,
+        sampleSize: 1,
+        minRecommendedSample: 5,
+        lowSampleWarning: true,
+        items: [],
         topPosts: [
           {
             publicationId: 'pub-discord-1',
@@ -200,35 +354,22 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
             publishedAt: '2026-12-06T12:00:00Z',
             textSnippet: 'Discord Community-Update: Neue Wartungsfenster stehen fest.',
             mediaKind: 'none',
-            provider: '',
-            model: '',
+            format: 'text_only',
+            formatLabel: 'Text-Post',
             hashtags: [],
             impressions: 0,
             reach: 0,
             likes: 14,
             shares: 0,
             comments: 6,
+            saves: 0,
             clicks: 0,
             score: 72.4,
-            engagementRate: null,
+            engagementRate: 0,
           },
         ],
-        byPlatform: [
-          {
-            platform: 'discord',
-            posts: 1,
-            impressions: 0,
-            engagements: 20,
-            avgScore: 72.4,
-            avgEngagementRate: null,
-          },
-        ],
-        byMediaKind: [],
-        byProvider: [],
-        topHashtags: [],
-        bestTimes: [],
-        dailyTrend: [],
-        recommendations: [],
+        flopPosts: [],
+        anomalies: [],
       }),
     });
   });
@@ -236,18 +377,14 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
   await page.goto('/insights');
   await expect(page.getByText('Hinweis zu Discord-Kennzahlen')).toBeVisible();
   const kpiSection = page.getByRole('region', { name: 'Kennzahlen-Übersicht' });
-  await expect(kpiSection).toContainText('–');
   await expect(kpiSection).not.toContainText(/NaN|Infinity/);
 
-  const topPostsTable = page.getByRole('table', { name: /Beliebteste veröffentlichte Beiträge/ });
+  const topPostsTable = page.getByRole('table', { name: /Top-Beiträge/ });
   const row = topPostsTable.getByRole('row', { name: /Discord Community-Update/ });
   await expect(row).toBeVisible();
   await expect(row).toContainText('Reaktionen & Threads');
-  await expect(row).toContainText('Nur Text');
-  await expect(row).toContainText('–');
+  await expect(row).toContainText('Text-Post');
   await expect(row).not.toContainText(/NaN|Infinity/);
-  await expect(page.getByText('Noch keine Hashtag-Daten im gewählten Zeitraum.')).toBeVisible();
-  await expect(page.getByText('Noch keine Medientyp-Daten im gewählten Zeitraum.')).toBeVisible();
   await checkPage(page, 'Insights Discord ohne Impressionen');
 
   // Filter to Discord with empty response shows Discord-specific empty copy and reset CTA.
@@ -259,7 +396,7 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
 
   await page.getByRole('button', { name: 'Filter zurücksetzen' }).click();
   await expect(page.getByLabel('Plattform', { exact: true })).toHaveValue('');
-  await expect(kpiSection).toContainText('letzte 60 Tage');
+  await expect(page.getByRole('status').filter({ hasText: 'letzte 30 Tage' })).toBeVisible();
 });
 
 test('Insights & Autopilot: load error retry, empty run history, and failed manual run alert', async ({
@@ -268,10 +405,10 @@ test('Insights & Autopilot: load error retry, empty run history, and failed manu
 }) => {
   await api({ loggedIn: true, role: 'EDITOR' });
 
-  let insightsCalls = 0;
-  await page.route('**/api/insights/posts**', async (route) => {
-    insightsCalls += 1;
-    if (insightsCalls === 1) {
+  let overviewCalls = 0;
+  await page.route('**/api/insights/overview**', async (route) => {
+    overviewCalls += 1;
+    if (overviewCalls === 1) {
       await route.fulfill({
         status: 500,
         contentType: 'application/json',
@@ -319,13 +456,13 @@ test('Insights & Autopilot: load error retry, empty run history, and failed manu
   });
 
   await page.goto('/insights');
-  await expect(page.getByText('Die Insights konnten nicht geladen werden')).toBeVisible();
+  await expect(page.getByText('Die Insights-Übersicht konnte nicht geladen werden')).toBeVisible();
   await expect(page.getByText('Noch keine Autopilot-Läufe')).toBeVisible();
   await checkPage(page, 'Insights Ladefehler und leere Läufe');
 
   await page.getByRole('button', { name: 'Erneut versuchen' }).click();
   await expect(
-    page.getByRole('heading', { level: 2, name: 'Beliebteste Beiträge (Top-Posts)' }),
+    page.getByRole('heading', { level: 2, name: 'Reichweite & Engagement-Verlauf' }),
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Täglichen Post jetzt erzeugen' }).click();

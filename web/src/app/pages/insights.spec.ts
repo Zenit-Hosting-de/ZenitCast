@@ -641,7 +641,9 @@ describe('InsightsPage', () => {
       const bestCell = el.querySelector('.insights-heatmap-cell[data-best="true"]');
       expect(bestCell).toBeTruthy();
       expect(bestCell?.getAttribute('data-level')).toBe('4');
-      expect(bestCell?.getAttribute('aria-label')).toContain('Dienstag, 08–12 Uhr');
+      expect(bestCell?.querySelector('.z-visually-hidden')?.textContent).toContain(
+        'Dienstag, 08–12 Uhr',
+      );
       expect(text).toContain('Bestes Zeitfenster');
 
       // Pipeline & Production Health (separate section)
