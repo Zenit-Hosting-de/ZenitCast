@@ -667,10 +667,6 @@ func postEngagementRateForRow(engagements, reach, impressions int64) float64 {
 	return round4(float64(engagements) / float64(denom))
 }
 
-func postEngagementRate(engagements, impressions int64) float64 {
-	return postEngagementRateForRow(engagements, 0, impressions)
-}
-
 func normalizePlatform(platform string) string {
 	return strings.TrimSpace(strings.ToLower(platform))
 }
