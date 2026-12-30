@@ -34,7 +34,7 @@ const (
 )
 
 // Known built-in provider IDs (in display order).
-var builtinProviderOrder = []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "custom", "social-card"}
+var builtinProviderOrder = []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "piper", "custom", "social-card"}
 
 // Config mirrors settings.MediaConfig without importing internal/settings so
 // internal/media stays decoupled and cross-platform.
@@ -84,6 +84,8 @@ type DefaultsConfig struct {
 	AspectRatios          map[string]string
 	AudioEnabledByDefault bool
 	AutoMuxAudioWithVideo bool
+	ReelAudioMode         string
+	DefaultVoiceID        string
 	MaxImageMB            int
 	MaxVideoMB            int
 	MaxAudioMB            int
@@ -216,6 +218,9 @@ type GenerateInput struct {
 	DurationSeconds    int              `json:"durationSeconds,omitempty"`
 	SourceAssetID      *uuid.UUID       `json:"sourceAssetId,omitempty"`
 	VoiceID            string           `json:"voiceId,omitempty"`
+	VoiceProvider      string           `json:"voiceProvider,omitempty"`
+	VoiceoverScript    string           `json:"voiceoverScript,omitempty"`
+	ReelAudioMode      string           `json:"reelAudioMode,omitempty"`
 	AudioMode          domain.AudioMode `json:"audioMode,omitempty"`
 	AttachAudioAssetID *uuid.UUID       `json:"attachAudioAssetId,omitempty"`
 	MuxWithVideo       bool             `json:"muxWithVideo,omitempty"`
@@ -239,6 +244,7 @@ type ServiceOptions struct {
 	GoogleOAuth       GoogleOAuthResolver
 	AntigravityRunner provider.AntigravityRunner
 	BrowserCapture    provider.BrowserCaptureRunner
+	PiperManager      *provider.PiperManager
 	DataDir           string
 	Prompts           PromptSuggester
 	MCP               *mcp.Pool
@@ -302,6 +308,9 @@ type Service struct {
 	cachedS3Key  string
 	cachedS3     *S3Storage
 	cachedHybrid *HybridStorage
+
+	piperMu  sync.Mutex
+	piperMgr *provider.PiperManager
 
 	autoSelectMu sync.Mutex
 
@@ -494,7 +503,7 @@ func (s *Service) TestProvider(ctx context.Context, providerID string) (res doma
 		authMode = "cli"
 		res.AuthMode = authMode
 		p, err = s.buildProvider(providerID, pc, "")
-	case "social-card":
+	case "social-card", "piper":
 		authMode = "none"
 		res.AuthMode = authMode
 		p, err = s.buildProvider(providerID, pc, "")
@@ -1044,6 +1053,36 @@ func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig
 		return info
 	}
 
+	if id == "piper" {
+		p, err := s.buildProvider(id, pc, "")
+		if err != nil {
+			return domain.MediaProviderInfo{
+				ID:          id,
+				DisplayName: id,
+				Enabled:     pc.Enabled,
+				Configured:  false,
+				AuthType:    "none",
+				Error:       redactSecrets(err.Error()),
+			}
+		}
+		st := s.piperManager().Status(ctx)
+		hasVoice := false
+		for _, v := range st.Voices {
+			if v.Installed {
+				hasVoice = true
+				break
+			}
+		}
+		configured := st.Installed && hasVoice
+		errMsg := ""
+		if !configured && st.Error != "" {
+			errMsg = redactSecrets(st.Error)
+		}
+		info := capabilitiesToDomain(p.Capabilities(), pc.Enabled, configured, errMsg)
+		info.AuthType = "none"
+		return info
+	}
+
 	if id == "antigravity" {
 		p, err := s.buildProvider(id, pc, "")
 		if err != nil {
@@ -1248,6 +1287,9 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	req.AltText = strings.TrimSpace(req.AltText)
 	req.AspectRatio = strings.TrimSpace(req.AspectRatio)
 	req.VoiceID = strings.TrimSpace(req.VoiceID)
+	req.VoiceProvider = strings.TrimSpace(req.VoiceProvider)
+	req.VoiceoverScript = strings.TrimSpace(req.VoiceoverScript)
+	req.ReelAudioMode = strings.TrimSpace(req.ReelAudioMode)
 
 	muxOnly := req.Kind == domain.MediaKindVideo && req.MuxWithVideo && req.Prompt == "" && req.SourceAssetID != nil && req.AttachAudioAssetID != nil
 	if req.Prompt == "" && !muxOnly {
@@ -1454,6 +1496,16 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 			} else if muxed != nil {
 				out = *muxed
 			}
+		} else if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID == nil && strings.TrimSpace(req.VoiceoverScript) != "" && shouldSynthesizeInlineVoiceover(req.ReelAudioMode) && s.FFmpegAvailable() {
+			if asset.ProgressPct < 95 {
+				asset.ProgressPct = 95
+			}
+			s.logStepProgress(asset, "muxing", "info", "Voiceover wird erzeugt und mit ffmpeg (-14 LUFS) gemuxt …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+			if muxed, muxErr := s.trySynthesizeAndMuxVoiceover(ctx, reg, out, req, cfg); muxErr != nil {
+				s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Voiceover übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+			} else if muxed != nil {
+				out = *muxed
+			}
 		}
 	}
 
@@ -1646,6 +1698,21 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			DurationSeconds: req.DurationSeconds,
 			Params:          req.Params,
 		}
+		if isSocialCardVideoRequest(req, cfg) {
+			params := cloneParamsMap(vr.Params)
+			rawMode := strings.TrimSpace(req.ReelAudioMode)
+			if rawMode == "" {
+				if existing, ok := params["reelAudioMode"].(string); ok {
+					rawMode = strings.TrimSpace(existing)
+				}
+			}
+			if rawMode == "" {
+				rawMode = strings.TrimSpace(cfg.Defaults.ReelAudioMode)
+			}
+			voPath, _ := params["voiceoverPath"].(string)
+			params["reelAudioMode"] = normalizeSocialCardReelAudioMode(rawMode, strings.TrimSpace(voPath) != "")
+			vr.Params = params
+		}
 		if req.SourceAssetID != nil {
 			data, mime, err := s.loadSourceImage(ctx, cfg, *req.SourceAssetID)
 			if err != nil {
@@ -1660,12 +1727,16 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 		if mode == "" || mode == string(domain.AudioModeNone) {
 			mode = provider.AudioTTS
 		}
+		voiceID := strings.TrimSpace(req.VoiceID)
+		if voiceID == "" {
+			voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
+		}
 		return reg.GenerateAudioWithFallback(ctx, req.Provider, provider.AudioRequest{
 			Prompt:          req.Prompt,
 			Text:            req.Prompt,
 			Model:           req.Model,
 			Mode:            mode,
-			VoiceID:         req.VoiceID,
+			VoiceID:         voiceID,
 			DurationSeconds: req.DurationSeconds,
 			Params:          req.Params,
 		})
@@ -1705,17 +1776,6 @@ func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req Generat
 		s.recordMux("error")
 		return provider.Output{}, err
 	}
-	videoPath, err := activeSt.Path(videoAsset.StorageKey)
-	if err != nil {
-		s.recordMux("error")
-		return provider.Output{}, err
-	}
-	audioPath, err := activeSt.Path(audioAsset.StorageKey)
-	if err != nil {
-		s.recordMux("error")
-		return provider.Output{}, err
-	}
-
 	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
 	if err != nil {
 		s.recordMux("error")
@@ -1723,8 +1783,19 @@ func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req Generat
 	}
 	defer os.RemoveAll(tmpDir)
 
+	videoPath, err := materializeAssetPath(ctx, activeSt, videoAsset, tmpDir, "video", cfg.maxBytesForKind(domain.MediaKindVideo))
+	if err != nil {
+		s.recordMux("error")
+		return provider.Output{}, err
+	}
+	audioPath, err := materializeAssetPath(ctx, activeSt, audioAsset, tmpDir, "audio", cfg.maxBytesForKind(domain.MediaKindAudio))
+	if err != nil {
+		s.recordMux("error")
+		return provider.Output{}, err
+	}
+
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
-	if err := s.muxer.Mux(ctx, videoPath, audioPath, outPath); err != nil {
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
 		s.recordMux("error")
 		return provider.Output{}, err
 	}
@@ -1733,6 +1804,12 @@ func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req Generat
 		s.recordMux("error")
 		return provider.Output{}, err
 	}
+	durationMS := videoAsset.DurationMS
+	if s.muxer.ProbeAvailable() {
+		if d, perr := s.muxer.ProbeDuration(ctx, outPath); perr == nil && d > 0 {
+			durationMS = d.Milliseconds()
+		}
+	}
 	s.recordMux("ok")
 	return provider.Output{
 		Kind:       provider.KindVideo,
@@ -1740,7 +1817,7 @@ func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req Generat
 		MIMEType:   "video/mp4",
 		Width:      videoAsset.Width,
 		Height:     videoAsset.Height,
-		DurationMS: videoAsset.DurationMS,
+		DurationMS: durationMS,
 		Provider:   "ffmpeg",
 		Extension:  ".mp4",
 	}, nil
@@ -1770,10 +1847,75 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 		s.recordMux("error")
 		return nil, err
 	}
-	audioPath, err := activeSt.Path(audioAsset.StorageKey)
+
+	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
+	if err != nil {
+		s.recordMux("error")
+		return nil, fmt.Errorf("media: create mux temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	audioPath, err := materializeAssetPath(ctx, activeSt, audioAsset, tmpDir, "audio", cfg.maxBytesForKind(domain.MediaKindAudio))
 	if err != nil {
 		s.recordMux("error")
 		return nil, err
+	}
+
+	inExt := ExtensionForMIME(video.MIMEType)
+	if inExt == "" {
+		inExt = ".mp4"
+	}
+	videoPath := filepath.Join(tmpDir, "input"+inExt)
+	if err := os.WriteFile(videoPath, video.Data, 0o600); err != nil {
+		s.recordMux("error")
+		return nil, fmt.Errorf("media: write temp video: %w", err)
+	}
+	outPath := filepath.Join(tmpDir, "muxed.mp4")
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
+		s.recordMux("error")
+		return nil, err
+	}
+	muxedData, err := readBoundedFile(outPath, cfg.maxBytesForKind(domain.MediaKindVideo))
+	if err != nil {
+		s.recordMux("error")
+		return nil, err
+	}
+	s.recordMux("ok")
+	out := video
+	out.Data = muxedData
+	out.MIMEType = "video/mp4"
+	out.Extension = ".mp4"
+	if s.muxer.ProbeAvailable() {
+		if d, perr := s.muxer.ProbeDuration(ctx, outPath); perr == nil && d > 0 {
+			out.DurationMS = d.Milliseconds()
+		}
+	}
+	return &out, nil
+}
+
+func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provider.Registry, video provider.Output, req GenerateInput, cfg Config) (*provider.Output, error) {
+	if !s.FFmpegAvailable() || reg == nil {
+		return nil, nil
+	}
+	script := provider.TrimSpeechToWordBudget(provider.NormalizeGermanSpeechText(req.VoiceoverScript), 45)
+	if script == "" {
+		return nil, nil
+	}
+	voiceID := strings.TrimSpace(req.VoiceID)
+	if voiceID == "" {
+		voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
+	}
+	audioOut, err := reg.GenerateAudioWithFallback(ctx, strings.TrimSpace(req.VoiceProvider), provider.AudioRequest{
+		Prompt:  script,
+		Text:    script,
+		Mode:    provider.AudioTTS,
+		VoiceID: voiceID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(audioOut.Data) == 0 {
+		return nil, fmt.Errorf("%w: generated voiceover audio is empty", ErrInvalidMedia)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
@@ -1792,8 +1934,20 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 		s.recordMux("error")
 		return nil, fmt.Errorf("media: write temp video: %w", err)
 	}
+	audioExt := audioOut.Extension
+	if audioExt == "" {
+		audioExt = ExtensionForMIME(audioOut.MIMEType)
+	}
+	if audioExt == "" {
+		audioExt = ".wav"
+	}
+	audioPath := filepath.Join(tmpDir, "voiceover"+audioExt)
+	if err := os.WriteFile(audioPath, audioOut.Data, 0o600); err != nil {
+		s.recordMux("error")
+		return nil, fmt.Errorf("media: write temp voiceover audio: %w", err)
+	}
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
-	if err := s.muxer.Mux(ctx, videoPath, audioPath, outPath); err != nil {
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
 		s.recordMux("error")
 		return nil, err
 	}
@@ -1807,7 +1961,99 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 	out.Data = muxedData
 	out.MIMEType = "video/mp4"
 	out.Extension = ".mp4"
+	if s.muxer.ProbeAvailable() {
+		if d, perr := s.muxer.ProbeDuration(ctx, outPath); perr == nil && d > 0 {
+			out.DurationMS = d.Milliseconds()
+		}
+	}
 	return &out, nil
+}
+
+func defaultVoiceoverMuxOptions() MuxVoiceoverOptions {
+	return MuxVoiceoverOptions{
+		Loudnorm:          true,
+		LeadInMS:          350,
+		MaxTempo:          1.15,
+		TargetLUFS:        -14.0,
+		KeepVideoDuration: true,
+	}
+}
+
+func materializeAssetPath(ctx context.Context, activeSt Storage, asset *domain.MediaAsset, tmpDir, name string, maxBytes int64) (string, error) {
+	if activeSt == nil {
+		return "", fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+	}
+	if asset == nil || strings.TrimSpace(asset.StorageKey) == "" {
+		return "", fmt.Errorf("%w: asset has no storage key", ErrInvalidMedia)
+	}
+	if p, err := activeSt.Path(asset.StorageKey); err == nil && strings.TrimSpace(p) != "" {
+		if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+			return p, nil
+		}
+	}
+	data, err := activeSt.Read(ctx, asset.StorageKey, maxBytes)
+	if err != nil {
+		return "", fmt.Errorf("media: read asset %s for mux: %w", asset.ID, err)
+	}
+	ext := ExtensionForMIME(asset.MIMEType)
+	if ext == "" {
+		ext = filepath.Ext(asset.StorageKey)
+	}
+	if ext == "" {
+		ext = ".bin"
+	}
+	dest := filepath.Join(tmpDir, name+ext)
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		return "", fmt.Errorf("media: materialize temp asset %s: %w", name, err)
+	}
+	return dest, nil
+}
+
+func isSocialCardVideoRequest(req GenerateInput, cfg Config) bool {
+	if strings.EqualFold(strings.TrimSpace(req.Provider), "social-card") {
+		return true
+	}
+	model := strings.TrimSpace(req.Model)
+	if strings.EqualFold(model, "zenit-reel-v1") || strings.EqualFold(model, "zenit-browser-reel-v1") {
+		return true
+	}
+	if strings.TrimSpace(req.Provider) == "" && len(cfg.Routing.Video) > 0 && strings.EqualFold(strings.TrimSpace(cfg.Routing.Video[0]), "social-card") {
+		return true
+	}
+	return false
+}
+
+func normalizeSocialCardReelAudioMode(rawMode string, hasVoiceoverPath bool) string {
+	switch strings.ToLower(strings.TrimSpace(rawMode)) {
+	case "ambient":
+		return "ambient"
+	case "voiceover":
+		if hasVoiceoverPath {
+			return "voiceover"
+		}
+		return "silent"
+	case "", "silent", "silence":
+		return "silent"
+	default:
+		return "silent"
+	}
+}
+
+func shouldSynthesizeInlineVoiceover(reelAudioMode string) bool {
+	switch strings.ToLower(strings.TrimSpace(reelAudioMode)) {
+	case "", "voiceover":
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneParamsMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
@@ -1841,7 +2087,7 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 			}
 			reg.Register(p)
 			continue
-		case "antigravity", "social-card":
+		case "antigravity", "social-card", "piper":
 			p, err := s.buildProvider(id, pc, "")
 			if err != nil {
 				s.log.Warn("build media provider failed", "provider", id, "err", redactSecrets(err.Error()))
@@ -1958,6 +2204,17 @@ func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, ac
 		return provider.NewOpenAI(pCfg, opts...), nil
 	case "elevenlabs":
 		return provider.NewElevenLabs(pCfg, opts...), nil
+	case "piper":
+		if pCfg.DefaultVoiceID == "" {
+			if defVoice := strings.TrimSpace(s.config().Defaults.DefaultVoiceID); defVoice != "" {
+				if _, ok := s.piperManager().ResolveVoice(defVoice); ok {
+					pCfg.DefaultVoiceID = defVoice
+				}
+			}
+		}
+		p := provider.NewPiper(pCfg, s.piperManager(), false)
+		p.SetTextNormalizer(provider.NormalizeGermanSpeechText)
+		return p, nil
 	case "custom":
 		return provider.NewCustom(pCfg, opts...), nil
 	case "social-card":
@@ -2326,17 +2583,17 @@ func (s *Service) DeleteAsset(ctx context.Context, id uuid.UUID) error {
 
 // ListVoices queries available TTS voices from the specified provider.
 func (s *Service) ListVoices(ctx context.Context, providerID string) ([]domain.MediaVoice, error) {
-	providerID = strings.TrimSpace(providerID)
+	providerID = strings.ToLower(strings.TrimSpace(providerID))
 	if providerID == "stub" && s.opts.UseStub {
 		return voicesToDomain(provider.NewStub(), ctx)
 	}
 	cfg := s.config()
 	pc, ok := cfg.Providers[providerID]
-	if !ok {
+	if !ok && providerID != "piper" {
 		return nil, fmt.Errorf("%w: unknown provider %q", provider.ErrNotConfigured, providerID)
 	}
 	var apiKey string
-	if s.opts.Secrets != nil {
+	if providerID != "piper" && s.opts.Secrets != nil {
 		k, err := s.opts.Secrets.MediaProviderKey(ctx, providerID)
 		if err != nil {
 			return nil, fmt.Errorf("media: load provider key: %w", err)
@@ -2366,6 +2623,362 @@ func (s *Service) ListVoices(ctx context.Context, providerID string) ([]domain.M
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) piperManager() *provider.PiperManager {
+	s.piperMu.Lock()
+	defer s.piperMu.Unlock()
+	if s.piperMgr != nil {
+		return s.piperMgr
+	}
+	if s.opts.PiperManager != nil {
+		s.piperMgr = s.opts.PiperManager
+		return s.piperMgr
+	}
+	s.piperMgr = provider.NewPiperManager(provider.PiperManagerConfig{
+		DataDir: s.opts.DataDir,
+		Logger:  s.log,
+	})
+	return s.piperMgr
+}
+
+func piperStatusToDomain(st provider.PiperStatus) domain.PiperStatus {
+	voices := make([]domain.PiperVoiceStatus, len(st.Voices))
+	for i, v := range st.Voices {
+		voices[i] = domain.PiperVoiceStatus{
+			ID:          v.ID,
+			Name:        v.Name,
+			Language:    v.Language,
+			Gender:      v.Gender,
+			Quality:     v.Quality,
+			Description: v.Description,
+			Installed:   v.Installed,
+			SizeBytes:   v.SizeBytes,
+		}
+	}
+	return domain.PiperStatus{
+		Installed:      st.Installed,
+		BinaryPath:     st.BinaryPath,
+		Arch:           st.Arch,
+		DefaultVoiceID: st.DefaultVoiceID,
+		Voices:         voices,
+		Installing:     st.Installing,
+		Error:          redactSecrets(st.Error),
+	}
+}
+
+// PiperStatus returns the installation status of the local Piper TTS binary
+// and German neural voice models without blocking on downloads.
+func (s *Service) PiperStatus(ctx context.Context) domain.PiperStatus {
+	mgr := s.piperManager()
+	out := piperStatusToDomain(mgr.Status(ctx))
+	if defVoice := strings.TrimSpace(s.config().Defaults.DefaultVoiceID); defVoice != "" {
+		if _, ok := mgr.ResolveVoice(defVoice); ok {
+			out.DefaultVoiceID = defVoice
+		}
+	}
+	return out
+}
+
+// InstallPiper downloads and verifies the local Piper TTS binary and requested
+// voice model (defaulting to provider.DefaultPiperVoiceID when voiceID is empty).
+func (s *Service) InstallPiper(ctx context.Context, voiceID string) (domain.PiperStatus, error) {
+	mgr := s.piperManager()
+	st, err := mgr.Install(ctx, strings.TrimSpace(voiceID))
+	out := piperStatusToDomain(st)
+	if defVoice := strings.TrimSpace(s.config().Defaults.DefaultVoiceID); defVoice != "" {
+		if _, ok := mgr.ResolveVoice(defVoice); ok {
+			out.DefaultVoiceID = defVoice
+		}
+	}
+	return out, err
+}
+
+// PreviewPiperVoice synthesizes a short German voice sample locally using Piper
+// (normalized via NormalizeGermanSpeechText, capped to 400 runes) and returns
+// the raw WAV bytes along with "audio/wav".
+func (s *Service) PreviewPiperVoice(ctx context.Context, text, voiceID string) ([]byte, string, error) {
+	clean := provider.NormalizeGermanSpeechText(text)
+	if clean == "" {
+		return nil, "", fmt.Errorf("%w: preview text is required", ErrInvalidMedia)
+	}
+	if runes := []rune(clean); len(runes) > 400 {
+		clean = strings.TrimSpace(string(runes[:400]))
+	}
+
+	mgr := s.piperManager()
+	cfg := s.config()
+	pc := cfg.Providers["piper"]
+
+	resolvedVoice := strings.TrimSpace(voiceID)
+	if resolvedVoice == "" {
+		if pcVoice := strings.TrimSpace(pc.DefaultVoiceID); pcVoice != "" {
+			resolvedVoice = pcVoice
+		} else if defVoice := strings.TrimSpace(cfg.Defaults.DefaultVoiceID); defVoice != "" {
+			if _, ok := mgr.ResolveVoice(defVoice); ok {
+				resolvedVoice = defVoice
+			}
+		}
+	}
+	if resolvedVoice == "" {
+		resolvedVoice = provider.DefaultPiperVoiceID
+	}
+
+	pCfg := provider.ProviderConfig{
+		ID:             "piper",
+		Enabled:        true,
+		DefaultVoiceID: resolvedVoice,
+	}
+	if pc.TimeoutSeconds > 0 {
+		pCfg.Timeout = time.Duration(pc.TimeoutSeconds) * time.Second
+	}
+	p := provider.NewPiper(pCfg, mgr, false)
+	p.SetTextNormalizer(provider.NormalizeGermanSpeechText)
+
+	out, err := p.GenerateAudio(ctx, provider.AudioRequest{
+		Prompt:  clean,
+		Text:    clean,
+		Mode:    provider.AudioTTS,
+		VoiceID: resolvedVoice,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return out.Data, "audio/wav", nil
+}
+
+// AddVoiceoverToAsset generates a German TTS voiceover for an existing ready
+// video asset, masters and muxes it at -14 LUFS preserving the full video
+// duration, stores the resulting video as a new selected ready asset, and
+// syncs the draft's selected media.
+func (s *Service) AddVoiceoverToAsset(ctx context.Context, assetID uuid.UUID, req VoiceoverRequest, actor string) (domain.MediaAsset, error) {
+	started := time.Now()
+	if s.st == nil {
+		return domain.MediaAsset{}, fmt.Errorf("%w: media service store is not configured", ErrInvalidMedia)
+	}
+	videoAsset, err := s.st.GetMediaAsset(ctx, assetID)
+	if err != nil {
+		return domain.MediaAsset{}, err
+	}
+	if videoAsset.Kind != domain.MediaKindVideo || videoAsset.Status != domain.MediaStatusReady || strings.TrimSpace(videoAsset.StorageKey) == "" {
+		return domain.MediaAsset{}, fmt.Errorf("%w: target asset must be a ready video asset", ErrInvalidMedia)
+	}
+	if !s.FFmpegAvailable() {
+		return domain.MediaAsset{}, ErrFFmpegUnavailable
+	}
+
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil {
+		return domain.MediaAsset{}, err
+	}
+	if activeSt == nil {
+		return domain.MediaAsset{}, fmt.Errorf("%w: media service storage is not configured", ErrInvalidMedia)
+	}
+
+	draft, err := s.st.GetDraft(ctx, videoAsset.DraftID)
+	if err != nil {
+		return domain.MediaAsset{}, err
+	}
+	cfg := s.config()
+	if err := s.checkAssetLimit(ctx, videoAsset.DraftID, cfg); err != nil {
+		return domain.MediaAsset{}, err
+	}
+
+	rawScript := strings.TrimSpace(req.Script)
+	if rawScript == "" {
+		rawScript = strings.TrimSpace(draft.Text)
+	}
+	script := provider.TrimSpeechToWordBudget(provider.NormalizeGermanSpeechText(rawScript), 45)
+	if script == "" {
+		return domain.MediaAsset{}, fmt.Errorf("%w: voiceover script is empty", ErrInvalidMedia)
+	}
+
+	reg, secretsUsed, err := s.buildRegistry(ctx, cfg)
+	if err != nil {
+		return domain.MediaAsset{}, &redactedError{msg: redactSecrets(err.Error(), secretsUsed...), raw: err}
+	}
+
+	voiceID := strings.TrimSpace(req.VoiceID)
+	if voiceID == "" {
+		voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
+	}
+	explicitProvider := strings.TrimSpace(req.Provider)
+
+	audioOut, err := reg.GenerateAudioWithFallback(ctx, explicitProvider, provider.AudioRequest{
+		Prompt:  script,
+		Text:    script,
+		Mode:    provider.AudioTTS,
+		VoiceID: voiceID,
+	})
+	if err != nil {
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, &redactedError{msg: redactSecrets(err.Error(), secretsUsed...), raw: err}
+	}
+	if len(audioOut.Data) == 0 {
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, fmt.Errorf("%w: generated voiceover audio is empty", ErrInvalidMedia)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "zenitcast-vo-*")
+	if err != nil {
+		s.recordMux("error")
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, fmt.Errorf("media: create voiceover temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	videoPath, err := materializeAssetPath(ctx, activeSt, videoAsset, tmpDir, "video", cfg.maxBytesForKind(domain.MediaKindVideo))
+	if err != nil {
+		s.recordMux("error")
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, err
+	}
+
+	audioExt := audioOut.Extension
+	if audioExt == "" {
+		audioExt = ExtensionForMIME(audioOut.MIMEType)
+	}
+	if audioExt == "" {
+		audioExt = ".wav"
+	}
+	audioPath := filepath.Join(tmpDir, "voiceover"+audioExt)
+	if err := os.WriteFile(audioPath, audioOut.Data, 0o600); err != nil {
+		s.recordMux("error")
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, fmt.Errorf("media: write temp voiceover audio: %w", err)
+	}
+
+	outPath := filepath.Join(tmpDir, "muxed.mp4")
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
+		s.recordMux("error")
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, err
+	}
+	muxedData, err := readBoundedFile(outPath, cfg.maxBytesForKind(domain.MediaKindVideo))
+	if err != nil {
+		s.recordMux("error")
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, err
+	}
+	s.recordMux("ok")
+
+	var probedDurationMS int64
+	if s.muxer.ProbeAvailable() {
+		if d, perr := s.muxer.ProbeDuration(ctx, outPath); perr == nil && d > 0 {
+			probedDurationMS = d.Milliseconds()
+		}
+	}
+
+	meta, err := InspectMedia(muxedData)
+	if err != nil {
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, err
+	}
+	if meta.Kind != domain.MediaKindVideo {
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, fmt.Errorf("%w: muxed output detected as %s (%s), expected video", ErrUnsupportedMIME, meta.MIMEType, meta.Kind)
+	}
+
+	ext := ExtensionForMIME(meta.MIMEType)
+	if ext == "" {
+		ext = ".mp4"
+	}
+	newID := uuid.New()
+	key := buildStorageKey(videoAsset.DraftID, newID, ext)
+	stored, err := activeSt.Put(ctx, key, domain.MediaKindVideo, muxedData)
+	if err != nil {
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, err
+	}
+
+	width := videoAsset.Width
+	if width <= 0 {
+		width = stored.Width
+	}
+	if width <= 0 {
+		width = meta.Width
+	}
+	height := videoAsset.Height
+	if height <= 0 {
+		height = stored.Height
+	}
+	if height <= 0 {
+		height = meta.Height
+	}
+	durationMS := probedDurationMS
+	if durationMS <= 0 {
+		durationMS = videoAsset.DurationMS
+	}
+	if durationMS <= 0 {
+		durationMS = stored.DurationMS
+	}
+	if durationMS <= 0 {
+		durationMS = meta.DurationMS
+	}
+
+	usedVoiceID := voiceID
+	if usedVoiceID == "" && strings.TrimSpace(audioOut.Model) != "" {
+		usedVoiceID = strings.TrimSpace(audioOut.Model)
+	}
+	srcID := assetID
+	newAsset := &domain.MediaAsset{
+		ID:            newID,
+		DraftID:       videoAsset.DraftID,
+		Kind:          domain.MediaKindVideo,
+		Status:        domain.MediaStatusReady,
+		Source:        domain.MediaSourceMux,
+		Provider:      videoAsset.Provider,
+		Model:         videoAsset.Model,
+		Prompt:        videoAsset.Prompt,
+		AltText:       videoAsset.AltText,
+		Transcript:    script,
+		AspectRatio:   videoAsset.AspectRatio,
+		VoiceID:       usedVoiceID,
+		AudioMode:     domain.AudioModeTTS,
+		SourceAssetID: &srcID,
+		MIMEType:      stored.MIMEType,
+		SizeBytes:     stored.SizeBytes,
+		Width:         width,
+		Height:        height,
+		DurationMS:    durationMS,
+		StorageKey:    stored.Key,
+		SHA256:        stored.SHA256,
+		Selected:      true,
+		SortOrder:     videoAsset.SortOrder,
+		CreatedBy:     strings.TrimSpace(actor),
+	}
+
+	s.autoSelectMu.Lock()
+	createErr := s.st.CreateMediaAsset(ctx, newAsset)
+	if createErr != nil {
+		s.autoSelectMu.Unlock()
+		_ = activeSt.Delete(context.WithoutCancel(ctx), stored.Key)
+		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
+		return domain.MediaAsset{}, createErr
+	}
+	if existing, lerr := s.st.ListMediaAssetsByDraft(ctx, videoAsset.DraftID); lerr == nil {
+		for _, a := range existing {
+			if a.ID == newAsset.ID || a.Kind != domain.MediaKindVideo || !a.Selected {
+				continue
+			}
+			if _, uerr := s.st.UpdateMediaAssetMeta(ctx, a.ID, store.MediaAssetMeta{
+				AltText:   a.AltText,
+				Selected:  false,
+				SortOrder: a.SortOrder,
+			}); uerr != nil {
+				s.log.Warn("deselect prior selected video asset failed", "assetId", a.ID, "draftId", videoAsset.DraftID, "err", redactSecrets(uerr.Error()))
+			}
+		}
+	} else {
+		s.log.Warn("list draft assets for voiceover deselection failed", "draftId", videoAsset.DraftID, "err", redactSecrets(lerr.Error()))
+	}
+	s.autoSelectMu.Unlock()
+
+	if err := s.st.SyncDraftMedia(context.WithoutCancel(ctx), videoAsset.DraftID); err != nil {
+		s.log.Warn("sync draft media after voiceover failed", "draftId", videoAsset.DraftID, "err", redactSecrets(err.Error()))
+	}
+	s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "ok", time.Since(started))
+	return *newAsset, nil
 }
 
 func voicesToDomain(vl provider.VoiceLister, ctx context.Context) ([]domain.MediaVoice, error) {
