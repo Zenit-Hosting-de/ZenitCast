@@ -46,8 +46,11 @@ const postMetricsSelectPrefix = `
 			LIMIT 1
 		) m ON true
 		LEFT JOIN LATERAL (
-			SELECT ma.kind, ma.source, ma.provider, ma.model
+			SELECT ma.kind, ma.source,
+				CASE WHEN ma.source = 'mux' THEN COALESCE(NULLIF(ma.provider, ''), src.provider, '') ELSE COALESCE(ma.provider, '') END AS provider,
+				CASE WHEN ma.source = 'mux' THEN COALESCE(NULLIF(ma.model, ''), src.model, '') ELSE COALESCE(ma.model, '') END AS model
 			FROM media_asset ma
+			LEFT JOIN media_asset src ON ma.source = 'mux' AND src.id = ma.source_asset_id
 			WHERE ma.draft_id = d.id AND ma.status = 'ready' AND ma.selected = true
 			ORDER BY CASE WHEN ma.source = 'mux' THEN 0 ELSE 1 END, ma.sort_order ASC, ma.created_at ASC, ma.id ASC
 			LIMIT 1
@@ -153,7 +156,12 @@ func (s *Store) GetPipelineHealthStats(ctx context.Context, since time.Time, pla
 		SELECT
 			count(*) FILTER (WHERE ma.status = 'ready')::int,
 			count(*) FILTER (WHERE ma.status = 'failed')::int,
-			COALESCE(AVG(ma.duration_ms) FILTER (WHERE ma.status = 'ready' AND ma.duration_ms > 0), 0)::float8
+			COALESCE(AVG(EXTRACT(EPOCH FROM (ma.updated_at - ma.created_at)) * 1000.0) FILTER (
+				WHERE ma.status = 'ready'
+					AND ma.source <> 'upload'
+					AND ma.updated_at > ma.created_at
+					AND ma.updated_at - ma.created_at <= interval '30 minutes'
+			), 0)::float8
 		FROM media_asset ma
 		JOIN platform_draft d ON d.id = ma.draft_id
 		WHERE ma.created_at >= $1

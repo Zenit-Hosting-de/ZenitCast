@@ -262,12 +262,15 @@ func TestGetPipelineHealthStatsAndIndexes(t *testing.T) {
 	s := storetest.New(t)
 	c := ctx(t)
 
-	// Verify 00021 indexes exist.
+	// Verify 00021 and 00022 indexes exist.
 	for _, idxName := range []string{
 		"publication_published_platform_idx",
 		"publication_created_status_idx",
 		"media_asset_draft_ready_sel_idx",
 		"autopilot_run_completed_post_idx",
+		"publication_published_at_idx",
+		"media_asset_created_idx",
+		"autopilot_run_completed_post_id_idx",
 	} {
 		var ok bool
 		must(t, s.Pool().QueryRow(c, `
@@ -286,6 +289,7 @@ func TestGetPipelineHealthStatsAndIndexes(t *testing.T) {
 
 	d1 := newDraft(t, s, domain.PlatformBluesky, domain.DraftPublished, nil)
 	d2 := newDraft(t, s, domain.PlatformBluesky, domain.DraftFailed, nil)
+	// Ready AI video: 12s render duration (DurationMS=60000 clip length must be ignored).
 	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
 		DraftID:    d1.ID,
 		Kind:       domain.MediaKindVideo,
@@ -293,17 +297,52 @@ func TestGetPipelineHealthStatsAndIndexes(t *testing.T) {
 		Source:     domain.MediaSourceAI,
 		Provider:   "gemini",
 		Model:      "veo-3",
-		DurationMS: 12000,
+		DurationMS: 60000,
 		CostHint:   "gemini:veo-3",
 		Selected:   true,
+		CreatedAt:  now.Add(-10 * time.Minute),
+		UpdatedAt:  now.Add(-10*time.Minute + 12*time.Second),
+	}))
+	// Ready AI image: 6s render duration -> average with 12s must be 9000ms.
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:   d1.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusReady,
+		Source:    domain.MediaSourceAI,
+		Provider:  "social-card",
+		Model:     "zenit-card-v1",
+		CreatedAt: now.Add(-9 * time.Minute),
+		UpdatedAt: now.Add(-9*time.Minute + 6*time.Second),
+	}))
+	// Ready upload: excluded from render avg (source = 'upload'), still counted in MediaReadyCount.
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:   d1.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusReady,
+		Source:    domain.MediaSourceUpload,
+		Provider:  "local",
+		CreatedAt: now.Add(-8 * time.Minute),
+		UpdatedAt: now.Add(-8*time.Minute + 30*time.Second),
+	}))
+	// Ready AI asset edited >30m later: excluded from render avg, still counted in MediaReadyCount.
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:   d1.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusReady,
+		Source:    domain.MediaSourceAI,
+		Provider:  "social-card",
+		CreatedAt: now.Add(-45 * time.Minute),
+		UpdatedAt: now.Add(-5 * time.Minute),
 	}))
 	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
-		DraftID:  d2.ID,
-		Kind:     domain.MediaKindImage,
-		Status:   domain.MediaStatusFailed,
-		Source:   domain.MediaSourceAI,
-		Provider: "gemini",
-		CostHint: "gemini:imagen",
+		DraftID:   d2.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusFailed,
+		Source:    domain.MediaSourceAI,
+		Provider:  "gemini",
+		CostHint:  "gemini:imagen",
+		CreatedAt: now.Add(-7 * time.Minute),
+		UpdatedAt: now.Add(-7*time.Minute + 4*time.Second),
 	}))
 
 	addPub := func(d *domain.PlatformDraft, status domain.PublicationStatus) {
@@ -355,7 +394,7 @@ func TestGetPipelineHealthStatsAndIndexes(t *testing.T) {
 	if stats.SuccessRate != 0.5 || stats.ErrorRate != 0.5 {
 		t.Fatalf("unexpected pub rates: success=%v error=%v", stats.SuccessRate, stats.ErrorRate)
 	}
-	if stats.MediaReadyCount != 1 || stats.MediaFailedCount != 1 || stats.AvgMediaDurationMs != 12000 {
+	if stats.MediaReadyCount != 4 || stats.MediaFailedCount != 1 || stats.AvgMediaDurationMs != 9000 {
 		t.Fatalf("unexpected media stats: %+v", stats)
 	}
 	if len(stats.MediaCostHints) != 2 {
@@ -495,6 +534,143 @@ func TestAutopilotRunForeignKeysAreIndexed(t *testing.T) {
 			fk.table, fk.column).Scan(&ok))
 		if !ok {
 			t.Errorf("no index leads with %s.%s", fk.table, fk.column)
+		}
+	}
+}
+
+func TestListPublishedPostMetricsMuxSourceFallback(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	acc := &domain.PlatformAccount{Platform: domain.PlatformMeta, DisplayName: "IG", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	d := newDraft(t, s, domain.PlatformMeta, domain.DraftPublished, nil)
+
+	src := &domain.MediaAsset{
+		DraftID:  d.ID,
+		Kind:     domain.MediaKindVideo,
+		Status:   domain.MediaStatusReady,
+		Source:   domain.MediaSourceAI,
+		Provider: "social-card",
+		Model:    "zenit-browser-reel-v1",
+		Selected: false,
+	}
+	must(t, s.CreateMediaAsset(c, src))
+
+	mux := &domain.MediaAsset{
+		DraftID:       d.ID,
+		Kind:          domain.MediaKindVideo,
+		Status:        domain.MediaStatusReady,
+		Source:        domain.MediaSourceMux,
+		Provider:      "",
+		Model:         "",
+		SourceAssetID: &src.ID,
+		Selected:      true,
+	}
+	must(t, s.CreateMediaAsset(c, mux))
+
+	e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+	must(t, s.CreateScheduleEntry(c, e))
+	p := &domain.Publication{
+		ScheduleEntryID: e.ID,
+		DraftID:         d.ID,
+		Platform:        domain.PlatformMeta,
+		AccountID:       acc.ID,
+		IdempotencyKey:  uuid.NewString(),
+		ExternalPostID:  uuid.NewString(),
+		Status:          domain.PublicationPublished,
+		PublishedAt:     &now,
+		Attempts:        1,
+	}
+	must(t, s.CreatePublication(c, p))
+
+	rows, err := s.ListPublishedPostMetrics(c, now.Add(-time.Hour), domain.PlatformMeta, 10)
+	must(t, err)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(rows))
+	}
+	if rows[0].MediaKind != "mux" || rows[0].Provider != "social-card" || rows[0].Model != "zenit-browser-reel-v1" {
+		t.Fatalf("mux fallback = %+v, want kind=mux provider=social-card model=zenit-browser-reel-v1", rows[0])
+	}
+}
+
+func TestListPublicationsForMetricsIgnoreCheckpoints(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	acc := &domain.PlatformAccount{Platform: domain.PlatformMastodon, DisplayName: "M", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+
+	publish := func(age time.Duration, lastFetch *time.Duration) *domain.Publication {
+		t.Helper()
+		d := newDraft(t, s, domain.PlatformMastodon, domain.DraftPublished, nil)
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		at := now.Add(-age)
+		p := &domain.Publication{
+			ScheduleEntryID: e.ID,
+			DraftID:         d.ID,
+			Platform:        domain.PlatformMastodon,
+			AccountID:       acc.ID,
+			IdempotencyKey:  uuid.NewString(),
+			ExternalPostID:  uuid.NewString(),
+			Status:          domain.PublicationPublished,
+			PublishedAt:     &at,
+		}
+		must(t, s.CreatePublication(c, p))
+		if lastFetch != nil {
+			must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{
+				PublicationID: p.ID,
+				FetchedAt:     now.Add(-*lastFetch),
+			}))
+		}
+		return p
+	}
+	dur := func(d time.Duration) *time.Duration { return &d }
+
+	// Fresh post (<1h, never fetched) — not checkpoint-due yet.
+	freshNewest := publish(10*time.Minute, nil)
+	// Older post (<1h, never fetched) — also not checkpoint-due yet.
+	freshOlder := publish(30*time.Minute, nil)
+	// Recently fetched post (1h done, 24h not yet due).
+	fetchedOld := publish(3*time.Hour, dur(2*time.Hour))
+	// Very recently fetched post (1h done, 24h not yet due).
+	fetchedRecent := publish(2*time.Hour, dur(15*time.Minute))
+
+	checkpoints := []time.Duration{time.Hour, 24 * time.Hour}
+	since := now.Add(-7 * 24 * time.Hour)
+
+	// Without IgnoreCheckpoints: none of the four posts are checkpoint-due.
+	due, err := s.ListPublicationsForMetrics(c, store.MetricsQuery{
+		Now:         now,
+		Since:       since,
+		Checkpoints: checkpoints,
+	})
+	must(t, err)
+	if len(due) != 0 {
+		t.Fatalf("IgnoreCheckpoints=false returned %d rows, want 0", len(due))
+	}
+
+	// With IgnoreCheckpoints=true (even with nil Checkpoints): all 4 returned,
+	// ordered by m.last NULLS FIRST, p.published_at DESC, p.id.
+	all, err := s.ListPublicationsForMetrics(c, store.MetricsQuery{
+		Now:               now,
+		Since:             since,
+		IgnoreCheckpoints: true,
+	})
+	must(t, err)
+	wantOrder := []uuid.UUID{freshNewest.ID, freshOlder.ID, fetchedOld.ID, fetchedRecent.ID}
+	if len(all) != len(wantOrder) {
+		t.Fatalf("IgnoreCheckpoints=true returned %d rows, want %d", len(all), len(wantOrder))
+	}
+	for i, wantID := range wantOrder {
+		if all[i].ID != wantID {
+			t.Fatalf("order[%d] = %s, want %s (got=%v)", i, all[i].ID, wantID, all)
 		}
 	}
 }

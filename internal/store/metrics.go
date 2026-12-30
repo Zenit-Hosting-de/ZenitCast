@@ -68,6 +68,10 @@ type MetricsQuery struct {
 	ExcludePublications []uuid.UUID
 	ExcludeAccounts     []uuid.UUID
 	Limit               int // default 100
+	// IgnoreCheckpoints, when true, returns PUBLISHED publications at or after
+	// Since regardless of checkpoint schedule (e.g. for on-demand manual sync),
+	// ordered by oldest fetch first and newest publication first.
+	IgnoreCheckpoints bool
 }
 
 // ListPublicationsForMetrics returns PUBLISHED publications with an external
@@ -77,10 +81,17 @@ type MetricsQuery struct {
 // mirrors analytics.DueCheckpoint, so publications that are not due do not
 // take batch slots. Oldest fetch first (publications without snapshots
 // first), so the metrics job refreshes them round-robin.
+//
+// When q.IgnoreCheckpoints is true, due-checkpoint filtering is bypassed and
+// ties on last fetch time are ordered by published_at DESC, id.
 func (s *Store) ListPublicationsForMetrics(ctx context.Context, q MetricsQuery) ([]domain.Publication, error) {
 	cps := make([]int64, len(q.Checkpoints))
 	for i, c := range q.Checkpoints {
 		cps[i] = c.Microseconds()
+	}
+	orderBy := `m.last NULLS FIRST, p.published_at, p.id`
+	if q.IgnoreCheckpoints {
+		orderBy = `m.last NULLS FIRST, p.published_at DESC, p.id`
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+` FROM publication p
 		LEFT JOIN LATERAL (SELECT max(fetched_at) AS last FROM metric_snapshot m WHERE m.publication_id = p.id) m ON true
@@ -88,12 +99,12 @@ func (s *Store) ListPublicationsForMetrics(ctx context.Context, q MetricsQuery) 
 			FROM unnest($3::bigint[]) AS c
 			WHERE p.published_at + make_interval(secs => c / 1000000.0) <= $2) cp
 		WHERE p.status = 'PUBLISHED' AND p.external_post_id <> '' AND p.published_at >= $1
-			AND cp.due IS NOT NULL AND (m.last IS NULL OR m.last < cp.due)
+			AND ($8::boolean OR (cp.due IS NOT NULL AND (m.last IS NULL OR m.last < cp.due)))
 			AND ($4::text[] IS NULL OR p.platform = ANY($4::text[]))
 			AND NOT p.id = ANY(COALESCE($5::uuid[], '{}'))
 			AND NOT p.account_id = ANY(COALESCE($6::uuid[], '{}'))
-		ORDER BY m.last NULLS FIRST, p.published_at, p.id LIMIT $7`,
-		q.Since, q.Now, cps, q.Platforms, q.ExcludePublications, q.ExcludeAccounts, limitOr(q.Limit, 100))
+		ORDER BY `+orderBy+` LIMIT $7`,
+		q.Since, q.Now, cps, q.Platforms, q.ExcludePublications, q.ExcludeAccounts, limitOr(q.Limit, 100), q.IgnoreCheckpoints)
 	if err != nil {
 		return nil, err
 	}

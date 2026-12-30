@@ -64,46 +64,48 @@ type PostMetricRow struct {
 
 // TopPost is a ranked publication inside PostInsightsReport.
 type TopPost struct {
-	PublicationID  uuid.UUID `json:"publicationId"`
-	DraftID        uuid.UUID `json:"draftId"`
-	Platform       string    `json:"platform"`
-	ExternalURL    string    `json:"externalUrl,omitempty"`
-	PublishedAt    time.Time `json:"publishedAt"`
-	TextSnippet    string    `json:"textSnippet"`
-	MediaKind      string    `json:"mediaKind"`
-	Provider       string    `json:"provider,omitempty"`
-	Model          string    `json:"model,omitempty"`
-	Hashtags       []string  `json:"hashtags"`
-	Impressions    int64     `json:"impressions"`
-	Reach          int64     `json:"reach"`
-	Likes          int64     `json:"likes"`
-	Shares         int64     `json:"shares"`
-	Comments       int64     `json:"comments"`
-	Clicks         int64     `json:"clicks"`
-	Saves          int64     `json:"saves,omitempty"`
-	Format         string    `json:"format,omitempty"`
-	FormatLabel    string    `json:"formatLabel,omitempty"`
-	PillarID       string    `json:"pillarId,omitempty"`
-	PillarName     string    `json:"pillarName,omitempty"`
-	Score          float64   `json:"score"`
-	EngagementRate float64   `json:"engagementRate"`
+	PublicationID  uuid.UUID  `json:"publicationId"`
+	DraftID        uuid.UUID  `json:"draftId"`
+	Platform       string     `json:"platform"`
+	ExternalURL    string     `json:"externalUrl,omitempty"`
+	PublishedAt    time.Time  `json:"publishedAt"`
+	TextSnippet    string     `json:"textSnippet"`
+	MediaKind      string     `json:"mediaKind"`
+	Provider       string     `json:"provider,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Hashtags       []string   `json:"hashtags"`
+	Impressions    int64      `json:"impressions"`
+	Reach          int64      `json:"reach"`
+	Likes          int64      `json:"likes"`
+	Shares         int64      `json:"shares"`
+	Comments       int64      `json:"comments"`
+	Clicks         int64      `json:"clicks"`
+	Saves          int64      `json:"saves,omitempty"`
+	Format         string     `json:"format,omitempty"`
+	FormatLabel    string     `json:"formatLabel,omitempty"`
+	PillarID       string     `json:"pillarId,omitempty"`
+	PillarName     string     `json:"pillarName,omitempty"`
+	Score          float64    `json:"score"`
+	EngagementRate float64    `json:"engagementRate"`
+	FetchedAt      *time.Time `json:"fetchedAt,omitempty"`
 }
 
 // --- Advanced Insights Dashboard DTOs --------------------------------------
 
 // InsightsKPIs aggregates top-level engagement and reach metrics for a time window.
 type InsightsKPIs struct {
-	Posts          int     `json:"posts"`
-	Reach          int64   `json:"reach"`
-	Impressions    int64   `json:"impressions"`
-	Likes          int64   `json:"likes"`
-	Comments       int64   `json:"comments"`
-	Shares         int64   `json:"shares"`
-	Saves          int64   `json:"saves"`
-	Clicks         int64   `json:"clicks"`
-	Engagements    int64   `json:"engagements"`
-	EngagementRate float64 `json:"engagementRate"` // 0..1 ratio
-	AvgScore       float64 `json:"avgScore"`
+	Posts            int     `json:"posts"`
+	PostsWithMetrics int     `json:"postsWithMetrics"`
+	Reach            int64   `json:"reach"`
+	Impressions      int64   `json:"impressions"`
+	Likes            int64   `json:"likes"`
+	Comments         int64   `json:"comments"`
+	Shares           int64   `json:"shares"`
+	Saves            int64   `json:"saves"`
+	Clicks           int64   `json:"clicks"`
+	Engagements      int64   `json:"engagements"`
+	EngagementRate   float64 `json:"engagementRate"` // 0..1 ratio
+	AvgScore         float64 `json:"avgScore"`
 }
 
 // InsightsDeltas holds safe period-over-period percentage deltas (nil when
@@ -203,30 +205,46 @@ type PipelineHealthStats struct {
 
 // InsightsOverview is the response DTO for GET /api/insights/overview.
 type InsightsOverview struct {
-	WindowDays       int                `json:"windowDays"`
-	Platform         string             `json:"platform,omitempty"`
-	Timezone         string             `json:"timezone"`    // "Europe/Berlin"
-	Granularity      string             `json:"granularity"` // "day"|"week"
-	GeneratedAt      time.Time          `json:"generatedAt"`
-	SampleSize       int                `json:"sampleSize"`
-	LowSampleWarning bool               `json:"lowSampleWarning"`
-	Current          InsightsKPIs       `json:"current"`
-	Previous         InsightsKPIs       `json:"previous"`
-	Deltas           InsightsDeltas     `json:"deltas"`
-	TopFormat        *FormatPerformance `json:"topFormat,omitempty"`
-	Series           []TrendSeriesPoint `json:"series"`
+	WindowDays          int                `json:"windowDays"`
+	Platform            string             `json:"platform,omitempty"`
+	Timezone            string             `json:"timezone"`    // "Europe/Berlin"
+	Granularity         string             `json:"granularity"` // "day"|"week"
+	GeneratedAt         time.Time          `json:"generatedAt"`
+	SampleSize          int                `json:"sampleSize"`
+	PostsWithMetrics    int                `json:"postsWithMetrics"`
+	LastMetricFetchedAt *time.Time         `json:"lastMetricFetchedAt,omitempty"`
+	LowSampleWarning    bool               `json:"lowSampleWarning"`
+	Current             InsightsKPIs       `json:"current"`
+	Previous            InsightsKPIs       `json:"previous"`
+	Deltas              InsightsDeltas     `json:"deltas"`
+	TopFormat           *FormatPerformance `json:"topFormat,omitempty"`
+	Series              []TrendSeriesPoint `json:"series"`
 }
 
 // InsightsBreakdown is the response DTO for GET /api/insights/breakdown.
 type InsightsBreakdown struct {
-	WindowDays     int                 `json:"windowDays"`
-	Platform       string              `json:"platform,omitempty"`
-	Timezone       string              `json:"timezone"` // "Europe/Berlin"
-	GeneratedAt    time.Time           `json:"generatedAt"`
-	ByFormat       []FormatPerformance `json:"byFormat"`
-	ByPillar       []PillarPerformance `json:"byPillar"`
-	Heatmap        []HeatmapSlot       `json:"heatmap"`
-	PipelineHealth PipelineHealthStats `json:"pipelineHealth"`
+	WindowDays     int                   `json:"windowDays"`
+	Platform       string                `json:"platform,omitempty"`
+	Timezone       string                `json:"timezone"` // "Europe/Berlin"
+	GeneratedAt    time.Time             `json:"generatedAt"`
+	ByFormat       []FormatPerformance   `json:"byFormat"`
+	ByPillar       []PillarPerformance   `json:"byPillar"`
+	ByPlatform     []PlatformPerformance `json:"byPlatform"`
+	ByHashtag      []HashtagPerformance  `json:"byHashtag"`
+	Heatmap        []HeatmapSlot         `json:"heatmap"`
+	PipelineHealth PipelineHealthStats   `json:"pipelineHealth"`
+}
+
+// InsightsSyncResult summarizes the outcome of a manual or on-demand
+// analytics metrics synchronization sweep.
+type InsightsSyncResult struct {
+	Checked         int       `json:"checked"`
+	Stored          int       `json:"stored"`
+	Skipped         int       `json:"skipped"`
+	Errors          int       `json:"errors"`
+	CooldownSeconds int       `json:"cooldownSeconds,omitempty"`
+	DurationMS      int64     `json:"durationMs"`
+	SyncedAt        time.Time `json:"syncedAt"`
 }
 
 // RecommendationItem is a single deterministic insight or action recommendation.
@@ -278,12 +296,18 @@ type InsightsExportBundle struct {
 
 // PlatformPerformance aggregates post popularity by platform.
 type PlatformPerformance struct {
-	Platform          string  `json:"platform"`
-	Posts             int     `json:"posts"`
-	Impressions       int64   `json:"impressions"`
-	Engagements       int64   `json:"engagements"`
-	AvgScore          float64 `json:"avgScore"`
-	AvgEngagementRate float64 `json:"avgEngagementRate"`
+	Platform             string  `json:"platform"`
+	Posts                int     `json:"posts"`
+	PostsWithMetrics     int     `json:"postsWithMetrics"`
+	Reach                int64   `json:"reach"`
+	Impressions          int64   `json:"impressions"`
+	Engagements          int64   `json:"engagements"`
+	AvgScore             float64 `json:"avgScore"`
+	MedianScore          float64 `json:"medianScore"`
+	AvgEngagementRate    float64 `json:"avgEngagementRate"`
+	MedianEngagementRate float64 `json:"medianEngagementRate"`
+	AvgReach             float64 `json:"avgReach"`
+	MedianReach          float64 `json:"medianReach"`
 }
 
 // MediaKindPerformance aggregates post popularity by primary media kind.
@@ -307,10 +331,15 @@ type ProviderPerformance struct {
 
 // HashtagPerformance aggregates post popularity by hashtag.
 type HashtagPerformance struct {
-	Tag              string  `json:"tag"`
-	Posts            int     `json:"posts"`
-	AvgScore         float64 `json:"avgScore"`
-	TotalEngagements int64   `json:"totalEngagements"`
+	Tag                  string  `json:"tag"`
+	Posts                int     `json:"posts"`
+	Impressions          int64   `json:"impressions"`
+	Reach                int64   `json:"reach"`
+	AvgScore             float64 `json:"avgScore"`
+	MedianScore          float64 `json:"medianScore"`
+	TotalEngagements     int64   `json:"totalEngagements"`
+	AvgEngagementRate    float64 `json:"avgEngagementRate"`
+	MedianEngagementRate float64 `json:"medianEngagementRate"`
 }
 
 // BestTimeSlot summarizes average score for a weekday/hour slot.
