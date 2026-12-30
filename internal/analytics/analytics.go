@@ -101,6 +101,10 @@ type Config struct {
 	// at Interval and doubles per consecutive failure; a later retry time
 	// announced by the platform (publish.RetryAt) always wins.
 	MaxBackoff time.Duration
+
+	// Metrics optionally records Prometheus metrics for sync outcomes,
+	// durations, and stored snapshots. Nil is a no-op.
+	Metrics *AnalyticsMetrics
 }
 
 // Collector fetches metrics. Safe for concurrent use; running several
@@ -129,9 +133,13 @@ type accountKey struct {
 	account  uuid.UUID
 }
 
-// authBackoff is how long an account with rejected credentials is skipped.
-// The scheduler and the accounts page surface the problem to the user.
+// authBackoff is how long an account with rejected or missing credentials is
+// skipped. The scheduler and the accounts page surface the problem to the user.
 const authBackoff = time.Hour
+
+// minRateLimitBackoff enforces a conservative floor (>= 60s) on rate-limit
+// backoffs (e.g., Meta/Discord) even when Interval or Retry-After is shorter.
+const minRateLimitBackoff = 60 * time.Second
 
 // New returns a Collector.
 func New(cfg Config) (*Collector, error) {
@@ -312,7 +320,12 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 			break
 		}
 		if err != nil {
-			c.log.Warn("fetching metrics failed", "publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+			if publish.ErrorCode(err) == publish.CodeNotFound {
+				c.log.Info("post not found while fetching metrics; deferring past last checkpoint",
+					"publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+			} else {
+				c.log.Warn("fetching metrics failed", "publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+			}
 			errs = append(errs, err)
 		}
 		if ok {
@@ -345,38 +358,51 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	if _, due := DueCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, last, now); !due {
 		return false, nil
 	}
+	started := time.Now()
 	accID := p.AccountID
 	acc, err := c.cfg.Accounts.ResolveAccount(ctx, p.Platform, &accID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		c.fail(p, key, err, now)
+		outcome := classifyResolveAccountError(err)
+		if outcome == OutcomeTimeout {
+			c.fail(p, key, err, now)
+		} else {
+			c.failAccountAuth(p, key, err, now)
+		}
+		c.cfg.Metrics.ObserveSync(p.Platform, outcome, time.Since(started))
 		return false, err
 	}
 	fctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	m, err := conn.FetchMetrics(fctx, acc, p.ExternalPostID)
+	fctxErr := fctx.Err()
 	cancel()
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 		c.fail(p, key, err, now)
+		c.cfg.Metrics.ObserveSync(p.Platform, classifySyncError(err, fctxErr), time.Since(started))
 		return false, err
 	}
 	if m == nil {
 		// No metrics for this post right now: try again at the next
 		// checkpoint instead of every Interval.
 		c.deferTo(p, now)
+		c.cfg.Metrics.ObserveSync(p.Platform, OutcomeEmpty, time.Since(started))
 		return false, nil
 	}
 	s := m.Snapshot(p.ID, now)
 	if err := c.cfg.Store.InsertMetricSnapshot(ctx, &s); err != nil {
+		c.cfg.Metrics.ObserveSync(p.Platform, OutcomeError, time.Since(started))
 		return false, err
 	}
 	c.mu.Lock()
 	delete(c.pubs, p.ID)
 	c.mu.Unlock()
+	c.cfg.Metrics.ObserveSync(p.Platform, OutcomeOK, time.Since(started))
+	c.cfg.Metrics.IncSnapshotsStored(p.Platform)
 	return true, nil
 }
 
@@ -447,9 +473,13 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 	}
 	switch publish.ErrorCode(err) {
 	case publish.CodeRateLimit:
-		until := now.Add(wait)
+		rlWait := max(wait, minRateLimitBackoff)
+		until := now.Add(rlWait)
 		if hasRetry && retryAt.After(until) {
 			until = retryAt
+		}
+		if until.After(b.until) {
+			b.until = until
 		}
 		if until.After(c.accounts[key]) {
 			c.accounts[key] = until
@@ -466,17 +496,69 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 			c.accounts[key] = t
 		}
 	case publish.CodeNotFound:
+		maxCP := c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1]
+		var until time.Time
 		if p.PublishedAt != nil {
-			if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {
-				b.until = next
-			} else if !ok {
-				b.until = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
-			}
-		} else {
-			b.until = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
+			until = p.PublishedAt.Add(maxCP + 24*time.Hour)
+		}
+		if !until.After(now) {
+			until = now.Add(maxCP + 24*time.Hour)
+		}
+		if until.After(b.until) {
+			b.until = until
 		}
 	}
 	c.pubs[p.ID] = b
+}
+
+// failAccountAuth records an account credential/token resolution failure and
+// blocks the account for authBackoff so sibling publications do not stall or
+// repeatedly hit the vault/store.
+func (c *Collector) failAccountAuth(p *domain.Publication, key accountKey, err error, now time.Time) {
+	c.fail(p, key, err, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until := now.Add(authBackoff)
+	if until.After(c.accounts[key]) {
+		c.accounts[key] = until
+	}
+	b := c.pubs[p.ID]
+	if until.After(b.until) {
+		b.until = until
+	}
+	c.pubs[p.ID] = b
+}
+
+func classifyResolveAccountError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return OutcomeTimeout
+	}
+	switch publish.ErrorCode(err) {
+	case publish.CodeAuth:
+		return OutcomeAuthError
+	case publish.CodeInvalidAccount:
+		return OutcomeMissingToken
+	default:
+		return OutcomeMissingToken
+	}
+}
+
+func classifySyncError(err error, fctxErr error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(fctxErr, context.DeadlineExceeded) {
+		return OutcomeTimeout
+	}
+	switch publish.ErrorCode(err) {
+	case publish.CodeRateLimit:
+		return OutcomeRateLimited
+	case publish.CodeAuth:
+		return OutcomeAuthError
+	case publish.CodeInvalidAccount:
+		return OutcomeMissingToken
+	case publish.CodeNotFound:
+		return OutcomeNotFound
+	default:
+		return OutcomeError
+	}
 }
 
 // deferTo skips the publication until its next checkpoint.

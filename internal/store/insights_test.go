@@ -162,6 +162,211 @@ func TestListPublishedPostMetrics(t *testing.T) {
 	}
 }
 
+func TestListPublishedPostMetricsEnrichedAndRange(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	acc := &domain.PlatformAccount{
+		Platform:    domain.PlatformMeta,
+		DisplayName: "Instagram",
+		Settings:    json.RawMessage(`{}`),
+		Status:      "connected",
+	}
+	must(t, s.CreatePlatformAccount(c, acc))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	createEnriched := func(title, notes, runSummary string, publishedAt time.Time, raw json.RawMessage) *domain.Publication {
+		idea := &domain.Idea{Title: title, Notes: notes, Status: domain.IdeaAccepted, Origin: domain.OriginManual}
+		must(t, s.CreateIdea(c, idea))
+		post := &domain.Post{IdeaID: idea.ID}
+		must(t, s.CreatePost(c, post))
+		if runSummary != "" {
+			fin := publishedAt.Add(-10 * time.Minute)
+			must(t, s.CreateAutopilotRun(c, &domain.AutopilotRun{
+				RunDate:    publishedAt.Format("2006-01-02"),
+				Trigger:    domain.AutopilotTriggerManual,
+				Status:     domain.AutopilotRunCompleted,
+				IdeaID:     &idea.ID,
+				PostID:     &post.ID,
+				Summary:    runSummary,
+				StartedAt:  fin.Add(-time.Minute),
+				FinishedAt: &fin,
+			}))
+		}
+		d := &domain.PlatformDraft{PostID: post.ID, Platform: domain.PlatformMeta, Text: "Body " + title, Status: domain.DraftPublished}
+		must(t, s.CreateDraft(c, d))
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: publishedAt, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		p := &domain.Publication{
+			ScheduleEntryID: e.ID,
+			DraftID:         d.ID,
+			Platform:        domain.PlatformMeta,
+			AccountID:       acc.ID,
+			IdempotencyKey:  uuid.NewString(),
+			ExternalPostID:  uuid.NewString(),
+			Status:          domain.PublicationPublished,
+			PublishedAt:     &publishedAt,
+			Attempts:        1,
+		}
+		must(t, s.CreatePublication(c, p))
+		if raw != nil {
+			must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{
+				PublicationID: p.ID,
+				FetchedAt:     publishedAt.Add(time.Hour),
+				Reach:         i64(500),
+				Likes:         i64(20),
+				Raw:           raw,
+			}))
+		}
+		return p
+	}
+
+	tPrev := now.Add(-10 * 24 * time.Hour)
+	tBoundary := now.Add(-7 * 24 * time.Hour)
+	tCurr := now.Add(-2 * 24 * time.Hour)
+
+	pPrev := createEnriched("Prev Post", "Inhaltssäule: Hardware.", "Säule: Hardware. [pillar:hardware]", tPrev, json.RawMessage(`{"saved":"14"}`))
+	pBound := createEnriched("Boundary Post", "Inhaltssäule: Guides.", "", tBoundary, json.RawMessage(`{"saves":"7"}`))
+	pCurr := createEnriched("Current Post", "Bad saved value", "", tCurr, json.RawMessage(`{"saved":"not-a-number"}`))
+
+	// Half-open [tPrev, tBoundary) must include pPrev and exclude pBound and pCurr.
+	prevRows, err := s.ListPublishedPostMetricsRange(c, tPrev, tBoundary, domain.PlatformMeta, 50)
+	must(t, err)
+	if len(prevRows) != 1 || prevRows[0].PublicationID != pPrev.ID {
+		t.Fatalf("prev range = %+v, want only %s", prevRows, pPrev.ID)
+	}
+	if prevRows[0].Saves != 14 || prevRows[0].IdeaTitle != "Prev Post" ||
+		prevRows[0].IdeaNotes != "Inhaltssäule: Hardware." ||
+		prevRows[0].AutopilotSummary != "Säule: Hardware. [pillar:hardware]" {
+		t.Fatalf("unexpected enriched row: %+v", prevRows[0])
+	}
+
+	// Half-open [tBoundary, now) includes pBound (saves=7) and pCurr (non-numeric saved -> 0).
+	currRows, err := s.ListPublishedPostMetricsRange(c, tBoundary, now, domain.PlatformMeta, 50)
+	must(t, err)
+	if len(currRows) != 2 {
+		t.Fatalf("curr range = %d rows, want 2", len(currRows))
+	}
+	if currRows[0].PublicationID != pCurr.ID || currRows[0].Saves != 0 {
+		t.Fatalf("currRows[0] = %+v, want %s with saves=0", currRows[0], pCurr.ID)
+	}
+	if currRows[1].PublicationID != pBound.ID || currRows[1].Saves != 7 {
+		t.Fatalf("currRows[1] = %+v, want %s with saves=7", currRows[1], pBound.ID)
+	}
+}
+
+func TestGetPipelineHealthStatsAndIndexes(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	// Verify 00021 indexes exist.
+	for _, idxName := range []string{
+		"publication_published_platform_idx",
+		"publication_created_status_idx",
+		"media_asset_draft_ready_sel_idx",
+		"autopilot_run_completed_post_idx",
+	} {
+		var ok bool
+		must(t, s.Pool().QueryRow(c, `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = current_schema() AND indexname = $1
+			)`, idxName).Scan(&ok))
+		if !ok {
+			t.Errorf("expected migration index %s to exist", idxName)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	acc := &domain.PlatformAccount{Platform: domain.PlatformBluesky, DisplayName: "bsky", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+
+	d1 := newDraft(t, s, domain.PlatformBluesky, domain.DraftPublished, nil)
+	d2 := newDraft(t, s, domain.PlatformBluesky, domain.DraftFailed, nil)
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:    d1.ID,
+		Kind:       domain.MediaKindVideo,
+		Status:     domain.MediaStatusReady,
+		Source:     domain.MediaSourceAI,
+		Provider:   "gemini",
+		Model:      "veo-3",
+		DurationMS: 12000,
+		CostHint:   "gemini:veo-3",
+		Selected:   true,
+	}))
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:  d2.ID,
+		Kind:     domain.MediaKindImage,
+		Status:   domain.MediaStatusFailed,
+		Source:   domain.MediaSourceAI,
+		Provider: "gemini",
+		CostHint: "gemini:imagen",
+	}))
+
+	addPub := func(d *domain.PlatformDraft, status domain.PublicationStatus) {
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		var pubAt *time.Time
+		if status == domain.PublicationPublished {
+			pubAt = &now
+		}
+		must(t, s.CreatePublication(c, &domain.Publication{
+			ScheduleEntryID: e.ID,
+			DraftID:         d.ID,
+			Platform:        d.Platform,
+			AccountID:       acc.ID,
+			IdempotencyKey:  uuid.NewString(),
+			Status:          status,
+			PublishedAt:     pubAt,
+		}))
+	}
+	addPub(d1, domain.PublicationPublished)
+	addPub(d2, domain.PublicationFailed)
+
+	job := &domain.LLMJob{Task: "drafts", Status: domain.JobDone}
+	must(t, s.CreateLLMJob(c, job))
+	must(t, s.InsertLLMCall(c, &domain.LLMCall{
+		JobID:       job.ID,
+		Task:        "drafts",
+		Adapter:     "claude",
+		Prompt:      "hello world", // 11 chars
+		ResponseRaw: "ok!",         // 3 chars
+		Status:      domain.CallSuccess,
+		DurationMs:  400,
+	}))
+	must(t, s.InsertLLMCall(c, &domain.LLMCall{
+		JobID:       job.ID,
+		Task:        "drafts",
+		Adapter:     "claude",
+		Prompt:      "retry", // 5 chars
+		ResponseRaw: "",      // 0 chars
+		Status:      domain.CallError,
+		DurationMs:  200,
+	}))
+
+	stats, err := s.GetPipelineHealthStats(c, now.Add(-time.Hour), domain.PlatformBluesky)
+	must(t, err)
+	if stats.TotalPublications != 2 || stats.PublishedCount != 1 || stats.FailedCount != 1 || stats.PendingCount != 0 {
+		t.Fatalf("unexpected publication stats: %+v", stats)
+	}
+	if stats.SuccessRate != 0.5 || stats.ErrorRate != 0.5 {
+		t.Fatalf("unexpected pub rates: success=%v error=%v", stats.SuccessRate, stats.ErrorRate)
+	}
+	if stats.MediaReadyCount != 1 || stats.MediaFailedCount != 1 || stats.AvgMediaDurationMs != 12000 {
+		t.Fatalf("unexpected media stats: %+v", stats)
+	}
+	if len(stats.MediaCostHints) != 2 {
+		t.Fatalf("MediaCostHints = %+v, want 2 entries", stats.MediaCostHints)
+	}
+	if stats.LLMTotalCalls != 2 || stats.LLMSuccessRate != 0.5 || stats.LLMAvgDurationMs != 300 ||
+		stats.LLMTotalCharsIn != 16 || stats.LLMTotalCharsOut != 3 {
+		t.Fatalf("unexpected LLM stats: %+v", stats)
+	}
+}
+
 func TestAutopilotRunCRUDAndGuards(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

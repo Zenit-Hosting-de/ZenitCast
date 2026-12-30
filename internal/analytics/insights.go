@@ -7,9 +7,11 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
 
@@ -45,10 +47,15 @@ type PostMetricStore interface {
 	ListPublishedPostMetrics(ctx context.Context, since time.Time, platform string, limit int) ([]domain.PostMetricRow, error)
 }
 
-// InsightsService computes cross-platform Post Popularity Insights reports.
+// InsightsService computes cross-platform Post Popularity Insights reports,
+// period-over-period overviews, format/pillar breakdowns, deterministic
+// recommendations, and CSV/JSON exports.
 type InsightsService struct {
 	store PostMetricStore
 	now   func() time.Time
+
+	mu             sync.RWMutex
+	pillarProvider func() []brand.ContentPillar
 }
 
 // NewInsightsService constructs an InsightsService backed by st.
@@ -61,6 +68,39 @@ func NewInsightsService(st PostMetricStore, now func() time.Time) *InsightsServi
 		store: st,
 		now:   now,
 	}
+}
+
+// SetPillarProvider configures a dynamic provider returning the active brand
+// content pillars used for pillar classification and underrepresentation checks.
+func (s *InsightsService) SetPillarProvider(fn func() []brand.ContentPillar) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pillarProvider = fn
+	s.mu.Unlock()
+}
+
+func (s *InsightsService) pillars() []brand.ContentPillar {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	fn := s.pillarProvider
+	s.mu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
+func (s *InsightsService) currentTime() time.Time {
+	if s != nil && s.now != nil {
+		if t := s.now(); !t.IsZero() {
+			return t.UTC()
+		}
+	}
+	return time.Now().UTC()
 }
 
 // Report loads published post metrics for the requested window and platform
@@ -160,7 +200,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		row = sanitizePostMetrics(row)
 		eng := postEngagements(row)
 		score := postScore(row)
-		rate := postEngagementRate(eng, row.Impressions)
+		denom := postEngagementDenominator(row)
+		rate := postEngagementRateForRow(eng, row.Reach, row.Impressions)
 		plat := normalizePlatform(row.Platform)
 		mediaKind := normalizeMediaKind(row.MediaKind)
 		provider := strings.TrimSpace(row.Provider)
@@ -180,11 +221,11 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			engagementRate: rate,
 		})
 
-		addGroup(platformGroups, plat, row.Impressions, eng, score, rate)
-		addGroup(mediaGroups, mediaKind, row.Impressions, eng, score, rate)
+		addGroup(platformGroups, plat, row.Impressions, denom, eng, score, rate)
+		addGroup(mediaGroups, mediaKind, row.Impressions, denom, eng, score, rate)
 
 		if provider != "" {
-			addGroup(providerGroups, provider, row.Impressions, eng, score, rate)
+			addGroup(providerGroups, provider, row.Impressions, denom, eng, score, rate)
 		}
 
 		// Deduplicate normalized hashtags per post so repeated tags don't inflate counts.
@@ -198,16 +239,16 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 				continue
 			}
 			seenTags[tag] = struct{}{}
-			addGroup(hashtagGroups, tag, row.Impressions, eng, score, rate)
+			addGroup(hashtagGroups, tag, row.Impressions, denom, eng, score, rate)
 		}
 
 		if !row.PublishedAt.IsZero() {
 			ts := row.PublishedAt.UTC()
 			slot := timeSlotKey{weekday: int(ts.Weekday()), hour: ts.Hour()}
-			addGroup(timeGroups, slot, row.Impressions, eng, score, rate)
+			addGroup(timeGroups, slot, row.Impressions, denom, eng, score, rate)
 
 			dayKey := ts.Format("2006-01-02")
-			addGroup(dailyGroups, dayKey, row.Impressions, eng, score, rate)
+			addGroup(dailyGroups, dayKey, row.Impressions, denom, eng, score, rate)
 		}
 	}
 
@@ -229,6 +270,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 	report.TopPosts = make([]domain.TopPost, 0, len(scored))
 	for _, sp := range scored {
 		tags := cleanHashtagSlice(sp.row.Hashtags)
+		format, formatLabel := resolveRowFormat(sp.row)
+		pillarID, pillarName := ClassifyPillar(sp.row, nil)
 		report.TopPosts = append(report.TopPosts, domain.TopPost{
 			PublicationID:  sp.row.PublicationID,
 			DraftID:        sp.row.DraftID,
@@ -246,6 +289,11 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Shares:         sp.row.Shares,
 			Comments:       sp.row.Comments,
 			Clicks:         sp.row.Clicks,
+			Saves:          sp.row.Saves,
+			Format:         format,
+			FormatLabel:    formatLabel,
+			PillarID:       pillarID,
+			PillarName:     pillarName,
 			Score:          sp.score,
 			EngagementRate: sp.engagementRate,
 		})
@@ -507,14 +555,14 @@ func buildRecommendations(report domain.PostInsightsReport) []string {
 	return recs
 }
 
-func addGroup[K comparable](groups map[K]*groupAccum, key K, impressions, engagements int64, score, rate float64) {
+func addGroup[K comparable](groups map[K]*groupAccum, key K, impressions, denom, engagements int64, score, rate float64) {
 	g, ok := groups[key]
 	if !ok {
 		g = &groupAccum{}
 		groups[key] = g
 	}
 	g.posts++
-	if impressions > 0 {
+	if denom > 0 {
 		g.ratePosts++
 		g.rateSum += rate
 	}
@@ -530,6 +578,7 @@ func sanitizePostMetrics(row domain.PostMetricRow) domain.PostMetricRow {
 	row.Shares = nonNegative(row.Shares)
 	row.Comments = nonNegative(row.Comments)
 	row.Clicks = nonNegative(row.Clicks)
+	row.Saves = nonNegative(row.Saves)
 	return row
 }
 
@@ -574,7 +623,7 @@ func clampInsightsTopLimit(limit int) int {
 }
 
 func postEngagements(row domain.PostMetricRow) int64 {
-	return satAdd(satAdd(satAdd(row.Likes, row.Comments), row.Shares), row.Clicks)
+	return satAdd(satAdd(satAdd(satAdd(row.Likes, row.Comments), row.Shares), row.Saves), row.Clicks)
 }
 
 func satAdd(a, b int64) int64 {
@@ -591,16 +640,35 @@ func postScore(row domain.PostMetricRow) float64 {
 	raw := float64(row.Likes)*1.0 +
 		float64(row.Comments)*3.0 +
 		float64(row.Shares)*4.0 +
+		float64(row.Saves)*3.0 +
 		float64(row.Clicks)*2.0 +
 		float64(row.Impressions)*0.01
 	return round2(raw)
 }
 
-func postEngagementRate(engagements, impressions int64) float64 {
-	if impressions <= 0 || engagements <= 0 {
+func postEngagementDenominator(row domain.PostMetricRow) int64 {
+	if row.Reach > 0 {
+		return row.Reach
+	}
+	if row.Impressions > 0 {
+		return row.Impressions
+	}
+	return 0
+}
+
+func postEngagementRateForRow(engagements, reach, impressions int64) float64 {
+	denom := reach
+	if denom <= 0 {
+		denom = impressions
+	}
+	if denom <= 0 || engagements <= 0 {
 		return 0
 	}
-	return round4(float64(engagements) / float64(impressions))
+	return round4(float64(engagements) / float64(denom))
+}
+
+func postEngagementRate(engagements, impressions int64) float64 {
+	return postEngagementRateForRow(engagements, 0, impressions)
 }
 
 func normalizePlatform(platform string) string {
