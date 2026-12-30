@@ -117,6 +117,13 @@ type GenerateRequest struct {
 	Seed                 *int64           `json:"seed,omitempty"`
 }
 
+// VoiceoverRequest carries the parameters for synthesizing a voiceover audio track.
+type VoiceoverRequest struct {
+	Script   string `json:"script"`
+	VoiceID  string `json:"voiceId,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
 // GenerateResponse carries the output bytes and metadata from a provider.
 type GenerateResponse struct {
 	Data       []byte           `json:"-"`

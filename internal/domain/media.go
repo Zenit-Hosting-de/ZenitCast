@@ -190,6 +190,29 @@ type MediaVoice struct {
 	Labels     map[string]string `json:"labels,omitempty"`
 }
 
+// PiperVoiceStatus describes one local Piper TTS voice model and its installation state.
+type PiperVoiceStatus struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Language    string `json:"language"`
+	Gender      string `json:"gender"`
+	Quality     string `json:"quality"`
+	Description string `json:"description,omitempty"`
+	Installed   bool   `json:"installed"`
+	SizeBytes   int64  `json:"sizeBytes"`
+}
+
+// PiperStatus reports the installation state of the local Piper TTS binary and voice models.
+type PiperStatus struct {
+	Installed      bool               `json:"installed"`
+	BinaryPath     string             `json:"binaryPath,omitempty"`
+	Arch           string             `json:"arch,omitempty"`
+	DefaultVoiceID string             `json:"defaultVoiceId,omitempty"`
+	Voices         []PiperVoiceStatus `json:"voices"`
+	Installing     bool               `json:"installing"`
+	Error          string             `json:"error,omitempty"`
+}
+
 // MediaProviderInfo exposes the capabilities and status of a media provider.
 type MediaProviderInfo struct {
 	ID                   string              `json:"id"`

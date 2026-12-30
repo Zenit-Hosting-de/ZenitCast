@@ -476,6 +476,12 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 	checkRoute("audioSfx", c.Routing.AudioSFX)
 	checkRoute("audioMusic", c.Routing.AudioMusic)
 
+	switch c.Defaults.ReelAudioMode {
+	case "", ReelAudioModeVoiceover, ReelAudioModeSilence, ReelAudioModeAmbient:
+	default:
+		verr.add("defaults.reelAudioMode", fmt.Sprintf("Unbekannter Reel-Audiomodus „%s“.", c.Defaults.ReelAudioMode))
+	}
+
 	switch c.Storage.Backend {
 	case "", StorageBackendLocal:
 		if c.Storage.S3.Endpoint != "" && !isValidHTTPURL(c.Storage.S3.Endpoint) {
