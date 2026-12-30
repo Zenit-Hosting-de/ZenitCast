@@ -8,6 +8,7 @@ package analytics
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -101,17 +102,31 @@ type Config struct {
 	// at Interval and doubles per consecutive failure; a later retry time
 	// announced by the platform (publish.RetryAt) always wins.
 	MaxBackoff time.Duration
+	// SyncCooldown is the minimum interval between manual SyncNow sweeps
+	// (default 30s). Calls arriving during cooldown return the previous
+	// SyncedAt with CooldownSeconds > 0 without querying platform APIs.
+	SyncCooldown time.Duration
 
 	// Metrics optionally records Prometheus metrics for sync outcomes,
 	// durations, and stored snapshots. Nil is a no-op.
 	Metrics *AnalyticsMetrics
 }
 
+// metricsStore is the subset of *store.Store used for metrics collection and
+// manual sync sweeps. Kept unexported so unit tests can exercise CollectMetrics
+// and SyncNow with -race even without a PostgreSQL instance.
+type metricsStore interface {
+	ListPublicationsForMetrics(ctx context.Context, q store.MetricsQuery) ([]domain.Publication, error)
+	LatestMetricSnapshot(ctx context.Context, publicationID uuid.UUID) (*domain.MetricSnapshot, error)
+	InsertMetricSnapshot(ctx context.Context, x *domain.MetricSnapshot) error
+}
+
 // Collector fetches metrics. Safe for concurrent use; running several
 // collectors at once may store duplicate snapshots but no wrong data.
 type Collector struct {
-	cfg Config
-	log *slog.Logger
+	cfg    Config
+	log    *slog.Logger
+	mstore metricsStore
 
 	mu sync.Mutex
 	// pubs holds per-publication backoff after failed or empty fetches.
@@ -121,6 +136,19 @@ type Collector struct {
 	accounts map[accountKey]time.Time
 
 	nextAnalytics time.Time
+
+	// syncMu coordinates manual SyncNow singleflight coalescing and cooldown.
+	// Never acquired while holding mu, and mu is never acquired while holding
+	// syncMu.
+	syncMu       sync.Mutex
+	lastSyncAt   time.Time
+	syncInFlight *syncFlight
+}
+
+type syncFlight struct {
+	done chan struct{}
+	res  domain.InsightsSyncResult
+	err  error
 }
 
 type backoff struct {
@@ -140,6 +168,13 @@ const authBackoff = time.Hour
 // minRateLimitBackoff enforces a conservative floor (>= 60s) on rate-limit
 // backoffs (e.g., Meta/Discord) even when Interval or Retry-After is shorter.
 const minRateLimitBackoff = 60 * time.Second
+
+// defaultSyncCooldown is the minimum wait between manual SyncNow sweeps.
+const defaultSyncCooldown = 30 * time.Second
+
+// minSyncTimeout is the lower bound on the detached timeout for a SyncNow sweep
+// so a cancelled caller does not abort a coalesced sweep prematurely.
+const minSyncTimeout = 60 * time.Second
 
 // New returns a Collector.
 func New(cfg Config) (*Collector, error) {
@@ -173,8 +208,18 @@ func New(cfg Config) (*Collector, error) {
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = 6 * time.Hour
 	}
-	return &Collector{cfg: cfg, log: cfg.Logger.With("component", "analytics"),
+	if cfg.SyncCooldown <= 0 {
+		cfg.SyncCooldown = defaultSyncCooldown
+	}
+	return &Collector{cfg: cfg, log: cfg.Logger.With("component", "analytics"), mstore: cfg.Store,
 		pubs: map[uuid.UUID]backoff{}, accounts: map[accountKey]time.Time{}}, nil
+}
+
+func (c *Collector) metricsStore() metricsStore {
+	if c.mstore != nil {
+		return c.mstore
+	}
+	return c.cfg.Store
 }
 
 // Run collects every Interval until ctx is cancelled and returns nil then.
@@ -305,7 +350,7 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 	q := store.MetricsQuery{Now: now, Since: now.Add(-maxCP - 24*time.Hour), Checkpoints: c.cfg.Checkpoints,
 		Platforms: c.metricPlatforms(), Limit: c.cfg.Batch}
 	q.ExcludePublications, q.ExcludeAccounts = c.backingOff(now)
-	pubs, err := c.cfg.Store.ListPublicationsForMetrics(ctx, q)
+	pubs, err := c.metricsStore().ListPublicationsForMetrics(ctx, q)
 	if err != nil {
 		return 0, err
 	}
@@ -315,7 +360,7 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		ok, err := c.collectOne(ctx, &pubs[i], now)
+		ok, err := c.collectOne(ctx, &pubs[i], now, false)
 		if err != nil && ctx.Err() != nil {
 			break
 		}
@@ -325,8 +370,8 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 					"publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
 			} else {
 				c.log.Warn("fetching metrics failed", "publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+				errs = append(errs, err)
 			}
-			errs = append(errs, err)
 		}
 		if ok {
 			stored++
@@ -335,7 +380,142 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 	return stored, errors.Join(errs...)
 }
 
-func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now time.Time) (bool, error) {
+// SyncNow runs an on-demand metrics sweep across recent published posts,
+// bypassing checkpoint intervals while still honoring account rate-limit/auth
+// blocks and deleted-post defers.
+//
+// Concurrent calls share a single in-flight sweep (singleflight coalescing).
+// Calls arriving within Config.SyncCooldown after the previous sweep return
+// the previous SyncedAt with CooldownSeconds > 0 and err == nil without
+// calling platform APIs.
+func (c *Collector) SyncNow(ctx context.Context) (domain.InsightsSyncResult, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.InsightsSyncResult{}, err
+	}
+
+	c.syncMu.Lock()
+	if fl := c.syncInFlight; fl != nil {
+		c.syncMu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.res, fl.err
+		case <-ctx.Done():
+			return domain.InsightsSyncResult{}, ctx.Err()
+		}
+	}
+	now := c.cfg.Clock.Now().UTC()
+	cooldown := c.syncCooldown()
+	if !c.lastSyncAt.IsZero() && now.Before(c.lastSyncAt.Add(cooldown)) {
+		rem := c.lastSyncAt.Add(cooldown).Sub(now)
+		sec := max(1, int(math.Ceil(rem.Seconds())))
+		syncedAt := c.lastSyncAt
+		c.syncMu.Unlock()
+		return domain.InsightsSyncResult{
+			CooldownSeconds: sec,
+			SyncedAt:        syncedAt,
+		}, nil
+	}
+	fl := &syncFlight{done: make(chan struct{})}
+	c.syncInFlight = fl
+	c.syncMu.Unlock()
+
+	go func() {
+		var (
+			res domain.InsightsSyncResult
+			err error
+		)
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("analytics: sync panicked: %v", r)
+				c.log.Error("manual metric sync panicked", "panic", r)
+			}
+			c.syncMu.Lock()
+			if !res.SyncedAt.IsZero() {
+				c.lastSyncAt = res.SyncedAt
+			}
+			fl.res = res
+			fl.err = err
+			if c.syncInFlight == fl {
+				c.syncInFlight = nil
+			}
+			c.syncMu.Unlock()
+			close(fl.done)
+		}()
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.syncTimeout())
+		defer cancel()
+		res, err = c.runSyncSweep(runCtx)
+	}()
+
+	select {
+	case <-fl.done:
+		return fl.res, fl.err
+	case <-ctx.Done():
+		return domain.InsightsSyncResult{}, ctx.Err()
+	}
+}
+
+func (c *Collector) syncCooldown() time.Duration {
+	if c.cfg.SyncCooldown <= 0 {
+		return defaultSyncCooldown
+	}
+	return c.cfg.SyncCooldown
+}
+
+func (c *Collector) syncTimeout() time.Duration {
+	return max(2*c.cfg.Timeout, minSyncTimeout)
+}
+
+func (c *Collector) runSyncSweep(ctx context.Context) (domain.InsightsSyncResult, error) {
+	wallStarted := time.Now()
+	now := c.cfg.Clock.Now().UTC()
+	c.prune(now)
+	maxCP := c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1]
+	q := store.MetricsQuery{
+		Now:               now,
+		Since:             now.Add(-maxCP - 24*time.Hour),
+		Checkpoints:       c.cfg.Checkpoints,
+		Platforms:         c.metricPlatforms(),
+		Limit:             c.cfg.Batch,
+		IgnoreCheckpoints: true,
+	}
+	q.ExcludePublications, q.ExcludeAccounts = c.backingOff(now)
+	pubs, err := c.metricsStore().ListPublicationsForMetrics(ctx, q)
+	if err != nil {
+		return domain.InsightsSyncResult{}, err
+	}
+	res := domain.InsightsSyncResult{}
+	for i := range pubs {
+		if ctx.Err() != nil {
+			break
+		}
+		ok, err := c.collectOne(ctx, &pubs[i], now, true)
+		if err != nil && ctx.Err() != nil {
+			break
+		}
+		res.Checked++
+		if err != nil {
+			if publish.ErrorCode(err) == publish.CodeNotFound {
+				c.log.Info("post not found while fetching metrics; deferring past last checkpoint",
+					"publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+				res.Skipped++
+			} else {
+				c.log.Warn("fetching metrics failed", "publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
+				res.Errors++
+			}
+			continue
+		}
+		if ok {
+			res.Stored++
+		} else {
+			res.Skipped++
+		}
+	}
+	res.DurationMS = time.Since(wallStarted).Milliseconds()
+	res.SyncedAt = c.cfg.Clock.Now().UTC()
+	return res, nil
+}
+
+func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now time.Time, force bool) (bool, error) {
 	if p.PublishedAt == nil || p.ExternalPostID == "" {
 		return false, nil
 	}
@@ -347,16 +527,18 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	if c.blocked(p.ID, key, now) {
 		return false, nil
 	}
-	var last *time.Time
-	snap, err := c.cfg.Store.LatestMetricSnapshot(ctx, p.ID)
-	switch {
-	case err == nil && snap != nil:
-		last = &snap.FetchedAt
-	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return false, err
-	}
-	if _, due := DueCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, last, now); !due {
-		return false, nil
+	if !force {
+		var last *time.Time
+		snap, err := c.metricsStore().LatestMetricSnapshot(ctx, p.ID)
+		switch {
+		case err == nil && snap != nil:
+			last = &snap.FetchedAt
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			return false, err
+		}
+		if _, due := DueCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, last, now); !due {
+			return false, nil
+		}
 	}
 	started := time.Now()
 	accID := p.AccountID
@@ -394,7 +576,7 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 		return false, nil
 	}
 	s := m.Snapshot(p.ID, now)
-	if err := c.cfg.Store.InsertMetricSnapshot(ctx, &s); err != nil {
+	if err := c.metricsStore().InsertMetricSnapshot(ctx, &s); err != nil {
 		c.cfg.Metrics.ObserveSync(p.Platform, OutcomeError, time.Since(started))
 		return false, err
 	}

@@ -24,29 +24,30 @@ func TestCollectMetricsErrorBackoffByCode(t *testing.T) {
 	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	const day = 24 * time.Hour
 	cases := []struct {
-		name  string
-		err   error
-		first time.Duration // when the failing fetch happens
+		name    string
+		err     error
+		wantErr bool
+		first   time.Duration // when the failing fetch happens
 		// probes after the failure (offsets since publication) and whether
 		// the connector is asked again then
 		probes []time.Duration
 		fetch  []bool
 	}{
-		{"server error waits Interval", publish.Transient(publish.CodeServer, "boom", nil),
+		{"server error waits Interval", publish.Transient(publish.CodeServer, "boom", nil), true,
 			time.Hour, []time.Duration{time.Hour + 4*time.Minute, time.Hour + 5*time.Minute}, []bool{false, true}},
-		{"retry time beats Interval", &publish.Error{Kind: publish.KindTransient, Code: publish.CodeServer, RetryAfter: 3 * time.Hour},
+		{"retry time beats Interval", &publish.Error{Kind: publish.KindTransient, Code: publish.CodeServer, RetryAfter: 3 * time.Hour}, true,
 			time.Hour, []time.Duration{4*time.Hour - time.Minute, 4 * time.Hour}, []bool{false, true}},
-		{"rate limit without retry time blocks for Interval", publish.Transient(publish.CodeRateLimit, "slow down", nil),
+		{"rate limit without retry time blocks for Interval", publish.Transient(publish.CodeRateLimit, "slow down", nil), true,
 			time.Hour, []time.Duration{time.Hour + 4*time.Minute, time.Hour + 5*time.Minute}, []bool{false, true}},
-		{"auth blocks the account for an hour", publish.Permanent(publish.CodeAuth, "revoked", nil),
+		{"auth blocks the account for an hour", publish.Permanent(publish.CodeAuth, "revoked", nil), true,
 			time.Hour, []time.Duration{time.Hour + 5*time.Minute, 2*time.Hour - time.Minute, 2 * time.Hour}, []bool{false, false, true}},
-		{"invalid account blocks for an hour", publish.Permanent(publish.CodeInvalidAccount, "no token", nil),
+		{"invalid account blocks for an hour", publish.Permanent(publish.CodeInvalidAccount, "no token", nil), true,
 			time.Hour, []time.Duration{time.Hour + 30*time.Minute, 2 * time.Hour}, []bool{false, true}},
-		{"deleted post is deferred past the last checkpoint", publish.Permanent(publish.CodeNotFound, "gone", nil),
+		{"deleted post is deferred past the last checkpoint", publish.Permanent(publish.CodeNotFound, "gone", nil), false,
 			time.Hour, []time.Duration{time.Hour + 5*time.Minute, 23 * time.Hour, day, 7 * day}, []bool{false, false, false, false}},
-		{"deleted post after the last checkpoint is not fetched again", publish.Permanent(publish.CodeNotFound, "gone", nil),
+		{"deleted post after the last checkpoint is not fetched again", publish.Permanent(publish.CodeNotFound, "gone", nil), false,
 			30 * day, []time.Duration{30*day + 5*time.Minute, 30*day + 7*time.Hour, 30*day + 20*time.Hour}, []bool{false, false, false}},
-		{"plain error backs off like a server error", errors.New("dial tcp: refused"),
+		{"plain error backs off like a server error", errors.New("dial tcp: refused"), true,
 			time.Hour, []time.Duration{time.Hour + time.Minute, time.Hour + 5*time.Minute}, []bool{false, true}},
 	}
 	for _, tc := range cases {
@@ -64,8 +65,11 @@ func TestCollectMetricsErrorBackoffByCode(t *testing.T) {
 				t.Fatal(err)
 			}
 			clock.Set(published.Add(tc.first))
-			if n, err := c.CollectMetrics(ctx); n != 0 || err == nil {
-				t.Fatalf("first fetch: %d %v", n, err)
+			if n, err := c.CollectMetrics(ctx); n != 0 || (err != nil) != tc.wantErr {
+				t.Fatalf("first fetch: n=%d err=%v (wantErr=%v)", n, err, tc.wantErr)
+			}
+			if got := conn.Calls(); got != 1 {
+				t.Fatalf("first fetch calls = %d, want 1", got)
 			}
 			calls := conn.Calls()
 			for i, at := range tc.probes {

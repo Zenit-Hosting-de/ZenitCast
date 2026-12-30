@@ -3,11 +3,14 @@ package analytics_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -493,4 +496,524 @@ func TestAnalyticsPeriodNonPositiveIntervalDefaultsToDay(t *testing.T) {
 	if !from.Equal(wantFrom) || !to.Equal(wantTo) {
 		t.Fatalf("AnalyticsPeriod(now, 0) = [%v, %v), want [%v, %v)", from, to, wantFrom, wantTo)
 	}
+}
+
+type logEntry struct {
+	level slog.Level
+	msg   string
+}
+
+type recordingLogHandler struct {
+	mu      *sync.Mutex
+	entries *[]logEntry
+}
+
+func newRecordingLogger() (*slog.Logger, func() []logEntry) {
+	mu := &sync.Mutex{}
+	var entries []logEntry
+	h := &recordingLogHandler{mu: mu, entries: &entries}
+	return slog.New(h), func() []logEntry {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]logEntry, len(entries))
+		copy(out, entries)
+		return out
+	}
+}
+
+func (h *recordingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *recordingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	*h.entries = append(*h.entries, logEntry{level: r.Level, msg: r.Message})
+	h.mu.Unlock()
+	return nil
+}
+func (h *recordingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+type funcConn struct {
+	*publishtest.Fake
+	mu    sync.Mutex
+	calls int
+	fn    func(ctx context.Context, acc publish.Account, id string) (*publish.Metrics, error)
+}
+
+func newFuncConn(platform string, fn func(ctx context.Context, acc publish.Account, id string) (*publish.Metrics, error)) *funcConn {
+	f := publishtest.New(platform)
+	f.Caps.Metrics = true
+	return &funcConn{Fake: f, fn: fn}
+}
+
+func (c *funcConn) FetchMetrics(ctx context.Context, acc publish.Account, id string) (*publish.Metrics, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return c.fn(ctx, acc, id)
+}
+
+func (c *funcConn) Calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func counterValue(t *testing.T, reg *prometheus.Registry, family string, wantLabels map[string]string) float64 {
+	t.Helper()
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	for _, f := range fams {
+		if f.GetName() != family {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			match := true
+			labels := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				labels[lp.GetName()] = lp.GetValue()
+			}
+			for k, v := range wantLabels {
+				if labels[k] != v {
+					match = false
+					break
+				}
+			}
+			if match {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestCollectMetricsNotFoundLogsInfoWithoutError(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	conn := newCounting("x")
+	conn.MetricsErr = publish.Permanent(publish.CodeNotFound, "deleted upstream", nil)
+	newPublication(t, st, "x", published)
+
+	logger, logs := newRecordingLogger()
+	reg := prometheus.NewRegistry()
+	metrics := analytics.NewMetrics(reg)
+	clock := &fakeClock{t: published.Add(time.Hour)}
+
+	c, err := analytics.New(analytics.Config{
+		Store:    st,
+		Registry: publish.NewRegistry(conn),
+		Accounts: resolver{},
+		Clock:    clock,
+		Logger:   logger,
+		Metrics:  metrics,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := c.CollectMetrics(ctx)
+	if n != 0 || err != nil {
+		t.Fatalf("CollectMetrics on CodeNotFound = (%d, %v), want (0, nil)", n, err)
+	}
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+
+	var infoCount, warnOrErrCount int
+	for _, e := range logs() {
+		if e.level == slog.LevelInfo {
+			infoCount++
+		}
+		if e.level >= slog.LevelWarn {
+			warnOrErrCount++
+		}
+	}
+	if infoCount == 0 || warnOrErrCount != 0 {
+		t.Fatalf("logs: info=%d warn/err=%d, want info>=1 and warn/err==0 (%+v)", infoCount, warnOrErrCount, logs())
+	}
+	if got := counterValue(t, reg, "zenitcast_analytics_sync_total", map[string]string{
+		"platform": "x", "outcome": analytics.OutcomeNotFound,
+	}); got != 1 {
+		t.Fatalf("not_found counter = %v, want 1", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_analytics_snapshots_stored_total", map[string]string{
+		"platform": "x",
+	}); got != 0 {
+		t.Fatalf("snapshots stored counter = %v, want 0", got)
+	}
+
+	// Deferred past the last checkpoint: subsequent ticks do not call connector.
+	for _, at := range []time.Duration{time.Hour + 5*time.Minute, 24 * time.Hour, 7 * 24 * time.Hour} {
+		clock.Set(published.Add(at))
+		if n, err := c.CollectMetrics(ctx); n != 0 || err != nil {
+			t.Fatalf("at %s: (%d, %v), want (0, nil)", at, n, err)
+		}
+	}
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("calls after defer = %d, want 1", got)
+	}
+}
+
+func TestSyncNowRefreshesBetweenCheckpointsAndBeforeFirst(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+
+	conn := newCounting("m")
+	likes := int64(42)
+	conn.Metrics = &publish.Metrics{Likes: &likes}
+
+	// Pub 1: published 10m ago (before first 1h checkpoint).
+	pYoung := newPublication(t, st, "m", now.Add(-10*time.Minute))
+	// Pub 2: published 2h ago, already fetched at 1h checkpoint (next is 24h).
+	pMid := newPublication(t, st, "m", now.Add(-2*time.Hour))
+	oldLikes := int64(5)
+	if err := st.InsertMetricSnapshot(ctx, &domain.MetricSnapshot{
+		PublicationID: pMid.ID,
+		FetchedAt:     now.Add(-time.Hour),
+		Likes:         &oldLikes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := prometheus.NewRegistry()
+	metrics := analytics.NewMetrics(reg)
+	clock := &fakeClock{t: now}
+	c, err := analytics.New(analytics.Config{
+		Store:    st,
+		Registry: publish.NewRegistry(conn),
+		Accounts: resolver{},
+		Clock:    clock,
+		Metrics:  metrics,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Regular CollectMetrics finds neither publication due.
+	if n, err := c.CollectMetrics(ctx); n != 0 || err != nil {
+		t.Fatalf("CollectMetrics = (%d, %v), want (0, nil)", n, err)
+	}
+	if got := conn.Calls(); got != 0 {
+		t.Fatalf("CollectMetrics calls = %d, want 0", got)
+	}
+
+	// SyncNow bypasses checkpoints and refreshes both publications.
+	res, err := c.SyncNow(ctx)
+	if err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if res.Checked != 2 || res.Stored != 2 || res.Skipped != 0 || res.Errors != 0 || res.CooldownSeconds != 0 {
+		t.Fatalf("SyncNow result = %+v, want Checked=2 Stored=2 Skipped=0 Errors=0 Cooldown=0", res)
+	}
+	if !res.SyncedAt.Equal(now) {
+		t.Fatalf("SyncedAt = %v, want %v", res.SyncedAt, now)
+	}
+	if res.DurationMS < 0 {
+		t.Fatalf("DurationMS = %d, want >= 0", res.DurationMS)
+	}
+	if got := conn.Calls(); got != 2 {
+		t.Fatalf("calls = %d, want 2", got)
+	}
+
+	youngSnaps, err := st.ListMetricSnapshots(ctx, pYoung.ID)
+	if err != nil || len(youngSnaps) != 1 || youngSnaps[0].Likes == nil || *youngSnaps[0].Likes != 42 {
+		t.Fatalf("young snapshots = %+v, err=%v", youngSnaps, err)
+	}
+	midSnaps, err := st.ListMetricSnapshots(ctx, pMid.ID)
+	if err != nil || len(midSnaps) != 2 || midSnaps[0].Likes == nil || *midSnaps[0].Likes != 42 {
+		t.Fatalf("mid snapshots = %+v, err=%v", midSnaps, err)
+	}
+	if got := counterValue(t, reg, "zenitcast_analytics_sync_total", map[string]string{
+		"platform": "m", "outcome": analytics.OutcomeOK,
+	}); got != 2 {
+		t.Fatalf("ok sync counter = %v, want 2", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_analytics_snapshots_stored_total", map[string]string{
+		"platform": "m",
+	}); got != 2 {
+		t.Fatalf("snapshots stored counter = %v, want 2", got)
+	}
+}
+
+func TestSyncNowCooldownEnforced(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+
+	conn := newCounting("m")
+	likes := int64(10)
+	conn.Metrics = &publish.Metrics{Likes: &likes}
+	newPublication(t, st, "m", t0.Add(-5*time.Minute))
+
+	clock := &fakeClock{t: t0}
+	// SyncCooldown omitted -> defaults to 30s.
+	c, err := analytics.New(analytics.Config{
+		Store:    st,
+		Registry: publish.NewRegistry(conn),
+		Accounts: resolver{},
+		Clock:    clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := c.SyncNow(ctx)
+	if err != nil || res1.Stored != 1 || res1.CooldownSeconds != 0 || !res1.SyncedAt.Equal(t0) {
+		t.Fatalf("first SyncNow = (%+v, %v)", res1, err)
+	}
+
+	// 10s later -> 20s remaining cooldown, no provider call.
+	clock.Set(t0.Add(10 * time.Second))
+	res2, err := c.SyncNow(ctx)
+	if err != nil {
+		t.Fatalf("cooldown SyncNow err: %v", err)
+	}
+	if res2.CooldownSeconds != 20 || !res2.SyncedAt.Equal(t0) || res2.Checked != 0 || res2.Stored != 0 {
+		t.Fatalf("cooldown SyncNow at +10s = %+v, want CooldownSeconds=20 SyncedAt=%v", res2, t0)
+	}
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("calls during cooldown = %d, want 1", got)
+	}
+
+	// 29.9s later -> ceil(0.1s) = 1s remaining cooldown, still no provider call.
+	clock.Set(t0.Add(29*time.Second + 900*time.Millisecond))
+	res3, err := c.SyncNow(ctx)
+	if err != nil || res3.CooldownSeconds != 1 || !res3.SyncedAt.Equal(t0) {
+		t.Fatalf("cooldown SyncNow at +29.9s = (%+v, %v), want CooldownSeconds=1", res3, err)
+	}
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("calls at +29.9s = %d, want 1", got)
+	}
+
+	// Exactly 30s later -> cooldown elapsed; partial error still records lastSyncAt.
+	t1 := t0.Add(30 * time.Second)
+	clock.Set(t1)
+	conn.MetricsErr = publish.Transient(publish.CodeServer, "upstream 500", nil)
+	res4, err := c.SyncNow(ctx)
+	if err != nil {
+		t.Fatalf("SyncNow with partial error returned err=%v, want nil", err)
+	}
+	if res4.Checked != 1 || res4.Errors != 1 || res4.Stored != 0 || res4.CooldownSeconds != 0 || !res4.SyncedAt.Equal(t1) {
+		t.Fatalf("partial error SyncNow = %+v", res4)
+	}
+	if got := conn.Calls(); got != 2 {
+		t.Fatalf("calls at +30s = %d, want 2", got)
+	}
+
+	// 5s after partial-error sweep -> cooldown still enforced (25s left).
+	clock.Set(t1.Add(5 * time.Second))
+	res5, err := c.SyncNow(ctx)
+	if err != nil || res5.CooldownSeconds != 25 || !res5.SyncedAt.Equal(t1) {
+		t.Fatalf("cooldown after partial error = (%+v, %v), want CooldownSeconds=25 SyncedAt=%v", res5, err, t1)
+	}
+	if got := conn.Calls(); got != 2 {
+		t.Fatalf("calls after partial error cooldown = %d, want 2", got)
+	}
+}
+
+func TestSyncNowSingleflightCoalescingAndCallerCancel(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	now := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	conn := newFuncConn("m", func(ctx context.Context, _ publish.Account, _ string) (*publish.Metrics, error) {
+		startOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			likes := int64(99)
+			return &publish.Metrics{Likes: &likes}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	newPublication(t, st, "m", now.Add(-15*time.Minute))
+
+	clock := &fakeClock{t: now}
+	c, err := analytics.New(analytics.Config{
+		Store:        st,
+		Registry:     publish.NewRegistry(conn),
+		Accounts:     resolver{},
+		Clock:        clock,
+		SyncCooldown: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-cancelled context must fail fast without starting a sweep.
+	canceledCtx, cancelImmediate := context.WithCancel(context.Background())
+	cancelImmediate()
+	if _, err := c.SyncNow(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SyncNow(canceled) err = %v, want context.Canceled", err)
+	}
+	if got := conn.Calls(); got != 0 {
+		t.Fatalf("calls after pre-canceled ctx = %d, want 0", got)
+	}
+
+	// Launch leader with cancellable ctx.
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, err := c.SyncNow(leaderCtx)
+		leaderErrCh <- err
+	}()
+
+	// Wait until the leader's sweep is inside FetchMetrics.
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leader sweep did not start")
+	}
+
+	// Launch 4 concurrent followers while sweep is in flight.
+	const followers = 4
+	type syncOut struct {
+		res domain.InsightsSyncResult
+		err error
+	}
+	followerCh := make(chan syncOut, followers)
+	var launched sync.WaitGroup
+	launched.Add(followers)
+	for range followers {
+		go func() {
+			launched.Done()
+			res, err := c.SyncNow(context.Background())
+			followerCh <- syncOut{res: res, err: err}
+		}()
+	}
+	launched.Wait()
+	// Give followers a brief moment to park on fl.done before cancelling leader.
+	time.Sleep(20 * time.Millisecond)
+
+	// Cancel leader mid-sweep: leader must exit with context.Canceled, while
+	// the detached sweep completes and delivers the fresh result to followers.
+	cancelLeader()
+	select {
+	case err := <-leaderErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("leader did not exit after cancellation")
+	}
+
+	close(release)
+
+	for i := range followers {
+		select {
+		case out := <-followerCh:
+			if out.err != nil {
+				t.Fatalf("follower %d err = %v, want nil", i, out.err)
+			}
+			if out.res.Checked != 1 || out.res.Stored != 1 || out.res.Errors != 0 || out.res.CooldownSeconds != 0 {
+				t.Fatalf("follower %d res = %+v, want Checked=1 Stored=1 Errors=0 Cooldown=0", i, out.res)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("follower %d did not complete", i)
+		}
+	}
+
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("singleflight calls = %d, want 1", got)
+	}
+
+	// Immediate follow-up call hits cooldown rather than starting another sweep.
+	resAfter, err := c.SyncNow(context.Background())
+	if err != nil || resAfter.CooldownSeconds <= 0 {
+		t.Fatalf("follow-up SyncNow = (%+v, %v), want cooldown > 0", resAfter, err)
+	}
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("calls after cooldown check = %d, want 1", got)
+	}
+}
+
+func TestSyncNowPanicRecoveryCleansUpInFlight(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
+
+	var attempt atomic.Int32
+	conn := newFuncConn("m", func(_ context.Context, _ publish.Account, _ string) (*publish.Metrics, error) {
+		if attempt.Add(1) == 1 {
+			panic("connector exploded")
+		}
+		likes := int64(7)
+		return &publish.Metrics{Likes: &likes}, nil
+	})
+	newPublication(t, st, "m", now.Add(-10*time.Minute))
+
+	clock := &fakeClock{t: now}
+	c, err := analytics.New(analytics.Config{
+		Store:    st,
+		Registry: publish.NewRegistry(conn),
+		Accounts: resolver{},
+		Clock:    clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.SyncNow(ctx); err == nil {
+		t.Fatal("expected error from recovered panic, got nil")
+	}
+
+	// Subsequent call must not deadlock or stay wedged on syncInFlight.
+	res, err := c.SyncNow(ctx)
+	if err != nil || res.Stored != 1 {
+		t.Fatalf("post-panic SyncNow = (%+v, %v), want Stored=1 err=nil", res, err)
+	}
+}
+
+func TestSyncNowConcurrentWithCollectMetricsRace(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+
+	conn := newCounting("m")
+	likes := int64(11)
+	conn.Metrics = &publish.Metrics{Likes: &likes}
+	newPublication(t, st, "m", now.Add(-2*time.Hour))
+
+	clock := &fakeClock{t: now}
+	c, err := analytics.New(analytics.Config{
+		Store:        st,
+		Registry:     publish.NewRegistry(conn),
+		Accounts:     resolver{},
+		Clock:        clock,
+		SyncCooldown: time.Nanosecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := range 3 {
+				if idx%2 == 0 {
+					if _, err := c.SyncNow(ctx); err != nil {
+						t.Errorf("SyncNow %d/%d: %v", idx, j, err)
+					}
+				} else {
+					if _, err := c.CollectMetrics(ctx); err != nil {
+						t.Errorf("CollectMetrics %d/%d: %v", idx, j, err)
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

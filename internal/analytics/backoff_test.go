@@ -358,3 +358,206 @@ func TestCollectMetricsNilOptionalPointers(t *testing.T) {
 		t.Fatalf("expected all optional metric pointers to remain nil, got %+v", s)
 	}
 }
+
+func TestSyncNowRespectsRateLimitAuthAndNotFound(t *testing.T) {
+	t.Parallel()
+
+	t.Run("account rate limit respected during and after SyncNow", func(t *testing.T) {
+		t.Parallel()
+		st := storetest.New(t)
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+		conn := newCounting("r")
+		conn.MetricsErr = &publish.Error{
+			Kind:       publish.KindTransient,
+			Code:       publish.CodeRateLimit,
+			RetryAfter: 2 * time.Minute,
+		}
+		acc := &domain.PlatformAccount{Platform: "r", DisplayName: "rate-acc"}
+		if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+			t.Fatal(err)
+		}
+		newPublicationForAccount(t, st, "r", acc.ID, t0.Add(-20*time.Minute))
+		newPublicationForAccount(t, st, "r", acc.ID, t0.Add(-10*time.Minute))
+
+		clock := &fakeClock{t: t0}
+		c, err := analytics.New(analytics.Config{
+			Store:        st,
+			Registry:     publish.NewRegistry(conn),
+			Accounts:     resolver{},
+			Clock:        clock,
+			SyncCooldown: 30 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// First publication hits 429; sibling on same account is skipped immediately.
+		res1, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #1 err: %v", err)
+		}
+		if res1.Checked != 2 || res1.Errors != 1 || res1.Skipped != 1 || res1.Stored != 0 {
+			t.Fatalf("SyncNow #1 = %+v, want Checked=2 Errors=1 Skipped=1 Stored=0", res1)
+		}
+		if got := conn.Calls(); got != 1 {
+			t.Fatalf("calls after rate-limit = %d, want 1", got)
+		}
+
+		// Past 30s SyncCooldown, but still inside 2m rate-limit block: 0 extra calls.
+		clock.Set(t0.Add(35 * time.Second))
+		res2, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #2 err: %v", err)
+		}
+		if res2.CooldownSeconds != 0 || res2.Stored != 0 || res2.Errors != 0 {
+			t.Fatalf("SyncNow #2 during account block = %+v, want Stored=0 Errors=0 Cooldown=0", res2)
+		}
+		if got := conn.Calls(); got != 1 {
+			t.Fatalf("calls while rate-limit active = %d, want 1", got)
+		}
+
+		// After rate-limit expires -> both publications refresh cleanly.
+		conn.MetricsErr = nil
+		likes := int64(15)
+		conn.Metrics = &publish.Metrics{Likes: &likes}
+		clock.Set(t0.Add(2*time.Minute + time.Second))
+		res3, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #3 err: %v", err)
+		}
+		if res3.Checked != 2 || res3.Stored != 2 || res3.Skipped != 0 || res3.Errors != 0 {
+			t.Fatalf("SyncNow #3 after block expiry = %+v, want Checked=2 Stored=2", res3)
+		}
+		if got := conn.Calls(); got != 3 {
+			t.Fatalf("calls after recovery = %d, want 3", got)
+		}
+	})
+
+	t.Run("auth block, CodeNotFound defer, and nil metrics count as Skipped", func(t *testing.T) {
+		t.Parallel()
+		st := storetest.New(t)
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 10, 13, 0, 0, 0, time.UTC)
+
+		pNotFound := newPublication(t, st, "m", t0.Add(-30*time.Minute))
+		pNotFound.ExternalPostID = "ext-404"
+		if err := st.UpdatePublication(ctx, pNotFound); err != nil {
+			t.Fatal(err)
+		}
+		pNil := newPublication(t, st, "m", t0.Add(-20*time.Minute))
+		pNil.ExternalPostID = "ext-nil"
+		if err := st.UpdatePublication(ctx, pNil); err != nil {
+			t.Fatal(err)
+		}
+		pOK := newPublication(t, st, "m", t0.Add(-10*time.Minute))
+		pOK.ExternalPostID = "ext-ok"
+		if err := st.UpdatePublication(ctx, pOK); err != nil {
+			t.Fatal(err)
+		}
+
+		var calls404, callsOK int
+		conn := newFuncConn("m", func(_ context.Context, _ publish.Account, id string) (*publish.Metrics, error) {
+			switch id {
+			case "ext-404":
+				calls404++
+				return nil, publish.Permanent(publish.CodeNotFound, "gone", nil)
+			case "ext-nil":
+				return nil, nil
+			default:
+				callsOK++
+				likes := int64(9)
+				return &publish.Metrics{Likes: &likes}, nil
+			}
+		})
+
+		clock := &fakeClock{t: t0}
+		c, err := analytics.New(analytics.Config{
+			Store:        st,
+			Registry:     publish.NewRegistry(conn),
+			Accounts:     resolver{},
+			Clock:        clock,
+			SyncCooldown: 30 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res1, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #1 err: %v", err)
+		}
+		if res1.Checked != 3 || res1.Stored != 1 || res1.Skipped != 2 || res1.Errors != 0 {
+			t.Fatalf("SyncNow #1 = %+v, want Checked=3 Stored=1 Skipped=2 Errors=0", res1)
+		}
+
+		// After cooldown, 404-deferred post must NOT be fetched again, while OK post refreshes.
+		clock.Set(t0.Add(35 * time.Second))
+		res2, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #2 err: %v", err)
+		}
+		if res2.Stored != 1 || res2.Errors != 0 {
+			t.Fatalf("SyncNow #2 = %+v, want Stored=1 Errors=0", res2)
+		}
+		if calls404 != 1 {
+			t.Fatalf("404 post calls = %d, want 1 (deferred past last checkpoint)", calls404)
+		}
+		if callsOK != 2 {
+			t.Fatalf("OK post calls = %d, want 2", callsOK)
+		}
+	})
+
+	t.Run("account auth block respected during and after SyncNow", func(t *testing.T) {
+		t.Parallel()
+		st := storetest.New(t)
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+
+		conn := newCounting("a")
+		err401 := publish.Permanent(publish.CodeAuth, "revoked token", nil)
+		err401.Status = http.StatusUnauthorized
+		conn.MetricsErr = err401
+
+		acc := &domain.PlatformAccount{Platform: "a", DisplayName: "auth-acc"}
+		if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+			t.Fatal(err)
+		}
+		newPublicationForAccount(t, st, "a", acc.ID, t0.Add(-20*time.Minute))
+		newPublicationForAccount(t, st, "a", acc.ID, t0.Add(-10*time.Minute))
+
+		clock := &fakeClock{t: t0}
+		c, err := analytics.New(analytics.Config{
+			Store:        st,
+			Registry:     publish.NewRegistry(conn),
+			Accounts:     resolver{},
+			Clock:        clock,
+			SyncCooldown: 30 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res1, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #1 err: %v", err)
+		}
+		if res1.Checked != 2 || res1.Errors != 1 || res1.Skipped != 1 || res1.Stored != 0 {
+			t.Fatalf("SyncNow #1 = %+v, want Checked=2 Errors=1 Skipped=1 Stored=0", res1)
+		}
+		if got := conn.Calls(); got != 1 {
+			t.Fatalf("calls after 401 = %d, want 1", got)
+		}
+
+		// After SyncCooldown (35s), account is still blocked for 1h authBackoff -> 0 calls.
+		clock.Set(t0.Add(35 * time.Second))
+		res2, err := c.SyncNow(ctx)
+		if err != nil || res2.Stored != 0 || res2.Errors != 0 {
+			t.Fatalf("SyncNow #2 during auth block = (%+v, %v)", res2, err)
+		}
+		if got := conn.Calls(); got != 1 {
+			t.Fatalf("calls during auth block = %d, want 1", got)
+		}
+	})
+}
