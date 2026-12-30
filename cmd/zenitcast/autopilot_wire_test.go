@@ -13,6 +13,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 )
 
 type fakeDraftWaitStore struct {
@@ -218,12 +219,18 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 	ctx := context.Background()
 
 	videoParams := map[string]any{}
+	audioID := uuid.New()
 	videoFB := m.buildSocialCardFallbackInput(
 		ctx,
 		autopilot.MediaAttachRequest{Kind: domain.MediaKindVideo, VideoModel: "auto"},
 		"Draft Text",
 		"4:5",
-		media.GenerateInput{Prompt: "AI Prompt", AltText: "Alt"},
+		media.GenerateInput{
+			Prompt:             "AI Prompt",
+			AltText:            "Alt",
+			AttachAudioAssetID: &audioID,
+			MuxWithVideo:       true,
+		},
 		videoParams,
 	)
 	if videoFB.Provider != brand.PillarMediaSocialCard {
@@ -235,6 +242,25 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 	if videoFB.AspectRatio != "9:16" {
 		t.Fatalf("video fallback aspect = %q, want 9:16", videoFB.AspectRatio)
 	}
+	if videoFB.AttachAudioAssetID == nil || *videoFB.AttachAudioAssetID != audioID {
+		t.Fatalf("video fallback AttachAudioAssetID = %v, want %s", videoFB.AttachAudioAssetID, audioID)
+	}
+	if !videoFB.MuxWithVideo {
+		t.Fatalf("video fallback MuxWithVideo = false, want true")
+	}
+
+	videoNoAudioFB := m.buildSocialCardFallbackInput(
+		ctx,
+		autopilot.MediaAttachRequest{Kind: domain.MediaKindVideo, VideoModel: "auto"},
+		"Draft Text",
+		"4:5",
+		media.GenerateInput{Prompt: "AI Prompt", AltText: "Alt"},
+		map[string]any{},
+	)
+	if videoNoAudioFB.AttachAudioAssetID != nil || videoNoAudioFB.MuxWithVideo {
+		t.Fatalf("expected nil audio and MuxWithVideo=false when genIn has no audio, got id=%v mux=%v",
+			videoNoAudioFB.AttachAudioAssetID, videoNoAudioFB.MuxWithVideo)
+	}
 
 	imageParams := map[string]any{}
 	imageFB := m.buildSocialCardFallbackInput(
@@ -242,7 +268,12 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 		autopilot.MediaAttachRequest{Kind: domain.MediaKindImage},
 		"",
 		"4:5",
-		media.GenerateInput{Prompt: "Suggested Prompt", AltText: "Alt"},
+		media.GenerateInput{
+			Prompt:             "Suggested Prompt",
+			AltText:            "Alt",
+			AttachAudioAssetID: &audioID,
+			MuxWithVideo:       true,
+		},
 		imageParams,
 	)
 	if imageFB.Provider != brand.PillarMediaSocialCard {
@@ -254,4 +285,109 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 	if imageFB.Prompt != "Suggested Prompt" {
 		t.Fatalf("image fallback prompt = %q, want Suggested Prompt", imageFB.Prompt)
 	}
+	if imageFB.AttachAudioAssetID != nil || imageFB.MuxWithVideo {
+		t.Fatalf("image fallback must not propagate audio mux fields, got id=%v mux=%v",
+			imageFB.AttachAudioAssetID, imageFB.MuxWithVideo)
+	}
+}
+
+func TestShouldAttachReelVoiceover(t *testing.T) {
+	cases := []struct {
+		name          string
+		includeAudio  bool
+		reelAudioMode string
+		want          bool
+	}{
+		{"voiceover mode with includeAudio=true", true, settings.ReelAudioModeVoiceover, true},
+		{"voiceover mode with includeAudio=false", false, settings.ReelAudioModeVoiceover, true},
+		{"voiceover mode case-insensitive", false, "  VOICEOVER ", true},
+		{"silence mode with includeAudio=true", true, settings.ReelAudioModeSilence, false},
+		{"silence mode with includeAudio=false", false, settings.ReelAudioModeSilence, false},
+		{"ambient mode with includeAudio=true", true, settings.ReelAudioModeAmbient, false},
+		{"ambient mode with includeAudio=false", false, settings.ReelAudioModeAmbient, false},
+		{"empty mode with includeAudio=true", true, "", true},
+		{"empty mode with includeAudio=false", false, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldAttachReelVoiceover(tc.includeAudio, tc.reelAudioMode); got != tc.want {
+				t.Fatalf("shouldAttachReelVoiceover(%v, %q) = %v, want %v", tc.includeAudio, tc.reelAudioMode, got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeMediaAssetGetter struct {
+	mu     sync.Mutex
+	polls  int
+	asset  domain.MediaAsset
+	onPoll func(poll int, a *domain.MediaAsset)
+}
+
+func (f *fakeMediaAssetGetter) GetMediaAsset(_ context.Context, _ uuid.UUID) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.polls++
+	if f.onPoll != nil {
+		f.onPoll(f.polls, &f.asset)
+	}
+	cp := f.asset
+	return &cp, nil
+}
+
+func TestWaitForAudioAssetStatus(t *testing.T) {
+	t.Run("returns immediately on ready even when Selected is false", func(t *testing.T) {
+		id := uuid.New()
+		getter := &fakeMediaAssetGetter{
+			asset: domain.MediaAsset{ID: id, Status: domain.MediaStatusReady, Selected: false},
+		}
+		start := time.Now()
+		got, err := waitForAudioAssetStatus(context.Background(), getter, id, 5*time.Millisecond, time.Second)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got == nil || got.Status != domain.MediaStatusReady {
+			t.Fatalf("got %+v, want READY", got)
+		}
+		if time.Since(start) > 200*time.Millisecond {
+			t.Fatalf("expected immediate return on non-selected ready audio asset, took %s", time.Since(start))
+		}
+	})
+
+	t.Run("returns immediately on failed", func(t *testing.T) {
+		id := uuid.New()
+		getter := &fakeMediaAssetGetter{
+			asset: domain.MediaAsset{ID: id, Status: domain.MediaStatusFailed, Error: "tts error"},
+		}
+		start := time.Now()
+		got, err := waitForAudioAssetStatus(context.Background(), getter, id, 5*time.Millisecond, time.Second)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got == nil || got.Status != domain.MediaStatusFailed {
+			t.Fatalf("got %+v, want FAILED", got)
+		}
+		if time.Since(start) > 200*time.Millisecond {
+			t.Fatalf("expected immediate return on failed audio asset, took %s", time.Since(start))
+		}
+	})
+
+	t.Run("polls until ready", func(t *testing.T) {
+		id := uuid.New()
+		getter := &fakeMediaAssetGetter{
+			asset: domain.MediaAsset{ID: id, Status: domain.MediaStatusGenerating},
+			onPoll: func(poll int, a *domain.MediaAsset) {
+				if poll >= 3 {
+					a.Status = domain.MediaStatusReady
+				}
+			},
+		}
+		got, err := waitForAudioAssetStatus(context.Background(), getter, id, 5*time.Millisecond, time.Second)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got == nil || got.Status != domain.MediaStatusReady {
+			t.Fatalf("got %+v, want READY", got)
+		}
+	})
 }

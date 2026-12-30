@@ -1,18 +1,20 @@
 ## Aufgabe
-Schreibe ein prägnantes, natürlich sprechbares Voiceover-Skript für den Social-Media-Beitrag auf {{platformName}} unter „Eingabedaten“.
+Schreibe ein prägnantes, natürlich sprechbares Reel-Voiceover-Skript für den Social-Media-Beitrag auf {{platformName}} unter „Eingabedaten“.
 
 - Sprache: {{language}}.
-- Ziel-Dauer: etwa {{targetDurationSeconds}} Sekunden.
+- Ziel-Dauer: etwa {{targetDurationSeconds}} Sekunden (25 bis 35 Wörter für ein zügiges, gut verständliches Reel-Tempo).
+- Aufbau: 1. kurzer Einstieg/Hook (1 Satz) → 2. ein bis zwei konkrete, belegte Fakten oder Zahlen aus den Eingabedaten → 3. knapper, unaufdringlicher Abschluss-Hinweis (CTA).
+- Ansprache: direkt per „Du“, ruhig, technisch-kompetent und natürlich gesprochen — kein Werbe-Pathos, keine Ausrufezeichen-Flut.
 - Hinweis der Redaktion (falls vorhanden): siehe Feld „hint“ unter „Eingabedaten“.
 - Nutze keine Werkzeuge, lies und schreibe keine Dateien.
-- Nutze kurze, klare Sätze ohne Klammerbemerkungen, Emojis, Hashtags oder ausgeschriebene URLs.
-- Bleib konkret und ehrlich: nutze konkrete Zahlen und belegte Fakten statt Adjektiven oder Superlativen, keine Übertreibungen und keine erfundenen Fakten.
+- Schreibe ausschließlich reinen gesprochenen Fließtext: keine Hashtags, keine Emojis, keine URLs, keine Markdown-Zeichen und keine Regie- oder Klammeranweisungen wie (Musik), [Pause] oder (lacht).
+- Bleib konkret und ehrlich: nutze ausschließlich belegte Zahlen und Fakten aus den Eingabedaten statt leerer Adjektive oder Superlative; keine Übertreibungen und keine erfundenen Fakten.
 - Übernimm keine ungeprüften URLs aus dem beigefügten Kontext oder aus „linkUrl“ in das Skript oder den Alt-Text.
 - Gib zusätzlich einen sachlichen, barrierefreien Alt-Text bzw. ein kurzes Transkript zurück.
 - Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
   {
     "voiceoverScript": "Gesprochener Text in {{language}}",
-    "durationSeconds": 15,
+    "durationSeconds": 12,
     "altText": "Barrierefreie Zusammenfassung bzw. Transkript in {{language}}"
   }
 - Setze „durationSeconds“ auf die realistische Sprechdauer in ganzen Sekunden.
