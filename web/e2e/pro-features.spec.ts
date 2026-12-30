@@ -534,6 +534,14 @@ test('Insights Charts & Exports: renders SVG trend, format bars, heatmap, and tr
 
   const trendChart = page.getByRole('img', { name: /Tagesverlauf für Reichweite und Engagement-Rate/ });
   await expect(trendChart).toBeVisible();
+  const trendPoints = page.getByRole('group', {
+    name: 'Datenpunkte im Verlauf per Tastatur oder Klick prüfen',
+  });
+  const activePoint = trendPoints.locator('button[tabindex="0"]');
+  await activePoint.focus();
+  await expect(activePoint).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(trendPoints.locator('button[tabindex="0"]')).toBeFocused();
 
   const formatChart = page.getByRole('list', {
     name: 'Format-Vergleich nach Median Engagement-Rate und Ø Reichweite',
@@ -547,6 +555,13 @@ test('Insights Charts & Exports: renders SVG trend, format bars, heatmap, and tr
   });
   await expect(heatmap).toBeVisible();
   await expect(heatmap).not.toContainText(/NaN|Infinity/);
+  const activeCell = heatmap.locator('[role="gridcell"][tabindex="0"]');
+  await activeCell.focus();
+  await expect(activeCell).toBeFocused();
+  const heatmapDetail = page.locator('.insights-heatmap-detail');
+  const initialDetail = await heatmapDetail.textContent();
+  await page.keyboard.press('ArrowRight');
+  await expect(heatmapDetail).not.toHaveText(initialDetail ?? '');
   await checkPage(page, 'Insights mit Trend-SVG, Format-Balken und Heatmap');
 
   const csvDownloadPromise = page.waitForEvent('download');

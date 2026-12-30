@@ -10,6 +10,7 @@ import { OverviewPage } from './overview';
 interface ExtraRoutes {
   discordBot?: Responder;
   storage?: Responder;
+  insightsOverview?: Responder;
 }
 
 async function setup(dashboard: Responder, role?: Role, extra: ExtraRoutes = {}) {
@@ -21,6 +22,9 @@ async function setup(dashboard: Responder, role?: Role, extra: ExtraRoutes = {})
   }
   if (extra.storage) {
     routes['GET /api/media/storage/status'] = extra.storage;
+  }
+  if (extra.insightsOverview) {
+    routes['GET /api/insights/overview'] = extra.insightsOverview;
   }
   const fake = fakeFetch(routes);
   TestBed.configureTestingModule({
@@ -377,6 +381,7 @@ describe('OverviewPage', () => {
     let calls = 0;
     let botCalls = 0;
     let storageCalls = 0;
+    let insightsCalls = 0;
     const fake = fakeFetch({
       'GET /api/dashboard': () => {
         calls++;
@@ -392,6 +397,47 @@ describe('OverviewPage', () => {
       'GET /api/media/storage/status': () => {
         storageCalls++;
         return jsonResponse({ backend: 's3', configured: true, retentionDays: 60, healthy: true });
+      },
+      'GET /api/insights/overview': () => {
+        insightsCalls++;
+        return jsonResponse({
+          windowDays: 30,
+          timezone: 'Europe/Berlin',
+          granularity: 'day',
+          generatedAt: '2026-12-07T09:00:00Z',
+          sampleSize: 4,
+          lowSampleWarning: true,
+          postsWithMetrics: 4,
+          lastMetricFetchedAt: '2026-12-07T08:45:00Z',
+          current: {
+            posts: 4,
+            reach: 4200,
+            impressions: 5100,
+            likes: 120,
+            comments: 20,
+            shares: 10,
+            saves: 15,
+            clicks: 30,
+            engagements: 195,
+            engagementRate: 0.046,
+            avgScore: 81,
+          },
+          previous: {
+            posts: 2,
+            reach: 2000,
+            impressions: 2400,
+            likes: 50,
+            comments: 10,
+            shares: 5,
+            saves: 8,
+            clicks: 12,
+            engagements: 85,
+            engagementRate: 0.042,
+            avgScore: 76,
+          },
+          deltas: { reachPct: 110, engagementRatePp: 0.4 },
+          series: [],
+        });
       },
     });
     TestBed.configureTestingModule({
@@ -411,6 +457,7 @@ describe('OverviewPage', () => {
     fixture.detectChanges();
     expect(botCalls).toBe(2);
     expect(storageCalls).toBe(2);
+    expect(insightsCalls).toBe(2);
     expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
     expect(el.querySelector('[role="status"]')?.textContent).toContain(
       'Übersicht wird aktualisiert',
@@ -652,5 +699,196 @@ describe('OverviewPage', () => {
     expect(alerts[1].getAttribute('class')).toContain('z-alert--warning');
     expect(alerts[1].textContent).toContain('3 Veröffentlichungen sind fehlgeschlagen.');
     expect(alerts[1].querySelector('a[href="/schedule"]')).toBeTruthy();
+  });
+
+  const sampleInsights = {
+    windowDays: 30,
+    timezone: 'Europe/Berlin',
+    granularity: 'day' as const,
+    generatedAt: '2026-12-07T09:00:00Z',
+    sampleSize: 12,
+    lowSampleWarning: false,
+    postsWithMetrics: 10,
+    lastMetricFetchedAt: '2026-12-07T08:45:00Z',
+    current: {
+      posts: 12,
+      postsWithMetrics: 10,
+      reach: 28400,
+      impressions: 36900,
+      likes: 1120,
+      comments: 240,
+      shares: 310,
+      saves: 164,
+      clicks: 306,
+      engagements: 2140,
+      engagementRate: 0.075,
+      avgScore: 84.5,
+    },
+    previous: {
+      posts: 10,
+      reach: 25000,
+      impressions: 33200,
+      likes: 950,
+      comments: 210,
+      shares: 260,
+      saves: 130,
+      clicks: 270,
+      engagements: 1820,
+      engagementRate: 0.067,
+      avgScore: 79.1,
+    },
+    deltas: {
+      postsPct: 20,
+      reachPct: 13.6,
+      engagementRatePp: 0.8,
+    },
+    topFormat: {
+      format: 'feed_post',
+      label: '4:5 Feed-Post',
+      posts: 7,
+      reach: 16800,
+      impressions: 21400,
+      engagements: 1340,
+      avgScore: 88.4,
+      medianScore: 89.0,
+      avgEngagementRate: 0.079,
+      medianEngagementRate: 0.081,
+      avgReach: 2400,
+      medianReach: 2350,
+    },
+    series: [],
+  };
+
+  it('renders the 30-day Performance panel with metrics, deltas, freshness and Insights link', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      insightsOverview: () => jsonResponse(sampleInsights),
+    });
+    const panels = [...el.querySelectorAll('z-panel')];
+    const headings = panels.map((p) => p.querySelector('h2')?.textContent?.trim());
+    expect(headings.indexOf('Performance (30 Tage)')).toBe(headings.indexOf('Kennzahlen') + 1);
+
+    const perfPanel = panels.find((p) =>
+      p.querySelector('h2')?.textContent?.includes('Performance (30 Tage)'),
+    );
+    expect(perfPanel).toBeTruthy();
+    expect(perfPanel?.querySelector('a[href="/insights"]')?.textContent).toContain(
+      'Insights öffnen',
+    );
+    const metrics = [...(perfPanel?.querySelectorAll('z-metric') ?? [])];
+    expect(metrics.length).toBe(4);
+    expect(metrics[0].textContent).toContain('Reichweite');
+    expect(metrics[0].textContent).toContain('28.400');
+    expect(metrics[0].textContent).toContain('+13,6');
+    expect(metrics[1].textContent).toContain('Engagement-Rate');
+    expect(metrics[1].textContent).toContain('7,5');
+    expect(metrics[1].textContent).toContain('+0,8');
+    expect(metrics[1].textContent).toContain('Pp');
+    expect(metrics[2].textContent).toContain('Mit Kennzahlen');
+    expect(metrics[2].textContent).toContain('10');
+    expect(metrics[2].textContent).toContain('/ 12');
+    expect(metrics[3].textContent).toContain('Top-Format');
+    expect(metrics[3].textContent).toContain('4:5 Feed-Post');
+    expect(metrics[3].textContent).toContain('Median 8,1');
+
+    const footer = perfPanel?.querySelector('.overview-perf-footer');
+    expect(footer?.textContent).toContain('Letzter Abruf:');
+    expect(footer?.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-07T08:45:00Z');
+    expect(footer?.querySelector('z-badge')).toBeNull();
+  });
+
+  it('shows the no-metrics hint badge when posts exist but postsWithMetrics is 0', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      insightsOverview: () =>
+        jsonResponse({
+          ...sampleInsights,
+          postsWithMetrics: 0,
+          lastMetricFetchedAt: undefined,
+          current: { ...sampleInsights.current, postsWithMetrics: 0 },
+        }),
+    });
+    const perfPanel = [...el.querySelectorAll('z-panel')].find((p) =>
+      p.querySelector('h2')?.textContent?.includes('Performance (30 Tage)'),
+    );
+    const footer = perfPanel?.querySelector('.overview-perf-footer');
+    expect(footer?.textContent).toContain('Stand:');
+    expect(footer?.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-07T09:00:00Z');
+    expect(footer?.querySelector('z-badge')?.textContent).toContain(
+      'Noch keine Kennzahlen erfasst',
+    );
+  });
+
+  it('renders a compact one-liner with /insights link when 30-day posts count is 0', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      insightsOverview: () =>
+        jsonResponse({
+          ...sampleInsights,
+          sampleSize: 0,
+          postsWithMetrics: 0,
+          current: { ...sampleInsights.current, posts: 0, postsWithMetrics: 0, reach: 0 },
+          topFormat: undefined,
+        }),
+    });
+    const perfPanel = [...el.querySelectorAll('z-panel')].find((p) =>
+      p.querySelector('h2')?.textContent?.includes('Performance (30 Tage)'),
+    );
+    expect(perfPanel).toBeTruthy();
+    expect(perfPanel?.querySelectorAll('z-metric').length).toBe(0);
+    const inset = perfPanel?.querySelector('.app-panel-inset');
+    expect(inset?.textContent).toContain('Noch keine veröffentlichten Beiträge');
+    expect(inset?.querySelector('a[href="/insights"]')).toBeTruthy();
+  });
+
+  it('hides the Performance panel gracefully on non-fatal 403 and 500 insights errors', async () => {
+    const el403 = await setup(() => jsonResponse(fresh), 'REVIEWER', {
+      insightsOverview: () => jsonResponse({ error: { code: 'forbidden', message: '403' } }, 403),
+    });
+    expect(el403.textContent).toContain('Kennzahlen');
+    expect(el403.textContent).not.toContain('Performance (30 Tage)');
+
+    TestBed.resetTestingModule();
+    const el500 = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      insightsOverview: () => jsonResponse({ error: { code: 'internal', message: '500' } }, 500),
+    });
+    expect(el500.textContent).toContain('Kennzahlen');
+    expect(el500.textContent).not.toContain('Performance (30 Tage)');
+  });
+
+  it('guards NaN and Infinity insights metrics safely', async () => {
+    const fake = fakeFetch({ 'GET /api/dashboard': () => jsonResponse(fresh) });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    vi.spyOn(TestBed.inject(Api), 'insightsOverview').mockResolvedValue({
+      ...sampleInsights,
+      postsWithMetrics: Number.NaN,
+      current: {
+        ...sampleInsights.current,
+        posts: Number.POSITIVE_INFINITY,
+        postsWithMetrics: Number.NaN,
+        reach: Number.NaN,
+        impressions: Number.NEGATIVE_INFINITY,
+        engagements: Number.NaN,
+        engagementRate: Number.POSITIVE_INFINITY,
+      },
+      deltas: {
+        reachPct: Number.NaN,
+        engagementRatePp: Number.NEGATIVE_INFINITY,
+      },
+      topFormat: {
+        ...sampleInsights.topFormat,
+        posts: Number.NaN,
+        medianEngagementRate: Number.POSITIVE_INFINITY,
+      },
+    });
+    const fixture = TestBed.createComponent(OverviewPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Performance (30 Tage)');
+    expect(el.textContent).not.toContain('NaN');
+    expect(el.textContent).not.toContain('Infinity');
+    expect(el.textContent).not.toContain('∞');
   });
 });

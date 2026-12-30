@@ -1615,6 +1615,7 @@ function formatFileSize(bytes: number): string {
                       } @else if (a.kind === 'video') {
                         <video
                           controls
+                          playsinline
                           preload="metadata"
                           [src]="mediaUrl(a.id)"
                           [attr.aria-label]="a.altText || 'Generiertes Video'"
