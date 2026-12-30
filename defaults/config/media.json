@@ -61,6 +61,13 @@
       "defaultImageModel": "zenit-card-v1",
       "timeoutSeconds": 30,
       "allowPrivate": false
+    },
+    "piper": {
+      "enabled": true,
+      "defaultAudioModel": "de_DE-thorsten-high",
+      "defaultVoiceId": "de_DE-thorsten-high",
+      "timeoutSeconds": 120,
+      "allowPrivate": false
     }
   },
   "mcpServers": [],
@@ -68,7 +75,7 @@
     "image": ["gemini", "antigravity", "openai", "openart", "social-card"],
     "video": ["gemini", "openart", "openai"],
     "imageToVideo": ["openart", "gemini"],
-    "audioTts": ["elevenlabs", "openai"],
+    "audioTts": ["elevenlabs", "openai", "piper"],
     "audioSfx": ["elevenlabs"],
     "audioMusic": ["elevenlabs"]
   },
@@ -86,6 +93,8 @@
     },
     "audioEnabledByDefault": false,
     "autoMuxAudioWithVideo": false,
+    "reelAudioMode": "voiceover",
+    "defaultVoiceId": "de_DE-thorsten-high",
     "maxImageMB": 16,
     "maxVideoMB": 200,
     "maxAudioMB": 32,

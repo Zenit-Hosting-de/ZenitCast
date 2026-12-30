@@ -39,6 +39,8 @@
         },
         "audioEnabledByDefault": { "type": "boolean", "default": false },
         "autoMuxAudioWithVideo": { "type": "boolean", "default": false },
+        "reelAudioMode": { "type": "string", "enum": ["", "voiceover", "silence", "ambient"] },
+        "defaultVoiceId": { "type": "string", "maxLength": 120 },
         "maxImageMB": { "type": "integer", "minimum": 1, "maximum": 256, "default": 16 },
         "maxVideoMB": { "type": "integer", "minimum": 1, "maximum": 2048, "default": 200 },
         "maxAudioMB": { "type": "integer", "minimum": 1, "maximum": 512, "default": 32 },

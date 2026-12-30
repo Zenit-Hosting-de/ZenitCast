@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +44,13 @@ const (
 	AutopilotMediaKindAudio = "audio"
 )
 
+// Reel audio modes for generated vertical reels.
+const (
+	ReelAudioModeVoiceover = "voiceover"
+	ReelAudioModeSilence   = "silence"
+	ReelAudioModeAmbient   = "ambient"
+)
+
 // Defaults applied by the typed accessor when a field is missing or zero.
 const (
 	DefaultMediaTimeoutSeconds     = 120
@@ -58,6 +66,8 @@ const (
 	DefaultAutopilotLookbackDays   = 60
 	DefaultAutopilotMaxPostsPerDay = 1
 	DefaultAutopilotPreferredKind  = AutopilotMediaKindAuto
+	DefaultReelAudioMode           = ReelAudioModeVoiceover
+	DefaultPiperVoiceID            = "de_DE-thorsten-high"
 )
 
 var (
@@ -178,6 +188,8 @@ type MediaDefaultsConfig struct {
 	AspectRatios          map[string]string `json:"aspectRatios,omitempty"`
 	AudioEnabledByDefault bool              `json:"audioEnabledByDefault"`
 	AutoMuxAudioWithVideo bool              `json:"autoMuxAudioWithVideo"`
+	ReelAudioMode         string            `json:"reelAudioMode,omitempty"`
+	DefaultVoiceID        string            `json:"defaultVoiceId,omitempty"`
 	MaxImageMB            int               `json:"maxImageMB,omitempty"`
 	MaxVideoMB            int               `json:"maxVideoMB,omitempty"`
 	MaxAudioMB            int               `json:"maxAudioMB,omitempty"`
@@ -272,13 +284,20 @@ func OptimalMediaConfig() MediaConfig {
 				DefaultImageModel: "zenit-card-v1",
 				TimeoutSeconds:    30,
 			},
+			"piper": {
+				Enabled:           true,
+				DefaultAudioModel: DefaultPiperVoiceID,
+				DefaultVoiceID:    DefaultPiperVoiceID,
+				TimeoutSeconds:    DefaultMediaTimeoutSeconds,
+				AllowPrivate:      false,
+			},
 		},
 		MCPServers: []MCPServerConfig{},
 		Routing: MediaRoutingConfig{
 			Image:        []string{"gemini", "antigravity", "openai", "openart", "social-card"},
 			Video:        []string{"gemini", "openart", "openai"},
 			ImageToVideo: []string{"openart", "gemini"},
-			AudioTTS:     []string{"elevenlabs", "openai"},
+			AudioTTS:     []string{"elevenlabs", "openai", "piper"},
 			AudioSFX:     []string{"elevenlabs"},
 			AudioMusic:   []string{"elevenlabs"},
 		},
@@ -296,6 +315,8 @@ func OptimalMediaConfig() MediaConfig {
 			},
 			AudioEnabledByDefault: false,
 			AutoMuxAudioWithVideo: false,
+			ReelAudioMode:         DefaultReelAudioMode,
+			DefaultVoiceID:        DefaultPiperVoiceID,
 			MaxImageMB:            DefaultMediaMaxImageMB,
 			MaxVideoMB:            DefaultMediaMaxVideoMB,
 			MaxAudioMB:            DefaultMediaMaxAudioMB,
@@ -369,6 +390,18 @@ func (c *MediaConfig) applyDefaults() {
 	if c.Providers == nil {
 		c.Providers = map[string]MediaProviderConfig{}
 	}
+	if _, ok := c.Providers["piper"]; !ok {
+		c.Providers["piper"] = MediaProviderConfig{
+			Enabled:           true,
+			DefaultAudioModel: DefaultPiperVoiceID,
+			DefaultVoiceID:    DefaultPiperVoiceID,
+			TimeoutSeconds:    DefaultMediaTimeoutSeconds,
+			AllowPrivate:      false,
+		}
+		if !slices.Contains(c.Routing.AudioTTS, "piper") {
+			c.Routing.AudioTTS = append(c.Routing.AudioTTS, "piper")
+		}
+	}
 	for id, p := range c.Providers {
 		if p.TimeoutSeconds <= 0 {
 			p.TimeoutSeconds = DefaultMediaTimeoutSeconds
@@ -385,6 +418,12 @@ func (c *MediaConfig) applyDefaults() {
 	}
 	if c.Defaults.AspectRatios == nil {
 		c.Defaults.AspectRatios = map[string]string{}
+	}
+	if c.Defaults.ReelAudioMode == "" {
+		c.Defaults.ReelAudioMode = DefaultReelAudioMode
+	}
+	if c.Defaults.DefaultVoiceID == "" {
+		c.Defaults.DefaultVoiceID = DefaultPiperVoiceID
 	}
 	if c.Defaults.MaxImageMB <= 0 {
 		c.Defaults.MaxImageMB = DefaultMediaMaxImageMB

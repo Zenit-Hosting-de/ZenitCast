@@ -1,8 +1,10 @@
 package settings
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
 )
 
 func TestMediaShippedDefaults(t *testing.T) {
@@ -54,6 +58,18 @@ func TestMediaShippedDefaults(t *testing.T) {
 	}
 	if ag := m.Providers["antigravity"]; ag.Enabled || ag.AllowPrivate || ag.DefaultImageModel != "auto" || ag.TimeoutSeconds != 240 {
 		t.Errorf("unexpected antigravity defaults: %+v", ag)
+	}
+	if piper, ok := m.Providers["piper"]; !ok || !piper.Enabled || piper.AllowPrivate || piper.DefaultAudioModel != DefaultPiperVoiceID || piper.DefaultVoiceID != DefaultPiperVoiceID || piper.TimeoutSeconds != 120 {
+		t.Errorf("unexpected piper defaults: ok=%v %+v", ok, piper)
+	}
+	if !slices.Equal(m.Routing.AudioTTS, []string{"elevenlabs", "openai", "piper"}) {
+		t.Errorf("routing.audioTts = %v, want [elevenlabs openai piper]", m.Routing.AudioTTS)
+	}
+	if m.Defaults.ReelAudioMode != ReelAudioModeVoiceover {
+		t.Errorf("defaults.reelAudioMode = %q, want %q", m.Defaults.ReelAudioMode, ReelAudioModeVoiceover)
+	}
+	if m.Defaults.DefaultVoiceID != DefaultPiperVoiceID {
+		t.Errorf("defaults.defaultVoiceId = %q, want %q", m.Defaults.DefaultVoiceID, DefaultPiperVoiceID)
 	}
 	foundAGRoute := false
 	for _, target := range m.Routing.Image {
@@ -567,6 +583,15 @@ func TestOptimalMediaConfigValid(t *testing.T) {
 	if ag := opt.Providers["antigravity"]; ag.Enabled || ag.AllowPrivate || ag.DefaultImageModel != "auto" || ag.TimeoutSeconds != 240 {
 		t.Errorf("unexpected optimal antigravity config: %+v", ag)
 	}
+	if piper, ok := opt.Providers["piper"]; !ok || !piper.Enabled || piper.AllowPrivate || piper.DefaultAudioModel != DefaultPiperVoiceID || piper.DefaultVoiceID != DefaultPiperVoiceID || piper.TimeoutSeconds != 120 {
+		t.Errorf("unexpected optimal piper config: ok=%v %+v", ok, piper)
+	}
+	if !slices.Equal(opt.Routing.AudioTTS, []string{"elevenlabs", "openai", "piper"}) {
+		t.Errorf("optimal routing.audioTts = %v, want [elevenlabs openai piper]", opt.Routing.AudioTTS)
+	}
+	if opt.Defaults.ReelAudioMode != ReelAudioModeVoiceover || opt.Defaults.DefaultVoiceID != DefaultPiperVoiceID {
+		t.Errorf("unexpected optimal reel audio defaults: mode=%q voice=%q", opt.Defaults.ReelAudioMode, opt.Defaults.DefaultVoiceID)
+	}
 	foundAGRoute := false
 	for _, target := range opt.Routing.Image {
 		if target == "antigravity" {
@@ -801,5 +826,155 @@ func TestBrandStylePresetPermalinkValidation(t *testing.T) {
 	}
 	if !hasPath(err, "brandStylePresets.0.profile.topSamples.0.permalink") {
 		t.Fatalf("missing permalink error path in %v (err: %v)", fieldPaths(err), err)
+	}
+}
+
+func TestMediaLegacyBackwardCompatibilityAndPiperDefaults(t *testing.T) {
+	// Representative legacy PROD/DEV config_document row without piper, reelAudioMode, or defaultVoiceId.
+	legacyJSON := []byte(`{
+		"providers": {
+			"openart": {"enabled": false, "baseUrl": "https://api.openart.ai/v1", "defaultImageModel": "flux-3-pro", "defaultVideoModel": "kling-4.5-preview", "timeoutSeconds": 300, "allowPrivate": false},
+			"gemini": {"enabled": true, "baseUrl": "https://generativelanguage.googleapis.com/v1beta", "defaultImageModel": "gemini-nano-banana-3", "defaultVideoModel": "veo-3.1-generate-preview", "timeoutSeconds": 300, "allowPrivate": false},
+			"openai": {"enabled": false, "baseUrl": "https://api.openai.com/v1", "defaultImageModel": "gpt-image-2.6-sunburst", "defaultAudioModel": "gpt-realtime-2.1-mini", "timeoutSeconds": 180, "allowPrivate": false},
+			"elevenlabs": {"enabled": false, "baseUrl": "https://api.elevenlabs.io/v1", "defaultAudioModel": "eleven_v3", "timeoutSeconds": 120, "allowPrivate": false},
+			"social-card": {"enabled": true, "defaultImageModel": "zenit-card-v1", "timeoutSeconds": 30, "allowPrivate": false}
+		},
+		"mcpServers": [],
+		"routing": {
+			"image": ["gemini", "openai", "openart", "social-card"],
+			"video": ["gemini", "openart", "openai"],
+			"imageToVideo": ["openart", "gemini"],
+			"audioTts": ["elevenlabs", "openai"],
+			"audioSfx": ["elevenlabs"],
+			"audioMusic": ["elevenlabs"]
+		},
+		"defaults": {
+			"aspectRatios": {"instagram": "4:5", "x": "16:9"},
+			"audioEnabledByDefault": false,
+			"autoMuxAudioWithVideo": false,
+			"maxImageMB": 16,
+			"maxVideoMB": 200,
+			"maxAudioMB": 32,
+			"maxAssetsPerDraft": 12,
+			"retentionDays": 60,
+			"brandVisualStyle": ""
+		}
+	}`)
+
+	st := storetest.New(t)
+	ctx := context.Background()
+	s := newTestService(t, Options{Store: st, Audit: audit.New(st, nil), RefreshInterval: -1})
+
+	// Legacy JSON must validate cleanly against media.schema.json + validateMedia.
+	if err := s.Validate(KeyMedia, legacyJSON); err != nil {
+		t.Fatalf("legacy media config rejected: %v", err)
+	}
+
+	// Saving legacy JSON directly must succeed and hydrate piper defaults in cache.
+	savedLegacy, err := s.Save(ctx, KeyMedia, legacyJSON, 0, "tester", "seed legacy")
+	if err != nil {
+		t.Fatalf("Save(legacy) failed: %v", err)
+	}
+
+	hydrated := s.Media()
+	piper, ok := hydrated.Providers["piper"]
+	if !ok {
+		t.Fatal("applyDefaults did not backfill providers.piper")
+	}
+	if !piper.Enabled || piper.DefaultAudioModel != DefaultPiperVoiceID || piper.DefaultVoiceID != DefaultPiperVoiceID || piper.TimeoutSeconds != DefaultMediaTimeoutSeconds || piper.AllowPrivate {
+		t.Errorf("unexpected backfilled piper config: %+v", piper)
+	}
+	if !slices.Equal(hydrated.Routing.AudioTTS, []string{"elevenlabs", "openai", "piper"}) {
+		t.Errorf("hydrated routing.audioTts = %v, want [elevenlabs openai piper]", hydrated.Routing.AudioTTS)
+	}
+	if hydrated.Defaults.ReelAudioMode != ReelAudioModeVoiceover {
+		t.Errorf("hydrated defaults.reelAudioMode = %q, want %q", hydrated.Defaults.ReelAudioMode, ReelAudioModeVoiceover)
+	}
+	if hydrated.Defaults.DefaultVoiceID != DefaultPiperVoiceID {
+		t.Errorf("hydrated defaults.defaultVoiceId = %q, want %q", hydrated.Defaults.DefaultVoiceID, DefaultPiperVoiceID)
+	}
+
+	// Re-marshaling the hydrated config and saving it back must pass validation (checkRoute consistency).
+	resavedRaw, err := json.Marshal(hydrated)
+	if err != nil {
+		t.Fatalf("marshal hydrated config: %v", err)
+	}
+	if _, err := s.Save(ctx, KeyMedia, resavedRaw, savedLegacy.Version, "tester", "resave hydrated"); err != nil {
+		t.Fatalf("Save(hydrated) failed: %v", err)
+	}
+
+	// Explicit user config with piper disabled and omitted from routing.audioTts must be preserved without panic.
+	explicitDisabled := MediaConfig{
+		Providers: map[string]MediaProviderConfig{
+			"elevenlabs": {Enabled: true, TimeoutSeconds: 120},
+			"piper":      {Enabled: false, DefaultAudioModel: DefaultPiperVoiceID, DefaultVoiceID: DefaultPiperVoiceID, TimeoutSeconds: 120},
+		},
+		Routing: MediaRoutingConfig{
+			AudioTTS: []string{"elevenlabs"},
+		},
+	}
+	explicitDisabled.applyDefaults()
+	if explicitDisabled.Providers["piper"].Enabled {
+		t.Error("applyDefaults must not re-enable an explicitly disabled piper provider")
+	}
+	if slices.Contains(explicitDisabled.Routing.AudioTTS, "piper") {
+		t.Errorf("applyDefaults must not force piper into routing.audioTts when piper is already configured: %v", explicitDisabled.Routing.AudioTTS)
+	}
+	rawDisabled, err := json.Marshal(explicitDisabled)
+	if err != nil {
+		t.Fatalf("marshal explicitDisabled: %v", err)
+	}
+	if err := s.Validate(KeyMedia, rawDisabled); err != nil {
+		t.Fatalf("explicitDisabled config failed validation: %v", err)
+	}
+
+	// Empty config with nil providers and nil routing.audioTts must not panic and must validate after applyDefaults.
+	var empty MediaConfig
+	empty.applyDefaults()
+	if _, ok := empty.Providers["piper"]; !ok {
+		t.Fatal("empty applyDefaults must backfill providers.piper")
+	}
+	if !slices.Equal(empty.Routing.AudioTTS, []string{"piper"}) {
+		t.Errorf("empty applyDefaults routing.audioTts = %v, want [piper]", empty.Routing.AudioTTS)
+	}
+	rawEmpty, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty: %v", err)
+	}
+	if err := s.Validate(KeyMedia, rawEmpty); err != nil {
+		t.Fatalf("hydrated empty config failed validation: %v", err)
+	}
+}
+
+func TestMediaReelAudioModeAndDefaultVoiceValidation(t *testing.T) {
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+
+	for _, mode := range []string{"", "voiceover", "silence", "ambient"} {
+		doc := `{"defaults":{"reelAudioMode":"` + mode + `","defaultVoiceId":"de_DE-thorsten-high"}}`
+		if err := s.Validate(KeyMedia, []byte(doc)); err != nil {
+			t.Errorf("reelAudioMode=%q should be valid, got: %v", mode, err)
+		}
+	}
+
+	// Invalid reelAudioMode must fail full validation (schema + semantic).
+	err := s.Validate(KeyMedia, []byte(`{"defaults":{"reelAudioMode":"screaming"}}`))
+	if err == nil {
+		t.Fatal("expected validation error for invalid reelAudioMode")
+	}
+	if !hasPath(err, "defaults.reelAudioMode") {
+		t.Errorf("missing path defaults.reelAudioMode in %v (err: %v)", fieldPaths(err), err)
+	}
+
+	// Direct semantic check must also reject invalid reelAudioMode without schema pass.
+	verr := &ValidationError{Key: KeyMedia}
+	validateMedia([]byte(`{"defaults":{"reelAudioMode":"screaming"}}`), semanticOptions{}, verr)
+	if semErr := verr.orNil(); semErr == nil || !hasPath(semErr, "defaults.reelAudioMode") {
+		t.Fatalf("expected semantic error on defaults.reelAudioMode, got: %v", semErr)
+	}
+
+	// defaultVoiceId exceeding maxLength 120 must fail schema validation.
+	tooLongVoice := strings.Repeat("a", 121)
+	if err := s.Validate(KeyMedia, []byte(`{"defaults":{"defaultVoiceId":"`+tooLongVoice+`"}}`)); err == nil || !hasPath(err, "defaults.defaultVoiceId") {
+		t.Fatalf("expected validation error on defaults.defaultVoiceId > 120 chars, got: %v", err)
 	}
 }
