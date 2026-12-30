@@ -3,6 +3,7 @@ package autopilot
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
@@ -88,13 +89,28 @@ func ComputeFeedbackSignals(
 	pillars []brand.ContentPillar,
 	recentRuns []domain.AutopilotRun,
 ) FeedbackDecision {
+	return ComputeFeedbackSignalsWithLive(report, pillars, recentRuns, nil)
+}
+
+// ComputeFeedbackSignalsWithLive evaluates insights performance signals and
+// recent run history like ComputeFeedbackSignals, while excluding pillars with
+// a RequireLiveContextTag that currently has no live context (per isLive) from
+// starvation tracking and the starvation threshold.
+func ComputeFeedbackSignalsWithLive(
+	report domain.PostInsightsReport,
+	pillars []brand.ContentPillar,
+	recentRuns []domain.AutopilotRun,
+	isLive func(tag string) bool,
+) FeedbackDecision {
 	sampleSize := report.TotalPosts
 	if sampleSize < 0 {
 		sampleSize = 0
 	}
 
 	enabledPillars := make([]brand.ContentPillar, 0, len(pillars))
+	liveEligiblePillars := make([]brand.ContentPillar, 0, len(pillars))
 	multipliers := make(map[string]float64, len(pillars))
+	liveCache := make(map[string]bool)
 	for _, p := range pillars {
 		id := strings.TrimSpace(p.ID)
 		if !p.IsEnabled() || id == "" || strings.TrimSpace(p.Name) == "" {
@@ -102,6 +118,19 @@ func ComputeFeedbackSignals(
 		}
 		enabledPillars = append(enabledPillars, p)
 		multipliers[id] = 1.0
+
+		eligible := true
+		if tag := strings.ToLower(strings.TrimSpace(p.RequireLiveContextTag)); tag != "" {
+			ok, seen := liveCache[tag]
+			if !seen {
+				ok = isLive != nil && isLive(tag)
+				liveCache[tag] = ok
+			}
+			eligible = ok
+		}
+		if eligible {
+			liveEligiblePillars = append(liveEligiblePillars, p)
+		}
 	}
 
 	formatShares, formatCapped, formatOverride := evaluateFormatMix(recentRuns)
@@ -159,11 +188,13 @@ func ComputeFeedbackSignals(
 		}
 	}
 
-	// Starvation protection: ensure no enabled pillar starves when feedback is active.
-	if len(enabledPillars) > 0 {
-		starvationThreshold := 2 * len(enabledPillars)
+	// Starvation protection: ensure no live-eligible enabled pillar starves when
+	// feedback is active. Pillars gated by RequireLiveContextTag without active
+	// live context are excluded from both StarvedPillars and the threshold.
+	if len(liveEligiblePillars) > 0 {
+		starvationThreshold := 2 * len(liveEligiblePillars)
 		completedRuns := collectCompletedRuns(recentRuns)
-		for _, p := range enabledPillars {
+		for _, p := range liveEligiblePillars {
 			id := strings.TrimSpace(p.ID)
 			runsSinceLast := completedRunsSincePillar(completedRuns, p)
 			if runsSinceLast >= starvationThreshold {
@@ -192,17 +223,16 @@ func ComputeFeedbackSignals(
 }
 
 func evaluateFormatMix(recentRuns []domain.AutopilotRun) (map[string]float64, bool, string) {
+	ordered := collectCompletedRuns(recentRuns)
 	counts := make(map[string]int)
 	total := 0
-	for _, run := range recentRuns {
-		if run.Status != domain.AutopilotRunCompleted {
+	for _, run := range ordered {
+		kind := normalizeFeedbackMediaKind(run.SelectedMediaKind)
+		if kind != "video" && kind != "image" {
 			continue
 		}
+		counts[kind]++
 		total++
-		kind := normalizeFeedbackMediaKind(run.SelectedMediaKind)
-		if kind != "" {
-			counts[kind]++
-		}
 		if total >= feedbackFormatMixWindow {
 			break
 		}
@@ -257,13 +287,13 @@ func nextFormatOption(cappedFormat string) string {
 
 func normalizeFeedbackMediaKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "mux", "video":
+	case "mux", "video", "browser_reel", "motion_reel":
 		return "video"
-	case "image":
+	case "image", "feed_post":
 		return "image"
 	case "audio":
 		return "audio"
-	case "none", "text-only":
+	case "none", "text-only", "text_only":
 		return "text-only"
 	default:
 		return ""
@@ -273,9 +303,15 @@ func normalizeFeedbackMediaKind(raw string) string {
 func buildMediaKindBuckets(items []domain.MediaKindPerformance) map[string]*scoreBucket {
 	buckets := make(map[string]*scoreBucket, len(items))
 	for _, it := range items {
-		kind := normalizeFeedbackMediaKind(it.MediaKind)
-		if kind == "" {
+		raw := strings.TrimSpace(it.MediaKind)
+		var kind string
+		if raw == "" {
 			kind = "text-only"
+		} else {
+			kind = normalizeFeedbackMediaKind(raw)
+			if kind == "" {
+				continue
+			}
 		}
 		b, ok := buckets[kind]
 		if !ok {
@@ -457,10 +493,20 @@ func collectPillarRatios(
 
 func collectCompletedRuns(runs []domain.AutopilotRun) []domain.AutopilotRun {
 	out := make([]domain.AutopilotRun, 0, len(runs))
+	hasTimestamps := false
 	for _, r := range runs {
-		if r.Status == domain.AutopilotRunCompleted {
-			out = append(out, r)
+		if r.Status != domain.AutopilotRunCompleted {
+			continue
 		}
+		if !r.StartedAt.IsZero() {
+			hasTimestamps = true
+		}
+		out = append(out, r)
+	}
+	if hasTimestamps && len(out) > 1 {
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].StartedAt.After(out[j].StartedAt)
+		})
 	}
 	return out
 }
@@ -475,8 +521,11 @@ func completedRunsSincePillar(completedRuns []domain.AutopilotRun, p brand.Conte
 }
 
 func clampFeedbackMultiplier(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+	if math.IsNaN(v) || v < 0 || math.IsInf(v, -1) {
 		return 1.0
+	}
+	if math.IsInf(v, 1) {
+		return feedbackMaxMultiplier
 	}
 	if v < feedbackMinMultiplier {
 		return feedbackMinMultiplier
@@ -488,7 +537,14 @@ func clampFeedbackMultiplier(v float64) float64 {
 }
 
 func roundFeedbackFloat(v float64) float64 {
-	return math.Round(v*10000) / 10000
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	scaled := v * 10000
+	if math.IsInf(scaled, 0) {
+		return v
+	}
+	return math.Round(scaled) / 10000
 }
 
 func lookupPillarMultiplier(multipliers map[string]float64, pillarID string) (float64, bool) {

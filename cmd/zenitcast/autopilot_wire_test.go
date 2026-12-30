@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 )
 
 type fakeDraftWaitStore struct {
@@ -88,4 +92,166 @@ func TestWaitForAutopilotDrafts(t *testing.T) {
 			t.Fatalf("got draft IDs %v, want [%s]", got, draftID)
 		}
 	})
+}
+
+func TestResolveSocialCardModel(t *testing.T) {
+	m := &autopilotMedia{}
+	ctx := context.Background()
+
+	t.Run("image always resolves to zenit-card-v1", func(t *testing.T) {
+		for _, vm := range []string{"", "auto", "zenit-browser-reel-v1"} {
+			params := map[string]any{}
+			got := m.resolveSocialCardModel(ctx, autopilot.MediaAttachRequest{
+				Kind:       domain.MediaKindImage,
+				VideoModel: vm,
+			}, params)
+			if got != "zenit-card-v1" {
+				t.Fatalf("videoModel=%q: got %q, want zenit-card-v1", vm, got)
+			}
+		}
+	})
+
+	t.Run("video empty or auto without browser routes resolves to zenit-reel-v1", func(t *testing.T) {
+		for _, vm := range []string{"", "auto", "  AUTO  ", "veo-2.0"} {
+			params := map[string]any{}
+			got := m.resolveSocialCardModel(ctx, autopilot.MediaAttachRequest{
+				Kind:          domain.MediaKindVideo,
+				VideoModel:    vm,
+				BrowserRoutes: []string{"  ", ""},
+			}, params)
+			if got != "zenit-reel-v1" {
+				t.Fatalf("videoModel=%q: got %q, want zenit-reel-v1", vm, got)
+			}
+			if _, hasURLs := params["browserUrls"]; hasURLs {
+				t.Fatalf("videoModel=%q: expected no browserUrls, got %v", vm, params["browserUrls"])
+			}
+		}
+	})
+
+	t.Run("video explicit zenit-browser-reel-v1 sets fallback flag and routes", func(t *testing.T) {
+		params := map[string]any{}
+		got := m.resolveSocialCardModel(ctx, autopilot.MediaAttachRequest{
+			Kind:            domain.MediaKindVideo,
+			VideoModel:      "zenit-browser-reel-v1",
+			BrowserAuthMode: "anonymous",
+			PillarID:        "hardware",
+		}, params)
+		if got != "zenit-browser-reel-v1" {
+			t.Fatalf("got %q, want zenit-browser-reel-v1", got)
+		}
+		if allow, _ := params["allowFallbackToCardReel"].(bool); !allow {
+			t.Fatalf("expected allowFallbackToCardReel=true, got %v", params["allowFallbackToCardReel"])
+		}
+		if auth, _ := params["browserAuthMode"].(string); auth != "anonymous" {
+			t.Fatalf("expected browserAuthMode=anonymous, got %q", auth)
+		}
+		routes, _ := params["browserUrls"].([]string)
+		if !slices.Equal(routes, []string{"/hardware"}) {
+			t.Fatalf("expected browserUrls=[/hardware], got %v", routes)
+		}
+	})
+
+	t.Run("video auto with active browser routes resolves to zenit-browser-reel-v1", func(t *testing.T) {
+		params := map[string]any{}
+		got := m.resolveSocialCardModel(ctx, autopilot.MediaAttachRequest{
+			Kind:          domain.MediaKindVideo,
+			VideoModel:    "auto",
+			BrowserRoutes: []string{"/flex", "/preise"},
+		}, params)
+		if got != "zenit-browser-reel-v1" {
+			t.Fatalf("got %q, want zenit-browser-reel-v1", got)
+		}
+		if allow, _ := params["allowFallbackToCardReel"].(bool); !allow {
+			t.Fatalf("expected allowFallbackToCardReel=true, got %v", params["allowFallbackToCardReel"])
+		}
+		routes, _ := params["browserUrls"].([]string)
+		if !slices.Equal(routes, []string{"/flex", "/preise"}) {
+			t.Fatalf("expected browserUrls=[/flex /preise], got %v", routes)
+		}
+	})
+
+	t.Run("video explicit zenit-reel-v1 clears browser params even when routes exist", func(t *testing.T) {
+		params := map[string]any{"browserUrls": []string{"/stale"}, "browserAuthMode": "auto"}
+		got := m.resolveSocialCardModel(ctx, autopilot.MediaAttachRequest{
+			Kind:          domain.MediaKindVideo,
+			VideoModel:    "zenit-reel-v1",
+			BrowserRoutes: []string{"/flex"},
+		}, params)
+		if got != "zenit-reel-v1" {
+			t.Fatalf("got %q, want zenit-reel-v1", got)
+		}
+		if _, ok := params["browserUrls"]; ok {
+			t.Fatalf("expected browserUrls to be cleared, got %v", params["browserUrls"])
+		}
+	})
+}
+
+func TestShouldRunSocialCardFallback(t *testing.T) {
+	cases := []struct {
+		name         string
+		kind         domain.MediaKind
+		prefProvider string
+		genProvider  string
+		want         bool
+	}{
+		{"image ai provider", domain.MediaKindImage, brand.PillarMediaAI, "", true},
+		{"video ai provider", domain.MediaKindVideo, brand.PillarMediaAI, "", true},
+		{"image auto provider", domain.MediaKindImage, brand.PillarMediaAuto, "", true},
+		{"video auto provider", domain.MediaKindVideo, brand.PillarMediaAuto, "", true},
+		{"image empty provider", domain.MediaKindImage, "", "", true},
+		{"video empty provider", domain.MediaKindVideo, "", "", true},
+		{"already social-card", domain.MediaKindVideo, brand.PillarMediaAuto, brand.PillarMediaSocialCard, false},
+		{"social-card preferred", domain.MediaKindImage, brand.PillarMediaSocialCard, "", false},
+		{"audio never falls back", domain.MediaKindAudio, brand.PillarMediaAuto, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldRunSocialCardFallback(tc.kind, tc.prefProvider, tc.genProvider); got != tc.want {
+				t.Fatalf("shouldRunSocialCardFallback(%q, %q, %q) = %v, want %v", tc.kind, tc.prefProvider, tc.genProvider, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildSocialCardFallbackInput(t *testing.T) {
+	m := &autopilotMedia{}
+	ctx := context.Background()
+
+	videoParams := map[string]any{}
+	videoFB := m.buildSocialCardFallbackInput(
+		ctx,
+		autopilot.MediaAttachRequest{Kind: domain.MediaKindVideo, VideoModel: "auto"},
+		"Draft Text",
+		"4:5",
+		media.GenerateInput{Prompt: "AI Prompt", AltText: "Alt"},
+		videoParams,
+	)
+	if videoFB.Provider != brand.PillarMediaSocialCard {
+		t.Fatalf("video fallback provider = %q, want %q", videoFB.Provider, brand.PillarMediaSocialCard)
+	}
+	if videoFB.Model != "zenit-reel-v1" {
+		t.Fatalf("video fallback model = %q, want zenit-reel-v1", videoFB.Model)
+	}
+	if videoFB.AspectRatio != "9:16" {
+		t.Fatalf("video fallback aspect = %q, want 9:16", videoFB.AspectRatio)
+	}
+
+	imageParams := map[string]any{}
+	imageFB := m.buildSocialCardFallbackInput(
+		ctx,
+		autopilot.MediaAttachRequest{Kind: domain.MediaKindImage},
+		"",
+		"4:5",
+		media.GenerateInput{Prompt: "Suggested Prompt", AltText: "Alt"},
+		imageParams,
+	)
+	if imageFB.Provider != brand.PillarMediaSocialCard {
+		t.Fatalf("image fallback provider = %q, want %q", imageFB.Provider, brand.PillarMediaSocialCard)
+	}
+	if imageFB.Model != "zenit-card-v1" {
+		t.Fatalf("image fallback model = %q, want zenit-card-v1", imageFB.Model)
+	}
+	if imageFB.Prompt != "Suggested Prompt" {
+		t.Fatalf("image fallback prompt = %q, want Suggested Prompt", imageFB.Prompt)
+	}
 }

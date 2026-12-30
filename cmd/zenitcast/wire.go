@@ -1102,33 +1102,27 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		sugg  domain.MediaPromptSuggestion
 	)
 	isSocialCardKind := req.Kind == domain.MediaKindImage || req.Kind == domain.MediaKindVideo
-	videoModel := strings.TrimSpace(req.VideoModel)
 	if req.Kind == domain.MediaKindVideo {
 		aspect = "9:16"
-		if videoModel != "" && !strings.EqualFold(videoModel, "auto") {
-			params["allowFallbackToCardReel"] = true
-		}
-		if strings.EqualFold(videoModel, "zenit-browser-reel-v1") {
-			bAuth := m.resolveAutopilotBrowserAuthMode(ctx, req)
-			bRoutes := m.resolveAutopilotBrowserRoutes(ctx, req, bAuth)
-			if len(bRoutes) > 0 {
-				params["browserUrls"] = bRoutes
-				params["browserAuthMode"] = bAuth
-			} else {
-				videoModel = "zenit-reel-v1"
-			}
-		}
 	}
-	if isSocialCardKind && prefProvider == brand.PillarMediaSocialCard && draftPrompt != "" {
+	explicitSocialCardVideo := req.Kind == domain.MediaKindVideo &&
+		(strings.EqualFold(strings.TrimSpace(req.VideoModel), "zenit-browser-reel-v1") ||
+			strings.EqualFold(strings.TrimSpace(req.VideoModel), "zenit-reel-v1"))
+	useSocialCardDirectly := isSocialCardKind &&
+		(prefProvider == brand.PillarMediaSocialCard ||
+			(explicitSocialCardVideo && (prefProvider == "" || prefProvider == brand.PillarMediaAuto)))
+
+	if useSocialCardDirectly && draftPrompt != "" {
 		if m.pipe != nil && draft != nil {
 			if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, aspect); serr == nil && spec != nil {
 				params["cardSpec"] = *spec
 			}
 		}
+		cardModel := m.resolveSocialCardModel(ctx, req, params)
 		genIn = media.GenerateInput{
 			Kind:        req.Kind,
 			Provider:    brand.PillarMediaSocialCard,
-			Model:       videoModel,
+			Model:       cardModel,
 			Prompt:      draftPrompt,
 			AspectRatio: aspect,
 			Params:      params,
@@ -1140,12 +1134,24 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 			IncludeVoiceover: req.IncludeAudio,
 		})
 		if err != nil {
-			if req.Kind == domain.MediaKindImage && draftPrompt != "" {
+			if isSocialCardKind && draftPrompt != "" {
+				fbAspect := aspect
+				if req.Kind == domain.MediaKindVideo {
+					fbAspect = "9:16"
+				}
+				if m.pipe != nil && draft != nil {
+					if _, ok := params["cardSpec"]; !ok {
+						if spec, serr := m.pipe.SuggestCardSpec(ctx, *draft, req.PreferredCardTemplate, fbAspect); serr == nil && spec != nil {
+							params["cardSpec"] = *spec
+						}
+					}
+				}
 				genIn = media.GenerateInput{
-					Kind:        domain.MediaKindImage,
+					Kind:        req.Kind,
 					Provider:    brand.PillarMediaSocialCard,
+					Model:       m.resolveSocialCardModel(ctx, req, params),
 					Prompt:      draftPrompt,
-					AspectRatio: aspect,
+					AspectRatio: fbAspect,
 					Params:      params,
 				}
 			} else {
@@ -1161,8 +1167,12 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				DurationSeconds: sugg.DurationSeconds,
 				Params:          params,
 			}
-			if req.Kind == domain.MediaKindImage && prefProvider == brand.PillarMediaSocialCard {
+			if useSocialCardDirectly {
 				genIn.Provider = brand.PillarMediaSocialCard
+				genIn.Model = m.resolveSocialCardModel(ctx, req, params)
+				if req.Kind == domain.MediaKindVideo {
+					genIn.AspectRatio = "9:16"
+				}
 				if draftPrompt != "" {
 					genIn.Prompt = draftPrompt
 					genIn.AspectRatio = aspect
@@ -1179,30 +1189,12 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				}
 			}
 		}
-		fbKind := req.Kind
-		if fbKind != domain.MediaKindVideo {
-			fbKind = domain.MediaKindImage
-		}
-		fbAspect := aspect
-		if fbKind == domain.MediaKindVideo {
-			fbAspect = "9:16"
-		}
-		fb := media.GenerateInput{
-			Kind:        fbKind,
-			Provider:    brand.PillarMediaSocialCard,
-			Prompt:      draftPrompt,
-			AltText:     genIn.AltText,
-			AspectRatio: fbAspect,
-			Params:      params,
-		}
-		if fb.Prompt == "" {
-			fb.Prompt = genIn.Prompt
-		}
+		fb := m.buildSocialCardFallbackInput(ctx, req, draftPrompt, aspect, genIn, params)
 		return m.media.Generate(ctx, req.DraftID, fb, req.Actor)
 	}
 
 	res, err := m.media.Generate(ctx, req.DraftID, genIn, req.Actor)
-	if err != nil && isSocialCardKind && prefProvider == brand.PillarMediaAI {
+	if err != nil && shouldRunSocialCardFallback(req.Kind, prefProvider, genIn.Provider) {
 		res, err = runCardFallback()
 	}
 	if err != nil {
@@ -1214,7 +1206,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		return nil, werr
 	}
 	if primaryAsset != nil && primaryAsset.Status == domain.MediaStatusFailed {
-		if isSocialCardKind && prefProvider == brand.PillarMediaAI && genIn.Provider != brand.PillarMediaSocialCard {
+		if shouldRunSocialCardFallback(req.Kind, prefProvider, genIn.Provider) {
 			fbRes, fbErr := runCardFallback()
 			if fbErr != nil {
 				return nil, fbErr
@@ -1252,6 +1244,91 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 	return ids, nil
+}
+
+func (m *autopilotMedia) resolveSocialCardModel(ctx context.Context, req autopilot.MediaAttachRequest, params map[string]any) string {
+	switch req.Kind {
+	case domain.MediaKindImage:
+		return "zenit-card-v1"
+	case domain.MediaKindVideo:
+		rawModel := strings.TrimSpace(req.VideoModel)
+		hasExplicitRoutes := false
+		for _, r := range req.BrowserRoutes {
+			if strings.TrimSpace(r) != "" {
+				hasExplicitRoutes = true
+				break
+			}
+		}
+		wantBrowser := strings.EqualFold(rawModel, "zenit-browser-reel-v1") ||
+			((rawModel == "" || strings.EqualFold(rawModel, "auto")) && hasExplicitRoutes)
+		if wantBrowser {
+			bAuth := m.resolveAutopilotBrowserAuthMode(ctx, req)
+			bRoutes := m.resolveAutopilotBrowserRoutes(ctx, req, bAuth)
+			if len(bRoutes) > 0 {
+				if params != nil {
+					params["allowFallbackToCardReel"] = true
+					params["browserUrls"] = bRoutes
+					params["browserAuthMode"] = bAuth
+				}
+				return "zenit-browser-reel-v1"
+			}
+		}
+		if params != nil {
+			delete(params, "browserUrls")
+			delete(params, "browserAuthMode")
+		}
+		return "zenit-reel-v1"
+	default:
+		return ""
+	}
+}
+
+func shouldRunSocialCardFallback(kind domain.MediaKind, prefProvider, genProvider string) bool {
+	if kind != domain.MediaKindImage && kind != domain.MediaKindVideo {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(genProvider), brand.PillarMediaSocialCard) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(prefProvider)) {
+	case "", brand.PillarMediaAuto, brand.PillarMediaAI:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *autopilotMedia) buildSocialCardFallbackInput(
+	ctx context.Context,
+	req autopilot.MediaAttachRequest,
+	draftPrompt, aspect string,
+	genIn media.GenerateInput,
+	params map[string]any,
+) media.GenerateInput {
+	fbKind := req.Kind
+	if fbKind != domain.MediaKindVideo {
+		fbKind = domain.MediaKindImage
+	}
+	fbAspect := aspect
+	if fbKind == domain.MediaKindVideo {
+		fbAspect = "9:16"
+	}
+	fbReq := req
+	fbReq.Kind = fbKind
+	fbModel := m.resolveSocialCardModel(ctx, fbReq, params)
+	fb := media.GenerateInput{
+		Kind:        fbKind,
+		Provider:    brand.PillarMediaSocialCard,
+		Model:       fbModel,
+		Prompt:      draftPrompt,
+		AltText:     genIn.AltText,
+		AspectRatio: fbAspect,
+		Params:      params,
+	}
+	if fb.Prompt == "" {
+		fb.Prompt = genIn.Prompt
+	}
+	return fb
 }
 
 func (m *autopilotMedia) resolveAutopilotBrowserAuthMode(ctx context.Context, req autopilot.MediaAttachRequest) string {

@@ -231,3 +231,79 @@ func TestServicePillarMediaOptionsAndLivePromoGuard(t *testing.T) {
 		t.Fatal("expected error when explicitly requesting promo pillar without live context")
 	}
 }
+
+func TestFormatPillarSummary_IncludesStableTagAndMatchesRenamedPillar(t *testing.T) {
+	p := brand.ContentPillar{ID: "Changelog", Name: "Plattform- und Changelog-Updates"}
+	summary := formatPillarSummary(&p, "Update 2.0")
+	if !strings.Contains(summary, "Säule: Plattform- und Changelog-Updates") {
+		t.Fatalf("expected human-readable pillar name in summary, got %q", summary)
+	}
+	if !strings.Contains(summary, "[pillar:changelog]") {
+		t.Fatalf("expected stable [pillar:changelog] tag in summary, got %q", summary)
+	}
+	// Idempotent when called again on an already-formatted summary.
+	if again := formatPillarSummary(&p, summary); again != summary {
+		t.Fatalf("formatPillarSummary not idempotent: %q vs %q", again, summary)
+	}
+	// Empty base still includes both name and stable tag.
+	emptyBase := formatPillarSummary(&p, "")
+	if emptyBase != "Säule: Plattform- und Changelog-Updates. [pillar:changelog]" {
+		t.Fatalf("unexpected empty-base summary: %q", emptyBase)
+	}
+	// Renamed pillar with same ID still matches historical run via [pillar:<id>].
+	renamed := brand.ContentPillar{ID: "changelog", Name: "Release Notes Neu"}
+	if !runMatchesPillar(domain.AutopilotRun{Summary: summary}, renamed) {
+		t.Fatalf("expected renamed pillar to still match via [pillar:changelog] in %q", summary)
+	}
+}
+
+func TestChoosePillarForKind_IncludesAutoAndEmptyPillarsUnderCapAndStarvation(t *testing.T) {
+	pillars := []brand.ContentPillar{
+		{ID: "reels", Name: "Reels", CadenceWeight: 2, PreferredMediaKind: "video", Enabled: boolPtr(true)},
+		{ID: "cards", Name: "Cards", CadenceWeight: 2, PreferredMediaKind: "image", Enabled: boolPtr(true)},
+		{ID: "guides", Name: "Guides", CadenceWeight: 2, PreferredMediaKind: "auto", Enabled: boolPtr(true)},
+		{ID: "tips", Name: "Tips", CadenceWeight: 2, PreferredMediaKind: "", Enabled: boolPtr(true)},
+	}
+	svc := New(Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	cfg := Config{Pillars: pillars}
+
+	// Recent runs only picked "reels" and "cards" -> "guides" ("auto") and "tips" ("") must not starve!
+	recent := []domain.AutopilotRun{
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", Summary: formatPillarSummary(&pillars[1], "B2")},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video", Summary: formatPillarSummary(&pillars[0], "A2")},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", Summary: formatPillarSummary(&pillars[1], "B1")},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video", Summary: formatPillarSummary(&pillars[0], "A1")},
+	}
+	fb := FeedbackDecision{
+		Active: true,
+		PillarMultipliers: map[string]float64{
+			"reels":  1.0,
+			"cards":  1.0,
+			"guides": 1.30, // starvation boost
+			"tips":   1.0,
+		},
+		StarvedPillars:          []string{"guides"},
+		FormatMixCapped:         true,
+		PreferredFormatOverride: "image",
+	}
+
+	pickedImg, err := svc.choosePillarForKind(context.Background(), cfg, "", "image", recent, fb, nil)
+	if err != nil {
+		t.Fatalf("choosePillarForKind(image): %v", err)
+	}
+	if pickedImg == nil || pickedImg.ID != "guides" {
+		t.Fatalf("expected auto pillar 'guides' to be chosen under image cap/starvation, got %+v", pickedImg)
+	}
+
+	// After guides runs, empty PreferredMediaKind ("tips") must be eligible under video forcedDailyKind too!
+	recentWithGuides := append([]domain.AutopilotRun{
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", Summary: formatPillarSummary(&pillars[2], "G1")},
+	}, recent...)
+	pickedVid, err := svc.choosePillarForKind(context.Background(), cfg, "", "video", recentWithGuides, FeedbackDecision{}, nil)
+	if err != nil {
+		t.Fatalf("choosePillarForKind(video): %v", err)
+	}
+	if pickedVid == nil || pickedVid.ID != "tips" {
+		t.Fatalf("expected empty-kind pillar 'tips' to be eligible under video preferredKind, got %+v", pickedVid)
+	}
+}

@@ -69,7 +69,8 @@ func SelectNextPillarWithFeedback(
 	bestLastIdx := -1
 	bestWeight := -1.0
 
-	noRunIdx := len(recentRuns) + 1
+	completedRuns := collectCompletedRuns(recentRuns)
+	noRunIdx := len(completedRuns) + 1
 	liveCache := map[string]bool{}
 
 	for i := range pillars {
@@ -90,10 +91,7 @@ func SelectNextPillarWithFeedback(
 
 		count := 0
 		lastIdx := noRunIdx
-		for ri, run := range recentRuns {
-			if run.Status != domain.AutopilotRunCompleted {
-				continue
-			}
+		for ri, run := range completedRuns {
 			if runMatchesPillar(run, p) {
 				count++
 				if lastIdx == noRunIdx {
@@ -167,17 +165,45 @@ func runMatchesPillar(run domain.AutopilotRun, p brand.ContentPillar) bool {
 
 func formatPillarSummary(pillar *brand.ContentPillar, base string) string {
 	base = strings.TrimSpace(base)
-	if pillar == nil || strings.TrimSpace(pillar.Name) == "" {
+	if pillar == nil {
 		return base
 	}
-	prefix := pillarSummaryPrefix + strings.TrimSpace(pillar.Name)
-	if base == "" {
-		return prefix
-	}
-	if strings.HasPrefix(strings.ToLower(base), strings.ToLower(prefix)) {
+	name := strings.TrimSpace(pillar.Name)
+	id := strings.ToLower(strings.TrimSpace(pillar.ID))
+	if name == "" && id == "" {
 		return base
 	}
-	return prefix + ". " + base
+
+	tag := ""
+	if id != "" {
+		tag = "[pillar:" + id + "]"
+	}
+
+	var out string
+	if name != "" {
+		prefix := pillarSummaryPrefix + name
+		switch {
+		case base == "":
+			out = prefix
+		case strings.HasPrefix(strings.ToLower(base), strings.ToLower(prefix)):
+			out = base
+		default:
+			out = prefix + ". " + base
+		}
+	} else {
+		out = base
+	}
+
+	if tag != "" && !strings.Contains(strings.ToLower(out), tag) {
+		if out == "" {
+			return tag
+		}
+		if name != "" && base == "" {
+			return out + ". " + tag
+		}
+		return out + " " + tag
+	}
+	return out
 }
 
 func (s *Service) checkLiveContext(ctx context.Context, tag string) bool {
@@ -202,7 +228,13 @@ func (s *Service) choosePillarForKind(
 	requestedID, preferredKind string,
 	recent []domain.AutopilotRun,
 	fb FeedbackDecision,
+	isLive func(tag string) bool,
 ) (*brand.ContentPillar, error) {
+	if isLive == nil {
+		isLive = func(tag string) bool {
+			return s.checkLiveContext(ctx, tag)
+		}
+	}
 	if len(cfg.Pillars) == 0 {
 		if strings.TrimSpace(requestedID) != "" {
 			return nil, errPillarUnavailable(requestedID)
@@ -215,7 +247,7 @@ func (s *Service) choosePillarForKind(
 			if !strings.EqualFold(strings.TrimSpace(p.ID), reqID) || !p.IsEnabled() {
 				continue
 			}
-			if tag := strings.TrimSpace(p.RequireLiveContextTag); tag != "" && !s.checkLiveContext(ctx, tag) {
+			if tag := strings.TrimSpace(p.RequireLiveContextTag); tag != "" && !isLive(tag) {
 				return nil, errPillarNoLiveContext(p.ID, tag)
 			}
 			chosen := p
@@ -232,13 +264,11 @@ func (s *Service) choosePillarForKind(
 		}
 	}
 
-	isLive := func(tag string) bool {
-		return s.checkLiveContext(ctx, tag)
-	}
 	if pk := strings.ToLower(strings.TrimSpace(preferredKind)); pk == "video" || pk == "image" {
 		var matching []brand.ContentPillar
 		for _, p := range cfg.Pillars {
-			if strings.EqualFold(strings.TrimSpace(p.PreferredMediaKind), pk) {
+			pmk := strings.ToLower(strings.TrimSpace(p.PreferredMediaKind))
+			if pmk == pk || pmk == "" || pmk == brand.PillarMediaAuto {
 				matching = append(matching, p)
 			}
 		}
