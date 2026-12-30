@@ -900,6 +900,7 @@ export interface TopPost {
   formatLabel?: string;
   pillarId?: string;
   pillarName?: string;
+  fetchedAt?: string;
 }
 
 export interface InsightsFilter {
@@ -911,6 +912,7 @@ export type InsightsExportFormat = 'csv' | 'json';
 
 export interface InsightsKPIs {
   posts: number;
+  postsWithMetrics?: number;
   reach: number;
   impressions: number;
   likes: number;
@@ -970,6 +972,8 @@ export interface InsightsOverview {
   generatedAt: string;
   sampleSize: number;
   lowSampleWarning: boolean;
+  postsWithMetrics?: number;
+  lastMetricFetchedAt?: string;
   current: InsightsKPIs;
   previous: InsightsKPIs;
   deltas: InsightsDeltas;
@@ -1034,8 +1038,20 @@ export interface InsightsBreakdown {
   generatedAt: string;
   byFormat: FormatPerformance[];
   byPillar: PillarPerformance[];
+  byPlatform?: PlatformBreakdown[];
+  byHashtag?: HashtagBreakdown[];
   heatmap: HeatmapSlot[];
   pipelineHealth: PipelineHealthStats;
+}
+
+export interface InsightsSyncResult {
+  checked: number;
+  stored: number;
+  skipped: number;
+  errors: number;
+  cooldownSeconds?: number;
+  durationMs: number;
+  syncedAt: string;
 }
 
 export type RecommendationSeverity = 'info' | 'success' | 'warning';
@@ -1081,11 +1097,19 @@ export interface InsightsRecommendations {
 export interface PlatformPerformance {
   platform: string;
   posts: number;
-  impressions: number;
-  engagements: number;
+  postsWithMetrics?: number;
+  reach?: number;
+  impressions?: number;
+  engagements?: number;
   avgScore: number;
-  avgEngagementRate: number;
+  medianScore?: number;
+  avgEngagementRate?: number;
+  medianEngagementRate?: number;
+  avgReach?: number;
+  medianReach?: number;
 }
+
+export type PlatformBreakdown = PlatformPerformance;
 
 export interface MediaKindPerformance {
   mediaKind: string;
@@ -1107,9 +1131,20 @@ export interface ProviderPerformance {
 export interface HashtagPerformance {
   tag: string;
   posts: number;
+  postsWithMetrics?: number;
+  reach?: number;
+  impressions?: number;
+  engagements?: number;
+  totalEngagements?: number;
   avgScore: number;
-  totalEngagements: number;
+  medianScore?: number;
+  avgEngagementRate?: number;
+  medianEngagementRate?: number;
+  avgReach?: number;
+  medianReach?: number;
 }
+
+export type HashtagBreakdown = HashtagPerformance;
 
 export interface BestTimeSlot {
   weekday: number;

@@ -72,6 +72,7 @@ import {
   InsightsFilter,
   InsightsOverview,
   InsightsRecommendations,
+  InsightsSyncResult,
   InstagramConnectItem,
   InstagramConnectResult,
   InstagramDiscoverySession,
@@ -825,6 +826,9 @@ export class Api {
       throw new ApiError(response.status, code, message);
     }
     return response.blob();
+  }
+  syncInsights(): Promise<InsightsSyncResult> {
+    return this.http.post('/insights/sync');
   }
   autopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
     return this.http.get('/autopilot/status', { signal });

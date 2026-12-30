@@ -8,6 +8,7 @@ import {
   InsightsBreakdown,
   InsightsOverview,
   InsightsRecommendations,
+  InsightsSyncResult,
   PlatformInfo,
   User,
 } from '../core/models';
@@ -48,8 +49,11 @@ const sampleOverview: InsightsOverview = {
   generatedAt: NOW,
   sampleSize: 18,
   lowSampleWarning: false,
+  postsWithMetrics: 16,
+  lastMetricFetchedAt: '2026-12-18T11:30:00Z',
   current: {
     posts: 18,
+    postsWithMetrics: 16,
     reach: 24500,
     impressions: 31200,
     likes: 820,
@@ -63,6 +67,7 @@ const sampleOverview: InsightsOverview = {
   },
   previous: {
     posts: 15,
+    postsWithMetrics: 15,
     reach: 20400,
     impressions: 27000,
     likes: 700,
@@ -83,7 +88,7 @@ const sampleOverview: InsightsOverview = {
     savesPct: 29.1,
   },
   topFormat: {
-    format: 'feed-4x5',
+    format: 'feed_post',
     label: '4:5 Feed-Post',
     model: 'gpt-image-2.6-sunburst',
     posts: 9,
@@ -135,8 +140,10 @@ const emptyOverview: InsightsOverview = {
   generatedAt: NOW,
   sampleSize: 0,
   lowSampleWarning: false,
+  postsWithMetrics: 0,
   current: {
     posts: 0,
+    postsWithMetrics: 0,
     reach: 0,
     impressions: 0,
     likes: 0,
@@ -150,6 +157,7 @@ const emptyOverview: InsightsOverview = {
   },
   previous: {
     posts: 0,
+    postsWithMetrics: 0,
     reach: 0,
     impressions: 0,
     likes: 0,
@@ -171,7 +179,7 @@ const sampleBreakdown: InsightsBreakdown = {
   generatedAt: NOW,
   byFormat: [
     {
-      format: 'feed-4x5',
+      format: 'feed_post',
       label: '4:5 Feed-Post',
       model: 'gpt-image-2.6-sunburst',
       posts: 9,
@@ -186,7 +194,7 @@ const sampleBreakdown: InsightsBreakdown = {
       medianReach: 1520,
     },
     {
-      format: 'live-chrome-reel',
+      format: 'browser_reel',
       label: 'Live-Chrome-Reel',
       model: 'zenit-browser-reel-v1',
       posts: 4,
@@ -201,9 +209,9 @@ const sampleBreakdown: InsightsBreakdown = {
       medianReach: 1500,
     },
     {
-      format: 'motion-reel',
+      format: 'motion_reel',
       label: 'Motion-Reel',
-      model: 'veo-3.1',
+      model: 'zenit-reel-v1',
       posts: 2,
       reach: 2400,
       impressions: 3100,
@@ -216,7 +224,7 @@ const sampleBreakdown: InsightsBreakdown = {
       medianReach: 1200,
     },
     {
-      format: 'text',
+      format: 'text_only',
       label: 'Text-Post',
       posts: 3,
       reach: 1700,
@@ -228,6 +236,71 @@ const sampleBreakdown: InsightsBreakdown = {
       medianEngagementRate: 0.034,
       avgReach: 567,
       medianReach: 550,
+    },
+  ],
+  byPlatform: [
+    {
+      platform: 'mastodon',
+      posts: 10,
+      postsWithMetrics: 9,
+      reach: 15200,
+      impressions: 19400,
+      engagements: 1040,
+      avgScore: 87.5,
+      medianScore: 89.0,
+      avgEngagementRate: 0.068,
+      medianEngagementRate: 0.071,
+      avgReach: 1520,
+      medianReach: 1480,
+    },
+    {
+      platform: 'bluesky',
+      posts: 8,
+      postsWithMetrics: 7,
+      reach: 9300,
+      impressions: 11800,
+      engagements: 540,
+      avgScore: 79.8,
+      medianScore: 80.5,
+      avgEngagementRate: 0.058,
+      medianEngagementRate: 0.059,
+      avgReach: 1163,
+      medianReach: 1120,
+    },
+  ],
+  byHashtag: [
+    {
+      tag: '##zenitcast',
+      posts: 11,
+      reach: 16400,
+      impressions: 21000,
+      totalEngagements: 1120,
+      avgScore: 87.1,
+      medianScore: 88.5,
+      avgEngagementRate: 0.068,
+      medianEngagementRate: 0.07,
+    },
+    {
+      tag: '#hosting',
+      posts: 6,
+      reach: 8100,
+      impressions: 10200,
+      engagements: 460,
+      avgScore: 81.2,
+      medianScore: 82.0,
+      avgEngagementRate: 0.056,
+      medianEngagementRate: 0.057,
+    },
+    {
+      tag: 'gameserver',
+      posts: 4,
+      reach: 5400,
+      impressions: 6900,
+      engagements: 390,
+      avgScore: 84.5,
+      medianScore: 85.0,
+      avgEngagementRate: 0.072,
+      medianEngagementRate: 0.074,
     },
   ],
   byPillar: [
@@ -327,6 +400,8 @@ const emptyBreakdown: InsightsBreakdown = {
   timezone: 'Europe/Berlin',
   generatedAt: NOW,
   byFormat: [],
+  byPlatform: [],
+  byHashtag: [],
   byPillar: [],
   heatmap: [],
   pipelineHealth: {
@@ -381,9 +456,10 @@ const sampleRecommendations: InsightsRecommendations = {
       platform: 'mastodon',
       externalUrl: 'https://mastodon.example/@zenitcast/1',
       publishedAt: '2026-12-15T09:00:00Z',
+      fetchedAt: '2026-12-18T11:30:00Z',
       textSnippet: 'Top-Beitrag: Neue KI-Workflows mit 4:5 Social-Cards.',
       mediaKind: 'image',
-      format: 'feed-4x5',
+      format: 'feed_post',
       formatLabel: '4:5 Feed-Post',
       pillarId: 'produkt',
       pillarName: 'Produkt-Spotlight',
@@ -408,9 +484,10 @@ const sampleRecommendations: InsightsRecommendations = {
       platform: 'bluesky',
       externalUrl: 'javascript:alert(1)',
       publishedAt: '2026-12-11T21:00:00Z',
+      fetchedAt: '2026-12-18T11:00:00Z',
       textSnippet: 'Flop-Beitrag: Kurzer Text-Hinweis ohne Bild.',
       mediaKind: 'none',
-      format: 'text',
+      format: 'text_only',
       formatLabel: 'Text-Post',
       pillarId: 'community',
       pillarName: 'Community-Aktionen',
@@ -431,7 +508,7 @@ const sampleRecommendations: InsightsRecommendations = {
       publicationId: 'pub-top-1',
       draftId: 'draft-top-1',
       platform: 'mastodon',
-      format: '4:5 Feed-Post',
+      format: 'feed_post',
       textSnippet: 'Top-Beitrag: Neue KI-Workflows mit 4:5 Social-Cards.',
       direction: 'high',
       score: 94.5,
@@ -443,7 +520,7 @@ const sampleRecommendations: InsightsRecommendations = {
       publicationId: 'pub-flop-1',
       draftId: 'draft-flop-1',
       platform: 'bluesky',
-      format: 'Text-Post',
+      format: 'text_only',
       textSnippet: 'Flop-Beitrag: Kurzer Text-Hinweis ohne Bild.',
       direction: 'low',
       score: 42.0,
@@ -587,14 +664,24 @@ function findButton(el: HTMLElement, text: string): HTMLButtonElement {
   return btn;
 }
 
+function findTableByCaption(el: HTMLElement, captionPart: string): HTMLTableElement {
+  const table = [...el.querySelectorAll('table')].find((t) =>
+    t.querySelector('caption')?.textContent?.includes(captionPart),
+  );
+  if (!table) {
+    throw new Error(`Table not found for caption: ${captionPart}`);
+  }
+  return table;
+}
+
 describe('InsightsPage', () => {
-  it('renders KPI overview with period-over-period deltas, SVG trend, format & pillar breakdowns, heatmap, pipeline health, recommendations and autopilot without NG0956', async () => {
+  it('renders KPI overview, data freshness, SVG trend, format/platform/hashtag/pillar breakdowns, heatmap, pipeline health, recommendations and autopilot without NG0956', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { el } = await setup();
       const text = el.textContent ?? '';
 
-      // KPI strip & period-over-period deltas
+      // KPI strip, period-over-period deltas & data freshness
       const kpi = el.querySelector('section[aria-label="Kennzahlen-Übersicht"]');
       expect(kpi?.textContent).toContain('Reichweite');
       expect(kpi?.textContent).toContain('24.500');
@@ -608,6 +695,13 @@ describe('InsightsPage', () => {
       expect(kpi?.textContent).toContain('Top-Format');
       expect(kpi?.textContent).toContain('4:5 Feed-Post');
       expect(kpi?.textContent).toContain('Median 7,4\u00a0%');
+      expect(kpi?.textContent).toContain('16 von 18 Beiträgen mit Kennzahlen');
+      expect(kpi?.textContent).toContain('Letzter Abruf:');
+      expect(kpi?.querySelector('time[datetime="2026-12-18T11:30:00Z"]')).toBeTruthy();
+
+      // Duplicate autopilot-heading ID is cleaned up
+      expect(el.querySelector('#autopilot-heading')).toBeNull();
+      expect(el.querySelector('section[aria-label="Täglicher Post (Autopilot)"]')).toBeTruthy();
 
       // Low sample warning hidden when sample >= 5 and lowSampleWarning is false
       expect(text).not.toContain('Kleine Stichprobe');
@@ -619,6 +713,7 @@ describe('InsightsPage', () => {
       expect(svg?.querySelectorAll('rect.insights-svg-bar').length).toBe(3);
       expect(svg?.querySelector('polyline.insights-svg-line')).toBeTruthy();
       expect(svg?.querySelectorAll('circle.insights-svg-dot').length).toBe(3);
+      expect(svg?.querySelector('line.insights-svg-grid')?.getAttribute('x2')).toBe('568');
 
       // Format comparison
       expect(text).toContain('Format-Vergleich');
@@ -626,6 +721,14 @@ describe('InsightsPage', () => {
       expect(text).toContain('Motion-Reel');
       expect(text).toContain('Text-Post');
       expect(text).toContain('zenit-browser-reel-v1');
+
+      // Platform & Hashtag comparisons
+      expect(text).toContain('Plattform-Vergleich');
+      expect(text).toContain('Top-Hashtags');
+      expect(text).toContain('#zenitcast');
+      expect(text).not.toContain('##zenitcast');
+      expect(text).toContain('#hosting');
+      expect(text).toContain('#gameserver');
 
       // Pillar table
       expect(text).toContain('Pillar-Performance');
@@ -641,6 +744,7 @@ describe('InsightsPage', () => {
       const bestCell = el.querySelector('.insights-heatmap-cell[data-best="true"]');
       expect(bestCell).toBeTruthy();
       expect(bestCell?.getAttribute('data-level')).toBe('4');
+      expect(bestCell?.getAttribute('tabindex')).toBe('0');
       expect(bestCell?.querySelector('.z-visually-hidden')?.textContent).toContain(
         'Dienstag, 08–12 Uhr',
       );
@@ -682,6 +786,260 @@ describe('InsightsPage', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('sorts Plattform-Vergleich and Top-Hashtags tables using .z-table__sort and normalizes # prefixes', async () => {
+    const { fixture, el } = await setup();
+
+    // Plattform-Vergleich
+    const platformTable = findTableByCaption(el, 'Performance nach Plattform');
+    const platformRows = () =>
+      [...platformTable.querySelectorAll('tbody tr th[scope="row"]')].map((c) =>
+        c.textContent?.trim(),
+      );
+    expect(platformRows()[0]).toContain('Mastodon');
+    expect(platformRows()[0]).toContain('9/10 erfasst');
+    expect(platformRows()[1]).toContain('Bluesky');
+    expect(platformTable.querySelectorAll('button.z-table__sort').length).toBe(6);
+
+    const platNameTh = [...platformTable.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.includes('Plattform'),
+    )!;
+    (platNameTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(platNameTh.getAttribute('aria-sort')).toBe('ascending');
+    expect(platformRows()[0]).toContain('Bluesky');
+    expect(platformRows()[1]).toContain('Mastodon');
+
+    // Top-Hashtags
+    const hashtagTable = findTableByCaption(el, 'erfolgreichste Hashtags');
+    const hashtagRows = () =>
+      [...hashtagTable.querySelectorAll('tbody tr th[scope="row"]')].map((c) =>
+        c.textContent?.trim(),
+      );
+    // Default sort: medianScore desc -> #zenitcast (88.5), #gameserver (85.0), #hosting (82.0)
+    expect(hashtagRows()).toEqual(['#zenitcast', '#gameserver', '#hosting']);
+    // totalEngagements fallback rendered for #zenitcast
+    expect(hashtagTable.textContent).toContain('1.120');
+
+    const engTh = [...hashtagTable.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.includes('Interaktionen'),
+    )!;
+    (engTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(engTh.getAttribute('aria-sort')).toBe('descending');
+    expect(hashtagRows()).toEqual(['#zenitcast', '#hosting', '#gameserver']);
+
+    const tagTh = [...hashtagTable.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.includes('Hashtag'),
+    )!;
+    (tagTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(tagTh.getAttribute('aria-sort')).toBe('ascending');
+    expect(hashtagRows()).toEqual(['#gameserver', '#hosting', '#zenitcast']);
+
+    // Empty state for byPlatform / byHashtag when breakdown has format data but empty platform/hashtag arrays
+    TestBed.resetTestingModule();
+    const emptySub = await setup({
+      breakdown: { ...sampleBreakdown, byPlatform: [], byHashtag: [] },
+    });
+    expect(emptySub.el.textContent).toContain('Noch keine Plattform-Daten im gewählten Zeitraum.');
+    expect(emptySub.el.textContent).toContain('Noch keine Hashtag-Daten im gewählten Zeitraum.');
+  });
+
+  it('shows info alert when posts exist without metrics (postsWithMetrics === 0) and hides sync CTA for REVIEWER', async () => {
+    const noMetricsOverview: InsightsOverview = {
+      ...sampleOverview,
+      postsWithMetrics: 0,
+      lastMetricFetchedAt: undefined,
+      current: { ...sampleOverview.current, posts: 5, postsWithMetrics: 0 },
+    };
+
+    const ed = await setup({ overview: noMetricsOverview, user: editor });
+    expect(ed.el.textContent).toContain('0 von 5 Beiträgen mit Kennzahlen');
+    expect(ed.el.textContent).toContain('Noch keine Plattform-Kennzahlen erfasst');
+    expect(findButton(ed.el, 'Kennzahlen jetzt synchronisieren')).toBeTruthy();
+
+    TestBed.resetTestingModule();
+    const rev = await setup({ overview: noMetricsOverview, user: reviewer });
+    expect(rev.el.textContent).toContain('0 von 5 Beiträgen mit Kennzahlen');
+    expect(rev.el.textContent).toContain('Noch keine Plattform-Kennzahlen erfasst');
+    expect(
+      [...rev.el.querySelectorAll('button')].some((b) =>
+        b.textContent?.includes('synchronisieren'),
+      ),
+    ).toBe(false);
+  });
+
+  it('triggers POST /api/insights/sync for EDITOR, reloads data on success, handles 429/409/503 gently, and hides button for REVIEWER', async () => {
+    const syncRes: InsightsSyncResult = {
+      checked: 7,
+      stored: 5,
+      skipped: 2,
+      errors: 0,
+      durationMs: 420,
+      syncedAt: NOW,
+    };
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/insights/sync': () => jsonResponse(syncRes),
+      },
+    });
+
+    const initialOverviewCalls = requests.filter((r) =>
+      r.url.startsWith('/api/insights/overview'),
+    ).length;
+
+    findButton(el, 'Kennzahlen synchronisieren').click();
+    await settle(fixture);
+
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/insights/sync')).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith(
+      'Kennzahlen synchronisiert: 5 aktualisiert (7 geprüft).',
+    );
+    expect(
+      requests.filter((r) => r.url.startsWith('/api/insights/overview')).length,
+    ).toBeGreaterThan(initialOverviewCalls);
+
+    // 429 Cooldown -> gentle info toast, not error
+    TestBed.resetTestingModule();
+    const r429 = await setup({
+      routes: {
+        'POST /api/insights/sync': () =>
+          jsonResponse({ error: { code: 'rate_limited', message: 'Cooldown aktiv' } }, 429),
+      },
+    });
+    findButton(r429.el, 'Kennzahlen synchronisieren').click();
+    await settle(r429.fixture);
+    expect(r429.toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('Synchronisierung kurz pausiert'),
+    );
+    expect(r429.toast.error).not.toHaveBeenCalled();
+
+    // 409 Already running -> gentle info toast, not error
+    TestBed.resetTestingModule();
+    const r409 = await setup({
+      routes: {
+        'POST /api/insights/sync': () =>
+          jsonResponse({ error: { code: 'already_running', message: 'Läuft bereits' } }, 409),
+      },
+    });
+    findButton(r409.el, 'Kennzahlen synchronisieren').click();
+    await settle(r409.fixture);
+    expect(r409.toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('läuft bereits'),
+    );
+    expect(r409.toast.error).not.toHaveBeenCalled();
+
+    // 503 Unavailable -> warning toast, not error
+    TestBed.resetTestingModule();
+    const r503 = await setup({
+      routes: {
+        'POST /api/insights/sync': () =>
+          jsonResponse({ error: { code: 'unavailable', message: 'Nicht aktiv' } }, 503),
+      },
+    });
+    findButton(r503.el, 'Kennzahlen synchronisieren').click();
+    await settle(r503.fixture);
+    expect(r503.toast.show).toHaveBeenCalledWith(
+      expect.stringContaining('nicht verfügbar'),
+      { status: 'warning' },
+    );
+    expect(r503.toast.error).not.toHaveBeenCalled();
+
+    // REVIEWER cannot see the sync button
+    TestBed.resetTestingModule();
+    const rev = await setup({ user: reviewer });
+    expect(
+      [...rev.el.querySelectorAll('button')].some((b) =>
+        b.textContent?.includes('Kennzahlen synchronisieren'),
+      ),
+    ).toBe(false);
+  });
+
+  it('supports keyboard arrow/Home/End navigation in the heatmap and updates aria-live detail text', async () => {
+    const { fixture, el } = await setup();
+    const bestCell = el.querySelector<HTMLElement>('.insights-heatmap-cell[data-best="true"]')!;
+    // Tuesday (row 1), 08–12 (col 2)
+    expect(bestCell.getAttribute('data-cell-pos')).toBe('1-2');
+    expect(bestCell.getAttribute('tabindex')).toBe('0');
+
+    const detail = el.querySelector<HTMLElement>('.insights-heatmap-detail')!;
+    expect(detail.getAttribute('aria-live')).toBe('polite');
+    expect(detail.textContent).toContain('Dienstag, 08–12 Uhr');
+
+    // ArrowRight -> Tuesday 12–16 (1-3)
+    bestCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    fixture.detectChanges();
+    const rightCell = el.querySelector<HTMLElement>('[data-cell-pos="1-3"]')!;
+    expect(rightCell.getAttribute('tabindex')).toBe('0');
+    expect(bestCell.getAttribute('tabindex')).toBe('-1');
+    expect(detail.textContent).toContain('Dienstag, 12–16 Uhr');
+
+    // ArrowDown -> Wednesday 12–16 (2-3)
+    rightCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    fixture.detectChanges();
+    const downCell = el.querySelector<HTMLElement>('[data-cell-pos="2-3"]')!;
+    expect(downCell.getAttribute('tabindex')).toBe('0');
+    expect(detail.textContent).toContain('Mittwoch, 12–16 Uhr');
+
+    // Home -> Wednesday 00–04 (2-0)
+    downCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    fixture.detectChanges();
+    const homeCell = el.querySelector<HTMLElement>('[data-cell-pos="2-0"]')!;
+    expect(homeCell.getAttribute('tabindex')).toBe('0');
+    expect(detail.textContent).toContain('Mittwoch, 00–04 Uhr');
+
+    // End -> Wednesday 20–24 (2-5)
+    homeCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    fixture.detectChanges();
+    const endCell = el.querySelector<HTMLElement>('[data-cell-pos="2-5"]')!;
+    expect(endCell.getAttribute('tabindex')).toBe('0');
+    expect(detail.textContent).toContain('Mittwoch, 20–24 Uhr');
+
+    // ArrowUp -> Tuesday 20–24 (1-5) and ArrowLeft -> Tuesday 16–20 (1-4)
+    endCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    fixture.detectChanges();
+    const upCell = el.querySelector<HTMLElement>('[data-cell-pos="1-5"]')!;
+    expect(upCell.getAttribute('tabindex')).toBe('0');
+
+    upCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    fixture.detectChanges();
+    const leftCell = el.querySelector<HTMLElement>('[data-cell-pos="1-4"]')!;
+    expect(leftCell.getAttribute('tabindex')).toBe('0');
+    expect(detail.textContent).toContain('Dienstag, 16–20 Uhr');
+  });
+
+  it('shows zero-reach status in trend chart, compacts narrow X-labels to max 4, and supports keyboard point inspection', async () => {
+    const zeroReachOverview: InsightsOverview = {
+      ...sampleOverview,
+      current: { ...sampleOverview.current, reach: 0 },
+      series: [
+        { date: '2026-12-10', posts: 1, reach: 0, impressions: 0, engagements: 10, engagementRate: 0.04, avgScore: 70 },
+        { date: '2026-12-11', posts: 2, reach: 0, impressions: 0, engagements: 22, engagementRate: 0.06, avgScore: 75 },
+        { date: '2026-12-12', posts: 1, reach: 0, impressions: 0, engagements: 15, engagementRate: 0.05, avgScore: 72 },
+        { date: '2026-12-13', posts: 3, reach: 0, impressions: 0, engagements: 35, engagementRate: 0.08, avgScore: 82 },
+        { date: '2026-12-14', posts: 2, reach: 0, impressions: 0, engagements: 18, engagementRate: 0.045, avgScore: 74 },
+        { date: '2026-12-15', posts: 1, reach: 0, impressions: 0, engagements: 12, engagementRate: 0.035, avgScore: 68 },
+      ],
+    };
+    const { fixture, el } = await setup({ overview: zeroReachOverview });
+
+    expect(el.textContent).toContain('Keine Reichweiten-Daten im Zeitraum gemeldet');
+    expect(el.querySelectorAll('.insights-svg-x-narrow text').length).toBeLessThanOrEqual(4);
+    expect(el.querySelectorAll('.insights-svg-x-wide text').length).toBe(6);
+
+    const detail = el.querySelector<HTMLElement>('.insights-trend-detail')!;
+    expect(detail.getAttribute('aria-live')).toBe('polite');
+    // Peak by engagementRate when reach == 0 is index 3 (2026-12-13)
+    const activeBtn = el.querySelector<HTMLButtonElement>('button[data-point-idx="3"]')!;
+    expect(activeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(detail.textContent).toContain('13.12.2026');
+
+    activeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    fixture.detectChanges();
+    expect(el.querySelector('button[data-point-idx="4"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(detail.textContent).toContain('14.12.2026');
   });
 
   it('reloads overview, breakdown and recommendations when window (7T/30T/90T/1J) or platform changes and resets to 30T', async () => {
@@ -731,16 +1089,7 @@ describe('InsightsPage', () => {
 
   it('sorts the Pillar Performance table and updates aria-sort attributes accurately', async () => {
     const { fixture, el } = await setup();
-    const pillarTable = el.querySelector(
-      'z-table-container[ariaLabel="Pillar-Performance"] table, table',
-    );
-    expect(pillarTable).toBeTruthy();
-
-    const tables = [...el.querySelectorAll('table')];
-    const table = tables.find((t) =>
-      t.querySelector('caption')?.textContent?.includes('Content-Pillar'),
-    )!;
-    expect(table).toBeTruthy();
+    const table = findTableByCaption(el, 'Content-Pillar');
 
     const rowNames = () =>
       [...table.querySelectorAll('tbody tr th[scope="row"]')].map((c) => c.textContent?.trim());
@@ -753,7 +1102,7 @@ describe('InsightsPage', () => {
     expect(rowNames()).toEqual(['Produkt-Spotlight', 'Architektur & Tipps', 'Community-Aktionen']);
 
     // Click Reichweite again -> ascending
-    (reachTh.querySelector('button') as HTMLButtonElement).click();
+    (reachTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(reachTh.getAttribute('aria-sort')).toBe('ascending');
     expect(rowNames()).toEqual(['Community-Aktionen', 'Architektur & Tipps', 'Produkt-Spotlight']);
@@ -762,7 +1111,7 @@ describe('InsightsPage', () => {
     const pillarTh = [...table.querySelectorAll('thead th')].find((th) =>
       th.textContent?.trim().startsWith('Pillar'),
     )!;
-    (pillarTh.querySelector('button') as HTMLButtonElement).click();
+    (pillarTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(pillarTh.getAttribute('aria-sort')).toBe('ascending');
     expect(reachTh.getAttribute('aria-sort')).toBe('none');
@@ -772,7 +1121,7 @@ describe('InsightsPage', () => {
     const medianTh = [...table.querySelectorAll('thead th')].find((th) =>
       th.textContent?.includes('Median Engagement'),
     )!;
-    (medianTh.querySelector('button') as HTMLButtonElement).click();
+    (medianTh.querySelector('button.z-table__sort') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(medianTh.getAttribute('aria-sort')).toBe('descending');
     expect(rowNames()).toEqual(['Produkt-Spotlight', 'Architektur & Tipps', 'Community-Aktionen']);
@@ -885,11 +1234,13 @@ describe('InsightsPage', () => {
     expect(toast.error).toHaveBeenCalledWith('Export nicht verfügbar.');
   });
 
-  it('handles zero, NaN, and Infinity values safely without rendering NaN or Infinity', async () => {
+  it('handles zero, NaN, and Infinity values safely across overview, platforms, hashtags, trend and heatmap', async () => {
     const edgeOverview: InsightsOverview = {
       ...sampleOverview,
+      postsWithMetrics: Number.NaN,
       current: {
         posts: 2,
+        postsWithMetrics: Number.POSITIVE_INFINITY,
         reach: Number.NaN,
         impressions: Number.POSITIVE_INFINITY,
         likes: 0,
@@ -909,15 +1260,56 @@ describe('InsightsPage', () => {
         {
           date: '2026-12-15',
           posts: 2,
-          reach: 0,
-          impressions: 0,
+          reach: Number.NaN,
+          impressions: Number.POSITIVE_INFINITY,
           engagements: 0,
           engagementRate: Number.NaN,
           avgScore: Number.NaN,
         },
       ],
     };
-    const { el } = await setup({ overview: edgeOverview });
+    const edgeBreakdown: InsightsBreakdown = {
+      ...sampleBreakdown,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 2,
+          postsWithMetrics: Number.NaN,
+          reach: Number.NaN,
+          impressions: Number.POSITIVE_INFINITY,
+          engagements: Number.NaN,
+          avgScore: Number.NaN,
+          medianScore: Number.POSITIVE_INFINITY,
+          avgEngagementRate: Number.NaN,
+          medianEngagementRate: Number.NEGATIVE_INFINITY,
+          avgReach: Number.NaN,
+          medianReach: Number.POSITIVE_INFINITY,
+        },
+      ],
+      byHashtag: [
+        {
+          tag: '###',
+          posts: 1,
+          reach: Number.NaN,
+          engagements: Number.POSITIVE_INFINITY,
+          avgScore: Number.NaN,
+          medianScore: Number.NaN,
+          medianEngagementRate: Number.POSITIVE_INFINITY,
+        },
+      ],
+      heatmap: [
+        {
+          weekday: 1,
+          hour: 10,
+          posts: 2,
+          avgScore: Number.NaN,
+          medianScore: Number.POSITIVE_INFINITY,
+          avgEngagementRate: Number.NaN,
+          avgReach: Number.POSITIVE_INFINITY,
+        },
+      ],
+    };
+    const { el } = await setup({ overview: edgeOverview, breakdown: edgeBreakdown });
     const text = el.textContent ?? '';
     expect(text).not.toContain('NaN');
     expect(text).not.toContain('Infinity');
