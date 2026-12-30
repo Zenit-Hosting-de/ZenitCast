@@ -853,6 +853,20 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 - Ist „Ideen automatisch erzeugen“ an? Für einzelne Einträge ohne Ideen nutzt du **Ideen erzeugen** in der Quelle.
 - Ist mindestens ein Adapter **Bereit** (`UP`)?
 
+### KI-Kommentar pro Beitrag (Entwurfs-Editor)
+
+Direkt in jedem Entwurf unter **Prüfung → Entwurf öffnen** (`/review/:id`) findest du das Panel **KI-Kommentar für diesen
+Beitrag**. Dort kannst du der KI konkret sagen, was geändert werden soll (z. B. *„Anderes Bild: dunkle Minecraft-Welt bei
+Nacht statt Textkarte“*):
+
+- **Neues Bild erstellen** — generiert sofort eine neue Bild-Alternative mit deinem Kommentar (optional mit gewähltem
+  Anbieter: Automatisch, Social-Card, Gemini, OpenAI oder OpenArt).
+- **Neues Reel mit Stimme** — erzeugt ein neues vertikales 9:16-Reel inkl. sprecher-synchroner Dauer, Untertiteln und
+  wählbarem Audio-Modus (`voiceover_bed` mit Sidechain-Ducking oder `voiceover`).
+- **Text überarbeiten** / **Text & Bild neu** — startet eine KI-Überarbeitung des Beitrags auf Basis deines Kommentars.
+- Alle KI-Kommentare werden dauerhaft im **Verlauf** protokolliert und können per **Wiederverwenden** erneut angepasst
+  werden.
+
 ### Weitere Hilfe
 
 Logs der App und des Workers (`docker compose logs app worker`, mit Helm `kubectl -n zenitcast logs

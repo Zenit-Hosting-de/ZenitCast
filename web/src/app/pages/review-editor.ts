@@ -58,6 +58,7 @@ import {
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
 import { DiscordPreview } from '../shared/discord-preview';
+import { DraftAIComment } from '../shared/draft-ai-comment';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { MediaStudio } from '../shared/media-studio';
@@ -106,6 +107,7 @@ interface VariantView {
   },
   imports: [
     DiscordPreview,
+    DraftAIComment,
     LoadError,
     Loading,
     MediaStudio,
@@ -520,7 +522,20 @@ interface VariantView {
         </z-panel>
       </div>
 
-      <app-media-studio [draftId]="d.draft.id" (mediaChanged)="reloadAfterMediaChange()" />
+      <app-draft-ai-comment
+        [draftId]="d.draft.id"
+        [draftVersion]="d.draft.version"
+        [draftStatus]="d.draft.status"
+        [canEdit]="canEdit()"
+        [events]="d.events"
+        (commentApplied)="onAICommentApplied()"
+      />
+
+      <app-media-studio
+        [draftId]="d.draft.id"
+        [refreshToken]="mediaRefreshToken()"
+        (mediaChanged)="reloadAfterMediaChange()"
+      />
 
       @if (variants().length > 1) {
         <section class="app-content" aria-labelledby="variants-heading">
@@ -551,7 +566,9 @@ interface VariantView {
                           size="sm"
                           type="button"
                           [attr.aria-describedby]="
-                            'variant-meta-' + v.draft.id + (hasUnsavedChanges() ? ' unsaved-alert' : '')
+                            'variant-meta-' +
+                            v.draft.id +
+                            (hasUnsavedChanges() ? ' unsaved-alert' : '')
                           "
                           [loading]="selecting() === v.draft.id"
                           [disabled]="dirty()"
@@ -634,6 +651,7 @@ export class ReviewEditorPage {
   protected readonly actionBusy = computed(() => this.busyAction() !== null);
   protected readonly statusAnnouncement = signal('');
   protected readonly errorAnnouncement = signal('');
+  protected readonly mediaRefreshToken = signal(0);
   private readonly draftTextRef = viewChild<ElementRef<HTMLTextAreaElement>>('draftText');
   private destroyed = false;
   private conflictAbort: AbortController | null = null;
@@ -663,7 +681,7 @@ export class ReviewEditorPage {
   private readonly platforms = resource({
     params: () => {
       const d = resourceValue(this.detail);
-      return d ? (this.model().accountId || d.draft.accountId || '') : undefined;
+      return d ? this.model().accountId || d.draft.accountId || '' : undefined;
     },
     loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
@@ -788,7 +806,7 @@ export class ReviewEditorPage {
   protected readonly discordBotAvatarUrl = computed(() => {
     const st = this.discordSettings();
     const bot = resourceValue(this.discordBotStatusRes)?.botUser;
-    return this.discordIsBot() ? (bot?.avatarUrl || st.avatarUrl) : st.avatarUrl;
+    return this.discordIsBot() ? bot?.avatarUrl || st.avatarUrl : st.avatarUrl;
   });
   protected readonly communityVouchers = computed<CommunityVoucher[]>(() => {
     if (this.communityVouchersRes.error()) {
@@ -1544,6 +1562,11 @@ export class ReviewEditorPage {
     }
   }
 
+  protected onAICommentApplied(): void {
+    this.mediaRefreshToken.update((n) => n + 1);
+    this.reloadAfterMediaChange();
+  }
+
   /** Reloads draft detail and draft media after media changes, guarding against stale responses. */
   protected reloadAfterMediaChange(): void {
     this.draftMediaRes.reload();
@@ -1555,11 +1578,7 @@ export class ReviewEditorPage {
     this.api
       .draft(draftId, controller.signal)
       .then((latest) => {
-        if (
-          seq !== this.mediaRefreshSeq ||
-          this.destroyed ||
-          this.id() !== draftId
-        ) {
+        if (seq !== this.mediaRefreshSeq || this.destroyed || this.id() !== draftId) {
           return;
         }
         const wasDirty = this.dirty();
@@ -1639,9 +1658,7 @@ function readDiscordOptions(draft: PlatformDraft | undefined): DiscordOptionsMod
       ? (rawOptions as { discord?: unknown }).discord
       : undefined;
   const discord =
-    rawDiscord && typeof rawDiscord === 'object'
-      ? (rawDiscord as DiscordPostOptions)
-      : undefined;
+    rawDiscord && typeof rawDiscord === 'object' ? (rawDiscord as DiscordPostOptions) : undefined;
   return {
     useEmbed: typeof discord?.useEmbed === 'boolean' ? discord.useEmbed : undefined,
     ctaLabel: typeof discord?.ctaLabel === 'string' ? discord.ctaLabel : undefined,

@@ -43,6 +43,8 @@ import {
   CommunityVoucherInput,
   ConfigDocument,
   ConfigExport,
+  DraftAICommentRequest,
+  DraftAICommentResponse,
   ConfigHistoryEntry,
   CreateUserRequest,
   Dashboard,
@@ -390,6 +392,9 @@ export class Api {
   ): Promise<{ jobId: string }> {
     return this.http.post(`/drafts/${enc(id)}/regenerate`, { hint, ...reset });
   }
+  applyDraftAIComment(id: string, body: DraftAICommentRequest): Promise<DraftAICommentResponse> {
+    return this.http.post(`/drafts/${enc(id)}/ai-comment`, body);
+  }
   scheduleDraft(id: string, body: ScheduleRequest): Promise<ScheduleEntry[]> {
     return this.http.post(`/drafts/${enc(id)}/schedule`, body);
   }
@@ -614,10 +619,7 @@ export class Api {
   installMediaPiper(body: PiperInstallRequest = {}): Promise<PiperStatus> {
     return this.http.post('/media/tts/piper/install', body);
   }
-  async previewMediaPiper(
-    body: PiperPreviewRequest = {},
-    signal?: AbortSignal,
-  ): Promise<Blob> {
+  async previewMediaPiper(body: PiperPreviewRequest = {}, signal?: AbortSignal): Promise<Blob> {
     const url = this.http.url('/media/tts/piper/preview');
     const headers: Record<string, string> = {
       Accept: 'audio/wav, audio/mpeg, application/octet-stream, application/json',

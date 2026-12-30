@@ -212,6 +212,12 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 		},
 		{
 			method:    http.MethodPost,
+			path:      "/api/drafts/" + uuid.Nil.String() + "/ai-comment",
+			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleReviewer},
+		},
+		{
+			method:    http.MethodPost,
 			path:      "/api/autopilot/run",
 			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
 			forbidden: []domain.Role{domain.RoleReviewer},

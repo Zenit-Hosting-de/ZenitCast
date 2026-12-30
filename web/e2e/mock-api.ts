@@ -2889,7 +2889,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       return json(route, { approved, failed });
     }
-    if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/)) && m[2] !== 'media') {
+    if ((m = path.match(/^\/drafts\/([^/]+)(?:\/([\w-]+))?$/)) && m[2] !== 'media') {
       const draft = state.drafts.find((d) => d.id === m![1]);
       if (!draft) {
         return error(route, 404, 'not_found', 'Entwurf nicht gefunden.');
@@ -2949,6 +2949,69 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           'invalid_transition',
           'Dieser Schritt ist im aktuellen Status nicht möglich.',
         );
+      if (method === 'POST' && action === 'ai-comment') {
+        const comment = typeof b['comment'] === 'string' ? b['comment'].trim() : '';
+        const target = typeof b['target'] === 'string' ? b['target'] : 'image';
+        if (!comment) {
+          return error(route, 422, 'invalid', 'Gib einen KI-Kommentar ein.');
+        }
+        const label =
+          target === 'video'
+            ? 'Reel'
+            : target === 'text'
+              ? 'Text'
+              : target === 'both'
+                ? 'Text & Bild'
+                : 'Bild';
+        const now = new Date().toISOString();
+        const ev: ReviewEvent = {
+          id: `ev-ai-${Date.now()}`,
+          draftId: draft.id,
+          actor: state.user?.username || 'editor',
+          action: 'ai_comment',
+          fromStatus: draft.status,
+          toStatus: draft.status,
+          comment: `[${label}] ${comment}`,
+          draftVersion: draft.version,
+          createdAt: now,
+        };
+        state.events.push(ev);
+        let asset: MockState['media'][number] | undefined;
+        if (target === 'image' || target === 'video' || target === 'both') {
+          asset = {
+            id: `asset-ai-${Date.now()}`,
+            draftId: draft.id,
+            kind: target === 'video' ? 'video' : 'image',
+            status: 'queued',
+            source: 'ai',
+            provider: typeof b['provider'] === 'string' ? b['provider'] : 'social-card',
+            prompt: comment,
+            altText: comment.slice(0, 120),
+            mimeType: target === 'video' ? 'video/mp4' : 'image/png',
+            sizeBytes: 0,
+            selected: false,
+            sortOrder: state.media.length,
+            jobId: `job-ai-${Date.now()}`,
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.media.push(asset);
+        }
+        return json(
+          route,
+          {
+            target,
+            comment,
+            promptUsed: comment,
+            ...(asset ? { asset } : {}),
+            ...(target === 'text' || target === 'both'
+              ? { textJobId: `job-ai-${Date.now()}` }
+              : {}),
+            event: ev,
+          },
+          202,
+        );
+      }
       if (method === 'PATCH' && !action) {
         // review.Edit: a non-zero version must match the current one.
         if (

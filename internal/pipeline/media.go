@@ -476,17 +476,25 @@ func fallbackMediaPromptSuggestion(req media.PromptSuggestRequest, aspect string
 // into a crisp, structured card.Spec JSON for deterministic social-card
 // rendering (no prose dumps, no ellipsis chops, no English photo prompts).
 func (s *Service) SuggestCardSpec(ctx context.Context, draft domain.PlatformDraft, preferredTemplate, aspectRatio string) (*card.Spec, error) {
+	return s.SuggestCardSpecWithComment(ctx, draft, preferredTemplate, aspectRatio, "")
+}
+
+// SuggestCardSpecWithComment behaves like SuggestCardSpec and additionally
+// honors an optional user change request (e.g. "anderes Layout, mehr Fokus auf
+// Hardware") while preserving strict no-hallucination rules.
+func (s *Service) SuggestCardSpecWithComment(ctx context.Context, draft domain.PlatformDraft, preferredTemplate, aspectRatio, comment string) (*card.Spec, error) {
 	if s == nil || s.opts.Jobs == nil || s.st == nil {
 		return nil, errors.New("pipeline: card spec dependencies not configured")
 	}
 	prefTpl := card.NormalizeTemplate(preferredTemplate)
 	aspect := normalizeAspectRatio(aspectRatio, domain.MediaKindImage)
+	cleanComment := truncate(strings.TrimSpace(comment), 2000)
 
 	var sb strings.Builder
 	sb.WriteString("Du gestaltest eine minimalistische deutsche Dark-Tech Social-Card im Editorial-Poster-Stil (1080x1350, 4:5).\n")
 	sb.WriteString("Antworte AUSSCHLIESSLICH mit einem gültigen JSON-Objekt (kein Markdown-Text außenherum) für card.Spec:\n")
 	sb.WriteString("{\n")
-	sb.WriteString(`  "template": "pricing" | "hardware" | "discount" | "changelog" | "tip" | "status" | "spotlight" | "quote",` + "\n")
+	sb.WriteString(`  "template": "pricing" | "hardware" | "discount" | "changelog" | "tip" | "status" | "spotlight" | "quote" | "event",` + "\n")
 	sb.WriteString(`  "category": "kurze Kategorie oben rechts (z. B. ZENIT FLEX, GAMESERVER, RABATTE, MINECRAFT, DISCORD BOTS, TECHNIK, WIKI, SICHERHEIT)",` + "\n")
 	sb.WriteString(`  "badge": "kurzer Eyebrow-Tag (1 bis 3 Wörter)",` + "\n")
 	sb.WriteString(`  "headline": "weiße Hauptzeile (2 bis 5 Wörter, vollständige Aussage, endet sauber mit Punkt)",` + "\n")
@@ -517,11 +525,16 @@ func (s *Service) SuggestCardSpec(ctx context.Context, draft domain.PlatformDraf
 	sb.WriteString("- Bei hardware genau 6 kompakte Kacheln mit kurzem subtext; jedes value-Feld muss für sich allein verständlich sein (z. B. \"DDoS-Schutz\" statt \"Inklusive\"). Bei pricing/discount/spotlight 3 bis 4 kurze Zeilen ohne subtext.\n\n")
 
 	data := struct {
-		Platform string `json:"platform"`
-		Text     string `json:"text"`
+		Platform    string `json:"platform"`
+		Text        string `json:"text"`
+		UserComment string `json:"userComment,omitempty"`
 	}{
-		Platform: draft.Platform,
-		Text:     truncate(draft.Text, 2200),
+		Platform:    draft.Platform,
+		Text:        truncate(draft.Text, 2200),
+		UserComment: cleanComment,
+	}
+	if cleanComment != "" {
+		sb.WriteString("- WICHTIG: Berücksichtige den konkreten Änderungswunsch aus `userComment` für Bildaufbau, Schwerpunkt, Template-Wahl und Tonalität (ohne Fakten, Preise oder Rabatte zu erfinden).\n")
 	}
 	block, err := dataBlock(data)
 	if err != nil {
@@ -614,14 +627,25 @@ type llmJobGetter interface {
 // times out, or yields empty/unusable output, it deterministically falls back
 // to provider.BuildFallbackVoiceoverScript built from spec or sanitized draft text.
 func (s *Service) SuggestVoiceoverForCard(ctx context.Context, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (script string, altText string, durationSecs int) {
+	return s.SuggestVoiceoverForCardWithComment(ctx, draft, spec, targetDurationSecs, "")
+}
+
+// SuggestVoiceoverForCardWithComment behaves like SuggestVoiceoverForCard and
+// honors an optional user comment (e.g. tone, focus, or occasion) as untrusted
+// fenced input data.
+func (s *Service) SuggestVoiceoverForCardWithComment(ctx context.Context, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int, comment string) (script string, altText string, durationSecs int) {
 	var getter llmJobGetter
 	if s != nil && s.st != nil {
 		getter = s.st
 	}
-	return s.suggestVoiceoverForCard(ctx, getter, draft, spec, targetDurationSecs)
+	return s.suggestVoiceoverForCardWithComment(ctx, getter, draft, spec, targetDurationSecs, comment)
 }
 
 func (s *Service) suggestVoiceoverForCard(ctx context.Context, getter llmJobGetter, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (script string, altText string, durationSecs int) {
+	return s.suggestVoiceoverForCardWithComment(ctx, getter, draft, spec, targetDurationSecs, "")
+}
+
+func (s *Service) suggestVoiceoverForCardWithComment(ctx context.Context, getter llmJobGetter, draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int, comment string) (script string, altText string, durationSecs int) {
 	dur := clampVoiceoverDuration(targetDurationSecs)
 	fallback := func() (string, string, int) {
 		return fallbackVoiceoverForCard(draft, spec, dur)
@@ -631,7 +655,7 @@ func (s *Service) suggestVoiceoverForCard(ctx context.Context, getter llmJobGett
 		return fallback()
 	}
 
-	prompt, err := s.buildVoiceoverCardPromptText(draft, spec, dur)
+	prompt, err := s.buildVoiceoverCardPromptText(draft, spec, dur, comment)
 	if err != nil {
 		if s.log != nil {
 			s.log.Warn("build voiceover prompt failed; using deterministic fallback", "draftId", draft.ID, "err", err)
@@ -720,7 +744,7 @@ func clampVoiceoverDuration(secs int) int {
 	return secs
 }
 
-func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int) (string, error) {
+func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec *card.Spec, targetDurationSecs int, comment string) (string, error) {
 	var rawTmpl []byte
 	var err error
 	if s.opts.Prompts != nil {
@@ -776,6 +800,10 @@ func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec 
 		CTA            string                `json:"cta,omitempty"`
 	}
 
+	hint := "Reel-Voiceover für @zenit.hosting: 25 bis 35 Wörter, klarer Einstieg, 1 bis 2 konkrete Fakten, knapper Abschluss."
+	if cleanComment := truncate(strings.TrimSpace(comment), 2000); cleanComment != "" {
+		hint += " Benutzer-Wunsch (ohne erfundene Fakten berücksichtigen): " + cleanComment
+	}
 	data := struct {
 		Platform string     `json:"platform"`
 		Text     string     `json:"text"`
@@ -784,7 +812,7 @@ func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec 
 	}{
 		Platform: draft.Platform,
 		Text:     truncate(draft.Text, 2000),
-		Hint:     "Reel-Voiceover für @zenit.hosting: 25 bis 35 Wörter, klarer Einstieg, 1 bis 2 konkrete Fakten, knapper Abschluss.",
+		Hint:     hint,
 	}
 	if spec != nil {
 		data.Card = &cardInput{

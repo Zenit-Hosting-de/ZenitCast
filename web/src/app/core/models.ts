@@ -1264,7 +1264,8 @@ export interface AutopilotRunRequest {
 }
 
 export type UpcomingEventSource = 'seasonal' | 'zenit-hosting' | 'merged';
-export type UpcomingEventKind = 'holiday' | 'promotion' | 'campaign' | 'broadcast' | 'game_release' | 'status';
+export type UpcomingEventKind =
+  'holiday' | 'promotion' | 'campaign' | 'broadcast' | 'game_release' | 'status';
 export type UpcomingEventStatus = 'today' | 'active' | 'upcoming';
 
 export interface UpcomingEvent {
@@ -2131,4 +2132,26 @@ export interface SourceSyncWebhookStatus {
   configured: boolean;
   webhookUrl?: string;
   sourcesCount: number;
+}
+
+export type DraftAICommentTarget = 'image' | 'video' | 'text' | 'both';
+
+export interface DraftAICommentRequest {
+  comment: string;
+  target: DraftAICommentTarget;
+  provider?: string;
+  aspectRatio?: string;
+  includeVoiceover?: boolean;
+  audioMode?: 'voiceover' | 'voiceover_bed';
+  resetApproval?: boolean;
+  version?: number;
+}
+
+export interface DraftAICommentResponse {
+  target: DraftAICommentTarget;
+  comment: string;
+  promptUsed?: string;
+  asset?: MediaAsset;
+  textJobId?: string;
+  event?: ReviewEvent;
 }

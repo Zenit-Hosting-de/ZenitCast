@@ -113,6 +113,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/drafts/{id}/reject", reviewer, s.rejectDraft)
 	s.handle("POST /api/drafts/{id}/select", editor, s.selectDraft)
 	s.handle("POST /api/drafts/{id}/regenerate", editor, s.regenerateDraft)
+	s.handle("POST /api/drafts/{id}/ai-comment", editor, s.applyDraftAIComment)
 	s.handle("POST /api/drafts/{id}/schedule", reviewer, s.scheduleDraft)
 	s.handle("POST /api/drafts/{id}/unschedule", reviewer, s.unscheduleDraft)
 

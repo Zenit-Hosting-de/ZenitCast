@@ -2050,6 +2050,8 @@ export class MediaStudio {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly draftId = input.required<string>();
+  /** Increment to force a reload of draft media (e.g. after an AI comment action). */
+  readonly refreshToken = input<number>(0);
   /** Emitted after media mutations so the draft editor can reload server validation. */
   readonly mediaChanged = output<void>();
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
@@ -2654,6 +2656,14 @@ export class MediaStudio {
     this.destroyRef.onDestroy(() => document.removeEventListener('keydown', onKeyDown));
 
     let prevDraftId: string | undefined;
+    let prevRefreshToken = 0;
+    effect(() => {
+      const token = this.refreshToken();
+      if (token > 0 && token !== prevRefreshToken) {
+        prevRefreshToken = token;
+        this.mediaRes.reload();
+      }
+    });
     effect(() => {
       const nextDraftId = this.draftId();
       if (prevDraftId !== undefined && nextDraftId !== prevDraftId) {
