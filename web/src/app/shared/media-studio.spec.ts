@@ -7,6 +7,7 @@ import { GoogleOAuthStatus, MediaAsset, MediaCapabilities, User } from '../core/
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
 import { MediaStudio, deriveAltFromPrompt, formatAspectRatio } from './media-studio';
+import { countVoiceoverWords } from './media-voiceover-panel';
 
 const NOW = '2026-12-18T12:00:00Z';
 
@@ -1795,5 +1796,289 @@ describe('MediaStudio', () => {
       aspectRatio: '9:16',
       visualPreset: 'reel-cinematic',
     });
+  });
+
+  it('wires suggested voiceoverScript in Video mode and submits it on generate', async () => {
+    const suggestedScript =
+      'Starte deinen Server in Sekunden mit NVMe-Speicher und vollem DDoS-Schutz bei Zenit Hosting.';
+    const { fixture, el, requests } = await setup({
+      caps: { ...baseCaps, ffmpegAvailable: true },
+      routes: {
+        'POST /api/drafts/d1/media/prompt': () =>
+          jsonResponse({
+            prompt: 'Kamerafahrt über ein modernes Rechenzentrum',
+            altText: 'Modernes Rechenzentrum',
+            aspectRatio: '9:16',
+            voiceoverScript: suggestedScript,
+            durationSeconds: 6,
+          }),
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse(
+            { asset: readyImage({ id: 'vid-vo', kind: 'video', status: 'queued' }), jobId: 'j-vo' },
+            202,
+          ),
+      },
+    });
+
+    const videoTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Video'),
+    ) as HTMLButtonElement;
+    videoTab.click();
+    await settle(fixture);
+
+    const includeVoCheckbox = el.querySelector(
+      'z-checkbox input[type="checkbox"]',
+    ) as HTMLInputElement;
+    includeVoCheckbox.click();
+    await settle(fixture);
+
+    findButton(el, 'Prompt & Alt-Text aus Entwurf vorschlagen').click();
+    await settle(fixture);
+
+    const voTextarea = el.querySelector('#ms-voiceover-script') as HTMLTextAreaElement;
+    expect(voTextarea).not.toBeNull();
+    expect(voTextarea.value).toBe(suggestedScript);
+
+    const editedScript = `${suggestedScript} Jetzt unverbindlich testen.`;
+    voTextarea.value = editedScript;
+    voTextarea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Video erzeugen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(genReq).toBeTruthy();
+    expect(JSON.parse(String(genReq?.body))).toMatchObject({
+      kind: 'video',
+      audioMode: 'tts',
+      voiceoverScript: editedScript,
+    });
+  });
+
+  it('sends German voiceover script and voice in Reel & Flow tab when enabled', async () => {
+    const capsWithPiper: MediaCapabilities = {
+      ...baseCaps,
+      ffmpegAvailable: true,
+      providers: [
+        ...baseCaps.providers,
+        {
+          id: 'piper',
+          displayName: 'Piper (Lokale KI-Stimme DE)',
+          enabled: true,
+          configured: true,
+          authType: 'none',
+          kinds: ['audio'],
+          models: { audio: ['de_DE-thorsten-high'] },
+          aspectRatios: [],
+          maxDurationSeconds: 120,
+          supportsImageToVideo: false,
+          supportsVoices: true,
+          allowPrivate: false,
+        },
+      ],
+    };
+    const { fixture, el, requests } = await setup({
+      caps: capsWithPiper,
+      routes: {
+        'GET /api/media/providers/piper/voices': () =>
+          jsonResponse({
+            voices: [
+              { id: 'de_DE-thorsten-high', name: 'Thorsten — Studio-Qualität', language: 'de' },
+              { id: 'de_DE-kerstin-low', name: 'Kerstin — Klar & kompakt', language: 'de' },
+            ],
+          }),
+        'POST /api/drafts/d1/media/google-flow': () =>
+          jsonResponse(
+            {
+              keyframeAsset: readyImage({ id: 'img-fvo', status: 'queued' }),
+              videoAsset: readyImage({ id: 'vid-fvo', kind: 'video', status: 'queued' }),
+              jobId: 'flow-vo-1',
+            },
+            202,
+          ),
+      },
+    });
+
+    // No Piper voices fetched on initial load (lazy only)
+    expect(
+      requests.some((r) => r.method === 'GET' && r.url === '/api/media/providers/piper/voices'),
+    ).toBe(false);
+
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
+    ) as HTMLButtonElement;
+    flowTab.click();
+    await settle(fixture);
+
+    const voSwitch = el.querySelector(
+      'z-toggle [aria-labelledby="ms-flow-voiceover-label"]',
+    ) as HTMLElement;
+    expect(voSwitch).not.toBeNull();
+    voSwitch.click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'GET' && r.url === '/api/media/providers/piper/voices'),
+    ).toBe(true);
+
+    const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
+    imgPrompt.value = 'Helles Cloud-Dashboard';
+    imgPrompt.dispatchEvent(new Event('input'));
+    const vidPrompt = el.querySelector('#ms-flow-video-prompt') as HTMLTextAreaElement;
+    vidPrompt.value = 'Sanfter Zoom auf Metriken';
+    vidPrompt.dispatchEvent(new Event('input'));
+    const voInput = el.querySelector('#ms-flow-voiceover-script') as HTMLTextAreaElement;
+    voInput.value = 'Mehr Leistung für dein Hosting – ganz ohne Wartezeit.';
+    voInput.dispatchEvent(new Event('input'));
+    const voiceSelect = el.querySelector('#ms-flow-voice') as HTMLSelectElement;
+    voiceSelect.value = 'de_DE-thorsten-high';
+    voiceSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    findButton(el, 'Google Flow starten (Nano Banana → Veo)').click();
+    await settle(fixture);
+
+    const flowReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/google-flow',
+    );
+    expect(JSON.parse(String(flowReq?.body))).toMatchObject({
+      voiceoverScript: 'Mehr Leistung für dein Hosting – ganz ohne Wartezeit.',
+      voiceId: 'de_DE-thorsten-high',
+    });
+  });
+
+  it('renders voiceover re-dub panel on ready video even with 0 audio assets and posts /api/media/:id/voiceover', async () => {
+    const capsWithPiper: MediaCapabilities = {
+      ...baseCaps,
+      ffmpegAvailable: true,
+      providers: [
+        ...baseCaps.providers,
+        {
+          id: 'piper',
+          displayName: 'Piper (Lokale KI-Stimme DE)',
+          enabled: true,
+          configured: true,
+          authType: 'none',
+          kinds: ['audio'],
+          models: { audio: ['de_DE-thorsten-high'] },
+          aspectRatios: [],
+          maxDurationSeconds: 120,
+          supportsImageToVideo: false,
+          supportsVoices: true,
+          allowPrivate: false,
+        },
+      ],
+    };
+    const items: MediaAsset[] = [
+      readyImage({
+        id: 'vid-reel-1',
+        kind: 'video',
+        altText: 'Fertiges Produkt-Reel',
+        mimeType: 'video/mp4',
+        width: 1080,
+        height: 1920,
+        durationMs: 12000,
+      }),
+    ];
+    const { fixture, el, requests, toast } = await setup({
+      caps: capsWithPiper,
+      items,
+      routes: {
+        'GET /api/drafts/d1/media': () => jsonResponse({ items }),
+        'GET /api/media/providers/piper/voices': () =>
+          jsonResponse({
+            voices: [
+              { id: 'de_DE-thorsten-high', name: 'Thorsten — Studio-Qualität', language: 'de' },
+              { id: 'de_DE-thorsten-medium', name: 'Thorsten — Schnell', language: 'de' },
+            ],
+          }),
+        'POST /api/media/vid-reel-1/voiceover': () => {
+          const voiced = readyImage({
+            id: 'vid-reel-voiced',
+            kind: 'video',
+            source: 'mux',
+            altText: 'Fertiges Produkt-Reel',
+            transcript: 'Dein neuer Server startet in Sekunden mit NVMe-Speicher.',
+            voiceId: 'de_DE-thorsten-high',
+            sortOrder: 1,
+          });
+          items.push(voiced);
+          return jsonResponse(voiced, 201);
+        },
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    // No Piper voices fetched before opening re-dub panel
+    expect(
+      requests.some((r) => r.method === 'GET' && r.url === '/api/media/providers/piper/voices'),
+    ).toBe(false);
+
+    const panel = el.querySelector('app-media-voiceover-panel') as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.textContent).toContain('Stimme hinzufügen / Neu vertonen');
+
+    const details = panel.querySelector('details') as HTMLDetailsElement;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'GET' && r.url === '/api/media/providers/piper/voices'),
+    ).toBe(true);
+
+    const scriptArea = panel.querySelector('#mvp-script-vid-reel-1') as HTMLTextAreaElement;
+    const optimalScript =
+      'Dein neuer Server startet bei Zenit Hosting in wenigen Sekunden mit extrem schnellem NVMe-Speicher, automatischem DDoS-Schutz und persönlichem Support rund um die Uhr für dein nächstes Projekt.';
+    expect(countVoiceoverWords(optimalScript)).toBeGreaterThanOrEqual(25);
+    expect(countVoiceoverWords(optimalScript)).toBeLessThanOrEqual(38);
+
+    scriptArea.value = optimalScript;
+    scriptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(panel.textContent).toContain('Optimal (12–15 s)');
+
+    const voiceSelect = panel.querySelector('#mvp-voice-vid-reel-1') as HTMLSelectElement;
+    expect(voiceSelect.value).toBe('de_DE-thorsten-high');
+
+    const submitBtn = [...panel.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Stimme hinzufügen / Neu vertonen'),
+    ) as HTMLButtonElement;
+    submitBtn.click();
+    await settle(fixture);
+
+    const voReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/media/vid-reel-1/voiceover',
+    );
+    expect(voReq).toBeTruthy();
+    expect(JSON.parse(String(voReq?.body))).toEqual({
+      script: optimalScript,
+      voiceId: 'de_DE-thorsten-high',
+    });
+    expect(panel.textContent).toContain('Voiceover hinzugefügt');
+    expect(toast.success).toHaveBeenCalledWith('Voiceover wurde zum Video hinzugefügt');
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+    expect(el.querySelectorAll('.ms-card').length).toBe(2);
+  });
+
+  it('hides voiceover re-dub panel for REVIEWER and when ffmpeg is unavailable', async () => {
+    const video = readyImage({ id: 'vid-ro', kind: 'video', altText: 'Reel' });
+    const noFfmpeg = await setup({
+      caps: { ...baseCaps, ffmpegAvailable: false },
+      items: [video],
+    });
+    expect(noFfmpeg.el.querySelector('app-media-voiceover-panel')).toBeNull();
+
+    TestBed.resetTestingModule();
+    const rev = await setup({
+      user: reviewer,
+      caps: { ...baseCaps, ffmpegAvailable: true },
+      items: [video],
+    });
+    expect(rev.el.querySelector('app-media-voiceover-panel')).toBeNull();
   });
 });

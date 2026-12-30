@@ -36,6 +36,7 @@ import {
   ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
+import { ApiClient } from '../core/api-client';
 import {
   formatDateTime,
   formatDuration,
@@ -62,6 +63,11 @@ import { Session } from '../core/session';
 import { actionErrorMessage } from './action-error';
 import { LoadError } from './load-error';
 import { Loading } from './loading';
+import {
+  MediaVoiceoverPanel,
+  VoiceoverFeedback,
+  VoiceoverSubmitPayload,
+} from './media-voiceover-panel';
 import { resourceValue } from './resource';
 
 const POLL_INTERVAL_MS = 1500;
@@ -269,6 +275,27 @@ interface SelectedTarget {
   mcpTool?: string;
 }
 
+type MediaGenerateRequestWithVoiceover = MediaGenerateRequest & {
+  voiceoverScript?: string;
+};
+
+type GoogleFlowRequestWithVoiceover = GoogleFlowRequest & {
+  voiceoverScript?: string;
+  voiceId?: string;
+};
+
+interface MediaVoiceoverRequestPayload {
+  script?: string;
+  voiceId?: string;
+  provider?: string;
+}
+
+type ApiWithVoiceover = Api & {
+  addMediaVoiceover?: (assetId: string, body: MediaVoiceoverRequestPayload) => Promise<MediaAsset>;
+};
+
+const DEFAULT_PIPER_VOICE_ID = 'de_DE-thorsten-high';
+
 function parseTarget(raw: string): SelectedTarget | null {
   if (!raw) {
     return null;
@@ -317,6 +344,7 @@ function formatFileSize(bytes: number): string {
   imports: [
     LoadError,
     Loading,
+    MediaVoiceoverPanel,
     RouterLink,
     ZAlert,
     ZAlertAction,
@@ -908,6 +936,57 @@ function formatFileSize(bytes: number): string {
               </div>
 
               <div class="z-cluster">
+                <z-toggle
+                  [checked]="flowVoiceoverEnabled()"
+                  ariaLabelledby="ms-flow-voiceover-label"
+                  (checkedChange)="flowVoiceoverEnabled.set($event)"
+                />
+                <span id="ms-flow-voiceover-label">Deutsches Voiceover hinzufügen (optional)</span>
+              </div>
+
+              @if (flowVoiceoverEnabled()) {
+                <z-field
+                  label="Voiceover-Skript (Deutsch)"
+                  for="ms-flow-voiceover-script"
+                  hint="Sprechtext für das Reel-Voiceover (empfohlen: 25–38 Wörter für 12–15 s)."
+                >
+                  <textarea
+                    zInput
+                    id="ms-flow-voiceover-script"
+                    rows="3"
+                    [value]="flowVoiceoverScript()"
+                    (input)="flowVoiceoverScript.set($any($event.target).value)"
+                  ></textarea>
+                </z-field>
+
+                @if (voiceProviderId()) {
+                  <z-field
+                    label="Voiceover-Stimme"
+                    for="ms-flow-voice"
+                    [hint]="voicesLoadingHint()"
+                  >
+                    <z-select>
+                      <select
+                        id="ms-flow-voice"
+                        [value]="flowVoiceId()"
+                        (change)="flowVoiceId.set($any($event.target).value)"
+                      >
+                        <option value="" [selected]="!flowVoiceId()">Standardstimme</option>
+                        @for (v of voiceList(); track v.id) {
+                          <option [value]="v.id" [selected]="flowVoiceId() === v.id">
+                            {{ v.name }}
+                            @if (v.language) {
+                              ({{ v.language }})
+                            }
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+              }
+
+              <div class="z-cluster">
                 <button
                   zBtn="primary"
                   type="button"
@@ -1389,6 +1468,22 @@ function formatFileSize(bytes: number): string {
                           </z-field>
                         }
                       </div>
+
+                      @if (audioMode() === 'tts') {
+                        <z-field
+                          label="Voiceover-Skript"
+                          for="ms-voiceover-script"
+                          hint="Optionaler deutscher Sprechtext für das Video-Voiceover (ca. 25–38 Wörter für 12–15 s)."
+                        >
+                          <textarea
+                            zInput
+                            id="ms-voiceover-script"
+                            rows="3"
+                            [value]="voiceoverScript()"
+                            (input)="voiceoverScript.set($any($event.target).value)"
+                          ></textarea>
+                        </z-field>
+                      }
 
                       @if (audioMode() === 'tts' && voiceProviderId()) {
                         <z-field label="Stimme" for="ms-opt-voice" [hint]="voicesLoadingHint()">
@@ -1879,6 +1974,19 @@ function formatFileSize(bytes: number): string {
                         Löschen
                       </button>
                     </div>
+                    @if (a.kind === 'video' && a.status === 'ready' && ffmpegAvailable()) {
+                      <app-media-voiceover-panel
+                        [assetId]="a.id"
+                        [voices]="voiceList()"
+                        [defaultVoiceId]="a.voiceId || defaultVoiceoverVoiceId()"
+                        [defaultScript]="a.transcript || voiceoverScript()"
+                        [busy]="voiceoveringId() === a.id"
+                        [disabled]="voiceoveringId() !== null && voiceoveringId() !== a.id"
+                        [feedback]="voiceoverFeedback()[a.id] ?? null"
+                        (panelOpened)="onVoiceoverPanelOpened()"
+                        (submitVoiceover)="addVoiceoverToVideo($event)"
+                      />
+                    }
                     @if (
                       a.kind === 'video' &&
                       a.status === 'ready' &&
@@ -1992,6 +2100,7 @@ function formatFileSize(bytes: number): string {
 })
 export class MediaStudio {
   private readonly api = inject(Api);
+  private readonly http = inject(ApiClient);
   private readonly dialog = inject(ZDialog);
   private readonly injector = inject(Injector);
   private readonly toast = inject(ZToast);
@@ -2050,12 +2159,16 @@ export class MediaStudio {
   protected readonly flowDurationSeconds = signal(6);
   protected readonly flowReferenceAssetId = signal('');
   protected readonly flowGenerateAudio = signal(true);
+  protected readonly flowVoiceoverEnabled = signal(false);
+  protected readonly flowVoiceoverScript = signal('');
+  protected readonly flowVoiceId = signal('');
   protected readonly startingFlow = signal(false);
 
   // Optional audio section — collapsed and disabled by default!
   protected readonly audioSectionOpen = signal(false);
   protected readonly audioEnabled = signal(false);
   protected readonly audioMode = signal<Exclude<MediaAudioMode, 'none'>>('tts');
+  protected readonly voiceoverScript = signal('');
   protected readonly voiceId = signal('');
   protected readonly attachAudioAssetId = signal('');
   protected readonly muxWithVideo = signal(false);
@@ -2082,6 +2195,9 @@ export class MediaStudio {
   protected readonly deletingId = signal<string | null>(null);
   protected readonly reordering = signal(false);
   protected readonly muxingId = signal<string | null>(null);
+  protected readonly voiceoveringId = signal<string | null>(null);
+  protected readonly voiceoverFeedback = signal<Record<string, VoiceoverFeedback>>({});
+  private readonly voiceoverPanelActivated = signal(false);
   protected readonly liveStreamActive = signal(false);
   private readonly statusMessage = signal('');
   protected readonly selectionAnnouncement = signal('');
@@ -2432,22 +2548,44 @@ export class MediaStudio {
     return id ? (this.assets().find((a) => a.id === id) ?? null) : null;
   });
 
-  /** Voice-capable provider id for loading TTS voices. */
+  /** Voice-capable provider id for loading TTS voices lazily. */
   protected readonly voiceProviderId = computed<string | undefined>(() => {
+    const mode = this.mode();
     const needsVoices =
-      (this.mode() === 'audio' && this.audioMode() === 'tts') ||
-      (this.mode() === 'video' && this.audioEnabled() && this.audioMode() === 'tts');
+      (mode === 'audio' && this.audioMode() === 'tts') ||
+      (mode === 'video' && this.audioEnabled() && this.audioMode() === 'tts') ||
+      (mode === 'google-flow' && this.flowVoiceoverEnabled()) ||
+      this.voiceoverPanelActivated();
     if (!needsVoices) {
       return undefined;
+    }
+    if (mode === 'audio') {
+      const active = this.activeProvider();
+      if (active?.supportsVoices && active.enabled && active.configured) {
+        return active.id;
+      }
+    }
+    const providers = resourceValue(this.caps)?.providers ?? [];
+    const piper = providers.find(
+      (p) => p.id === 'piper' && p.supportsVoices && p.enabled && p.configured,
+    );
+    if (piper) {
+      return piper.id;
     }
     const active = this.activeProvider();
     if (active?.supportsVoices && active.enabled && active.configured) {
       return active.id;
     }
-    const audioProv = (resourceValue(this.caps)?.providers ?? []).find(
-      (p) => p.supportsVoices && p.enabled && p.configured,
-    );
+    const audioProv = providers.find((p) => p.supportsVoices && p.enabled && p.configured);
     return audioProv?.id;
+  });
+
+  protected readonly defaultVoiceoverVoiceId = computed(() => {
+    const voices = this.voiceList();
+    if (voices.some((v) => v.id === DEFAULT_PIPER_VOICE_ID)) {
+      return DEFAULT_PIPER_VOICE_ID;
+    }
+    return this.voiceId() || DEFAULT_PIPER_VOICE_ID;
   });
 
   protected readonly voicesRes = resource({
@@ -2556,6 +2694,9 @@ export class MediaStudio {
         this.flowReferenceAssetId.set('');
         this.altDrafts.set({});
         this.muxAudioSelections.set({});
+        this.voiceoverScript.set('');
+        this.flowVoiceoverScript.set('');
+        this.voiceoverFeedback.set({});
         this.failedImageIds.set(new Set());
         this.uploadFeedback.set(null);
         this.lastPendingCount = 0;
@@ -2919,7 +3060,7 @@ export class MediaStudio {
     const refId = this.flowReferenceAssetId();
     const validRefId =
       refId && this.readyImages().some((img) => img.id === refId) ? refId : undefined;
-    const req: GoogleFlowRequest = {
+    const req: GoogleFlowRequestWithVoiceover = {
       imagePrompt: this.flowImagePrompt().trim(),
       videoPrompt: this.flowVideoPrompt().trim(),
       negativePrompt: this.flowNegativePrompt().trim() || undefined,
@@ -2935,6 +3076,15 @@ export class MediaStudio {
       generateAudio: this.flowGenerateAudio(),
       referenceAssetId: validRefId,
     };
+    if (this.flowVoiceoverEnabled()) {
+      const flowScript = this.flowVoiceoverScript().trim();
+      if (flowScript) {
+        req.voiceoverScript = flowScript;
+      }
+      if (this.flowVoiceId()) {
+        req.voiceId = this.flowVoiceId();
+      }
+    }
     const reqDraftId = this.draftId();
     this.startingFlow.set(true);
     try {
@@ -3050,6 +3200,68 @@ export class MediaStudio {
     this.muxAudioSelections.update((cur) => ({ ...cur, [videoId]: audioId }));
   }
 
+  protected onVoiceoverPanelOpened(): void {
+    this.voiceoverPanelActivated.set(true);
+  }
+
+  protected async addVoiceoverToVideo(payload: VoiceoverSubmitPayload): Promise<void> {
+    if (this.voiceoveringId() || !this.ffmpegAvailable()) {
+      return;
+    }
+    const reqDraftId = this.draftId();
+    const body: MediaVoiceoverRequestPayload = {
+      ...(payload.script.trim() ? { script: payload.script.trim() } : {}),
+      ...(payload.voiceId ? { voiceId: payload.voiceId } : {}),
+    };
+    this.voiceoveringId.set(payload.assetId);
+    this.voiceoverFeedback.update((cur) => {
+      if (!(payload.assetId in cur)) {
+        return cur;
+      }
+      const copy = { ...cur };
+      delete copy[payload.assetId];
+      return copy;
+    });
+    try {
+      const apiWithVoiceover = this.api as ApiWithVoiceover;
+      if (apiWithVoiceover.addMediaVoiceover) {
+        await apiWithVoiceover.addMediaVoiceover(payload.assetId, body);
+      } else {
+        await this.http.post<MediaAsset>(
+          `/media/${encodeURIComponent(payload.assetId)}/voiceover`,
+          body,
+        );
+      }
+      if (this.destroyed || this.draftId() !== reqDraftId) {
+        return;
+      }
+      this.voiceoverFeedback.update((cur) => ({
+        ...cur,
+        [payload.assetId]: {
+          kind: 'success',
+          message: 'Deutsches Voiceover wurde erfolgreich erstellt und dem Video hinzugefügt.',
+        },
+      }));
+      this.toast.success('Voiceover wurde zum Video hinzugefügt');
+      this.mediaRes.reload();
+      this.syncLiveUpdates();
+      this.mediaChanged.emit();
+    } catch (e) {
+      if (!this.destroyed && this.draftId() === reqDraftId) {
+        const msg = actionErrorMessage(e);
+        this.voiceoverFeedback.update((cur) => ({
+          ...cur,
+          [payload.assetId]: { kind: 'error', message: msg },
+        }));
+        this.toast.error(`Voiceover fehlgeschlagen: ${msg}`);
+      }
+    } finally {
+      if (!this.destroyed) {
+        this.voiceoveringId.set(null);
+      }
+    }
+  }
+
   protected async muxVideoWithAudio(video: MediaAsset): Promise<void> {
     const audioId = this.selectedMuxAudio(video.id);
     if (!audioId || this.muxingId() || !this.ffmpegAvailable()) {
@@ -3152,6 +3364,7 @@ export class MediaStudio {
         if (this.mode() === 'audio') {
           this.prompt.set(suggestion.voiceoverScript);
         } else if (this.mode() === 'video') {
+          this.voiceoverScript.set(suggestion.voiceoverScript);
           this.audioSectionOpen.set(true);
           this.audioEnabled.set(true);
           this.toast.info('Voiceover-Skript vorgeschlagen. Audio-Sektion wurde geöffnet.');
@@ -3216,7 +3429,7 @@ export class MediaStudio {
     if (!parsed) {
       return;
     }
-    const req: MediaGenerateRequest = {
+    const req: MediaGenerateRequestWithVoiceover = {
       kind: currentMode,
       prompt: this.prompt().trim(),
       altText: this.altText().trim() || undefined,
@@ -3283,6 +3496,10 @@ export class MediaStudio {
         }
         if (this.audioMode() === 'tts' && this.voiceId()) {
           req.voiceId = this.voiceId();
+        }
+        const script = this.voiceoverScript().trim();
+        if (this.audioMode() === 'tts' && script) {
+          req.voiceoverScript = script;
         }
         req.muxWithVideo = this.muxWithVideo() && this.ffmpegAvailable();
       }
