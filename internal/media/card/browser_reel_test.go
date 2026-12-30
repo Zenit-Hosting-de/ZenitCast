@@ -109,7 +109,8 @@ func TestRenderBrowserReelContextCancelAndCleanup(t *testing.T) {
 
 	fakeFFmpeg := filepath.Join(fakeBinDir, "ffmpeg")
 	// Fake ffmpeg blocks until killed (simulating slow encoder) without reading stdin.
-	script := "#!/bin/sh\nsleep 30\n"
+	// Use exec so SIGKILL terminates sleep directly and closes inherited stderr immediately.
+	script := "#!/bin/sh\nexec sleep 30\n"
 	if err := os.WriteFile(fakeFFmpeg, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake ffmpeg: %v", err)
 	}

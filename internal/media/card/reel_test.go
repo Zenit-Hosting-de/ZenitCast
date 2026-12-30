@@ -297,7 +297,7 @@ func TestRenderReelContextCancelAndBoundedStderr(t *testing.T) {
 	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	fakeFFmpeg := filepath.Join(fakeBinDir, "ffmpeg")
-	if err := os.WriteFile(fakeFFmpeg, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeFFmpeg, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatalf("write fake ffmpeg: %v", err)
 	}
 

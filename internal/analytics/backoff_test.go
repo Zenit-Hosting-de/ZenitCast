@@ -387,6 +387,7 @@ func TestSyncNowRespectsRateLimitAuthAndNotFound(t *testing.T) {
 			Registry:     publish.NewRegistry(conn),
 			Accounts:     resolver{},
 			Clock:        clock,
+			Interval:     time.Minute,
 			SyncCooldown: 30 * time.Second,
 		})
 		if err != nil {
@@ -416,6 +417,19 @@ func TestSyncNowRespectsRateLimitAuthAndNotFound(t *testing.T) {
 		}
 		if got := conn.Calls(); got != 1 {
 			t.Fatalf("calls while rate-limit active = %d, want 1", got)
+		}
+
+		// Past 1m Interval, still inside 2m RetryAfter block: 0 extra calls.
+		clock.Set(t0.Add(90 * time.Second))
+		res2b, err := c.SyncNow(ctx)
+		if err != nil {
+			t.Fatalf("SyncNow #2b err: %v", err)
+		}
+		if res2b.CooldownSeconds != 0 || res2b.Stored != 0 || res2b.Errors != 0 {
+			t.Fatalf("SyncNow #2b during RetryAfter block = %+v, want Stored=0 Errors=0 Cooldown=0", res2b)
+		}
+		if got := conn.Calls(); got != 1 {
+			t.Fatalf("calls while RetryAfter active = %d, want 1", got)
 		}
 
 		// After rate-limit expires -> both publications refresh cleanly.

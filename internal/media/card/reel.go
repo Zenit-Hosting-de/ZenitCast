@@ -271,7 +271,7 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 	encCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = 2 * time.Second
 	stderr := newBoundedStderrBuffer(maxReelStderrBytes)
 	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
