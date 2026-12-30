@@ -31,13 +31,15 @@ spec:
       {{- end }}
       securityContext:
         {{- include "zenitcast.restrictedPod" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
+      terminationGracePeriodSeconds: 15
       {{- include "zenitcast.scheduling" . | nindent 6 }}
       containers:
         - name: chrome
-          image: {{ printf "%s:%s" .Values.chrome.image.repository .Values.chrome.image.tag | quote }}
+          image: {{ include "zenitcast.chromeImage" . | quote }}
           imagePullPolicy: {{ .Values.chrome.image.pullPolicy | default "IfNotPresent" }}
           command: ["/headless-shell/run.sh"]
           args:
+            # Uses /tmp instead of /dev/shm so no memory-backed tmpfs counts against limits.memory.
             - --disable-dev-shm-usage
             - --disable-background-networking
             - --disable-sync
@@ -65,6 +67,7 @@ spec:
                 - name: Host
                   value: localhost:9222
             periodSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 30
           readinessProbe:
             httpGet:
@@ -93,14 +96,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            - name: shm
-              mountPath: /dev/shm
       volumes:
         - name: tmp
           emptyDir:
-            sizeLimit: 512Mi
-        - name: shm
-          emptyDir:
-            medium: Memory
             sizeLimit: 512Mi
 {{- end }}

@@ -85,5 +85,6 @@ spec:
           configMap:
             name: {{ . }}
           {{- else }}
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 1Mi
           {{- end }}

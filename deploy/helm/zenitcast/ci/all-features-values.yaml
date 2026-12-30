@@ -79,3 +79,5 @@ networkPolicy:
       ports:
         - protocol: TCP
           port: 80
+chrome:
+  enabled: true

@@ -1,4 +1,4 @@
-{{- $url := printf "http://%s-app:%v/readyz" (include "zenitcast.fullname" .) 80 }}
+{{- $url := printf "http://%s:%v/readyz" (include "zenitcast.appFullname" .) 80 }}
 # helm test: the app reports ready (database and Redis reachable, the encryption key opens the stored data)
 # through its Service.
 apiVersion: v1
@@ -50,7 +50,7 @@ spec:
             *'"status":"ok"'*) echo "ready: ok" ;;
             *'"encryption_key":"mismatch"'*)
               echo "not ready: the stored data was encrypted with another key than the Secret's encryption-key." >&2
-              echo "Restore the matching Secret, then run: kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "zenitcast.fullname" . }}-app -- zenitcast admin check-key" >&2
+              echo "Restore the matching Secret, then run: kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "zenitcast.appFullname" . }} -- zenitcast admin check-key" >&2
               exit 1 ;;
             *) echo "not ready" >&2; exit 1 ;;
           esac

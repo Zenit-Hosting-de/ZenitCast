@@ -1,5 +1,6 @@
 {{- $ns := .Release.Namespace }}
 {{- $full := include "zenitcast.fullname" . }}
+{{- $app := include "zenitcast.appFullname" . }}
 {{- $secret := include "zenitcast.secretName" . }}
 {{- $svcType := default "ClusterIP" .Values.service.type -}}
 ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }}.
@@ -20,7 +21,7 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
    Node port: {{ .Values.service.nodePort }}, so open http://<node-ip>:{{ .Values.service.nodePort }}
 {{- else }}
    Node port (chosen by Kubernetes):
-     kubectl -n {{ $ns }} get svc {{ $full }}-app -o jsonpath='{.spec.ports[0].nodePort}'; echo
+     kubectl -n {{ $ns }} get svc {{ $app }} -o jsonpath='{.spec.ports[0].nodePort}'; echo
    then open http://<node-ip>:<node-port>
 {{- end }}
 {{- else if eq $svcType "LoadBalancer" }}
@@ -28,11 +29,11 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
    Also reachable through the LoadBalancer:
    {{- end }}
    Wait for the EXTERNAL-IP of the Service (may take a minute; "<pending>" without a load balancer):
-     kubectl -n {{ $ns }} get svc {{ $full }}-app -w
+     kubectl -n {{ $ns }} get svc {{ $app }} -w
    then open http://<external-ip>
 {{- else if not .Values.ingress.enabled }}
    No Ingress, NodePort or LoadBalancer: forward a local port
-     kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:80
+     kubectl -n {{ $ns }} port-forward svc/{{ $app }} 8080:80
    then open http://localhost:8080
 {{- end }}
 {{- if and (not .Values.ingress.enabled) (ne $svcType "ClusterIP") (not .Values.publicUrl) }}
@@ -63,7 +64,7 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
    kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.setup-key}' | base64 -d; echo
 {{- if not (include "zenitcast.generateSecret" .) }}
    Without a setup-key in the Secret the app generates one and logs it once:
-   kubectl -n {{ $ns }} logs deploy/{{ $full }}-app | grep -i "setup key"
+   kubectl -n {{ $ns }} logs deploy/{{ $app }} | grep -i "setup key"
 {{- end }}
 
 3. Back up the encryption key NOW (Secret {{ $secret }}, key encryption-key)
@@ -93,4 +94,4 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 
 Check the installation: helm test {{ .Release.Name }} -n {{ $ns }} --logs
 Check that the encryption key opens the stored data (e.g. after a restore):
-  kubectl -n {{ $ns }} exec deploy/{{ $full }}-app -- zenitcast admin check-key
+  kubectl -n {{ $ns }} exec deploy/{{ $app }} -- zenitcast admin check-key

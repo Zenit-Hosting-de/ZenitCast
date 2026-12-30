@@ -49,6 +49,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- define "zenitcast.chromeImage" -}}
+{{- if .Values.chrome.image.digest }}
+{{- printf "%s@%s" .Values.chrome.image.repository .Values.chrome.image.digest }}
+{{- else }}
+{{- printf "%s:%s" .Values.chrome.image.repository .Values.chrome.image.tag }}
+{{- end }}
+{{- end }}
+
 {{- define "zenitcast.appFullname" -}}
 {{- printf "%s-app" (include "zenitcast.fullname" . | trunc 59 | trimSuffix "-") }}
 {{- end }}
@@ -277,6 +285,27 @@ seccompProfile:
 {{- with .Values.networkPolicy.extraEgress }}
 {{ toYaml . }}
 {{- end }}
+{{- end }}
+
+{{/* Public HTTPS egress only for headless Chrome: always blocks private/RFC1918 and link-local ranges, never inherits extraEgress. */}}
+{{- define "zenitcast.chromeHttpsEgress" -}}
+- to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+          - 169.254.0.0/16
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 100.64.0.0/10
+    - ipBlock:
+        cidr: ::/0
+        except:
+          - fe80::/10
+          - fc00::/7
+  ports:
+    - protocol: TCP
+      port: 443
 {{- end }}
 
 {{/*
