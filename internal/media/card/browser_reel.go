@@ -36,11 +36,86 @@ type BrowserReelScreen struct {
 }
 
 // RenderBrowserReel encodes a @zenit.hosting 9:16 (1080x1920, 30fps, H.264
-// yuv420p + AAC 48kHz stereo, +faststart) motion Reel featuring a hook card,
-// 1..3 live Chrome walkthrough scenes with smooth cubic-eased vertical scroll
-// inside a rounded dark-tech browser frame, and an outro CTA.
+// yuv420p + silent AAC 48kHz stereo, +faststart) motion Reel featuring a hook
+// card, 1..3 live Chrome walkthrough scenes with smooth cubic-eased vertical
+// scroll inside a rounded dark-tech browser frame, and an outro CTA.
 func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []BrowserReelScreen) (ReelResult, error) {
+	return RenderBrowserReelWithOptions(ctx, spec, theme, screens, ReelOptions{
+		Audio: ReelAudioOptions{Mode: ReelAudioSilent},
+	})
+}
+
+func computeBrowserReelFrames(screenCount, fadeFrames int, targetDurationSecs float64) (hookFrames int, screenFrames []int, outroFrames int, totalFrames int) {
+	totalScenes := screenCount + 2
+	// Default durations guaranteed strictly within 10-15s for Instagram Reels:
+	//   1 screen:  2.6 + 7.8 + 2.5 - 0.90 = 12.00s
+	//   2 screens: 2.5 + 4.8 + 4.8 + 2.4 - 1.35 = 13.15s
+	//   3 screens: 2.3 + 3*3.8 + 2.3 - 1.80 = 14.20s
+	hookFrames = int(math.Round(2.5 * reelFPS))
+	defaultScreenFrames := int(math.Round(4.8 * reelFPS))
+	outroFrames = int(math.Round(2.4 * reelFPS))
+	switch screenCount {
+	case 1:
+		hookFrames = int(math.Round(2.6 * reelFPS))
+		defaultScreenFrames = int(math.Round(7.8 * reelFPS))
+		outroFrames = int(math.Round(2.5 * reelFPS))
+	case 3:
+		hookFrames = int(math.Round(2.3 * reelFPS))
+		defaultScreenFrames = int(math.Round(3.8 * reelFPS))
+		outroFrames = int(math.Round(2.3 * reelFPS))
+	}
+
+	screenFrames = make([]int, screenCount)
+	if target, ok := clampTargetReelDuration(targetDurationSecs); ok {
+		targetTotalFrames := int(math.Round(target * reelFPS))
+		targetSum := targetTotalFrames + (totalScenes-1)*fadeFrames
+
+		defaultTotal := hookFrames + outroFrames + screenCount*defaultScreenFrames - (totalScenes-1)*fadeFrames
+		scale := float64(targetTotalFrames) / float64(max(1, defaultTotal))
+
+		minCardFrames := max(fadeFrames+1, int(math.Round(2.3*reelFPS)))
+		maxCardFrames := int(math.Round(2.8 * reelFPS))
+		hookFrames = min(maxCardFrames, max(minCardFrames, int(math.Round(float64(hookFrames)*scale))))
+		outroFrames = min(maxCardFrames, max(minCardFrames, int(math.Round(float64(outroFrames)*scale))))
+
+		minScreen := 2*fadeFrames + 1
+		remForScreens := targetSum - hookFrames - outroFrames
+		if remForScreens < screenCount*minScreen {
+			remForScreens = screenCount * minScreen
+		}
+		baseScreen := remForScreens / screenCount
+		extra := remForScreens % screenCount
+		for i := 0; i < screenCount; i++ {
+			screenFrames[i] = baseScreen
+			if i < extra {
+				screenFrames[i]++
+			}
+		}
+	} else {
+		for i := 0; i < screenCount; i++ {
+			screenFrames[i] = max(2*fadeFrames+1, defaultScreenFrames)
+		}
+		hookFrames = max(fadeFrames+1, hookFrames)
+		outroFrames = max(fadeFrames+1, outroFrames)
+	}
+
+	sumScreens := 0
+	for _, f := range screenFrames {
+		sumScreens += f
+	}
+	totalFrames = hookFrames + outroFrames + sumScreens - (totalScenes-1)*fadeFrames
+	return hookFrames, screenFrames, outroFrames, totalFrames
+}
+
+// RenderBrowserReelWithOptions encodes a @zenit.hosting 9:16 motion Reel with
+// configurable audio mode (silent by default, clean ambient pad, or voiceover)
+// and optional target duration scaling (10..25s).
+func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, screens []BrowserReelScreen, opts ReelOptions) (ReelResult, error) {
 	if err := ctx.Err(); err != nil {
+		return ReelResult{}, err
+	}
+	audioOpts, err := normalizeReelAudioOptions(opts.Audio)
+	if err != nil {
 		return ReelResult{}, err
 	}
 	if len(screens) == 0 {
@@ -93,25 +168,7 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	totalScenes := len(validScreens) + 2 // Hook + N browser walkthroughs + Outro
 	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
 
-	// Durations guaranteed strictly within 10-15s for Instagram Reels:
-	//   1 screen:  2.6 + 7.8 + 2.5 - 0.90 = 12.00s
-	//   2 screens: 2.5 + 4.8 + 4.8 + 2.4 - 1.35 = 13.15s
-	//   3 screens: 2.3 + 3*3.8 + 2.3 - 1.80 = 14.20s
-	hookFrames := int(math.Round(2.5 * reelFPS))
-	screenFrames := int(math.Round(4.8 * reelFPS))
-	outroFrames := int(math.Round(2.4 * reelFPS))
-	switch len(validScreens) {
-	case 1:
-		hookFrames = int(math.Round(2.6 * reelFPS))
-		screenFrames = int(math.Round(7.8 * reelFPS))
-		outroFrames = int(math.Round(2.5 * reelFPS))
-	case 3:
-		hookFrames = int(math.Round(2.3 * reelFPS))
-		screenFrames = int(math.Round(3.8 * reelFPS))
-		outroFrames = int(math.Round(2.3 * reelFPS))
-	}
-
-	totalFrames := hookFrames + outroFrames + len(validScreens)*screenFrames - (totalScenes-1)*fadeFrames
+	hookFrames, screenFrames, outroFrames, totalFrames := computeBrowserReelFrames(len(validScreens), fadeFrames, opts.TargetDurationSecs)
 	totalDur := float64(totalFrames) / float64(reelFPS)
 
 	// Prepare static Hook and Outro canvases.
@@ -139,13 +196,13 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	audioPath := filepath.Join(tmpDir, "ambient.wav")
-	if err := writeAmbientPulseWAV(audioPath, totalDur); err != nil {
-		return ReelResult{}, fmt.Errorf("card: write ambient wav: %w", err)
+	audioPath, isVoiceover, err := prepareReelAudio(tmpDir, totalDur, audioOpts)
+	if err != nil {
+		return ReelResult{}, err
 	}
 	outPath := filepath.Join(tmpDir, "reel.mp4")
 
-	args := reelFFmpegArgs(audioPath, outPath)
+	args := reelFFmpegArgsWithAudio(audioPath, outPath, isVoiceover)
 
 	encCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
@@ -281,7 +338,7 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 			validScreens[i+1].Image = nil
 		}
 
-		innerFrames := max(1, screenFrames-2*fadeFrames)
+		innerFrames := max(1, screenFrames[i]-2*fadeFrames)
 		holdTop := max(1, int(math.Round(0.45*reelFPS)))
 		holdBot := max(1, int(math.Round(0.55*reelFPS)))
 		scrollFrames := max(1, innerFrames-holdTop-holdBot)
@@ -406,7 +463,7 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		MIMEType:   "video/mp4",
 		Width:      reelWidth,
 		Height:     reelHeight,
-		DurationMS: int64(totalDur * 1000),
+		DurationMS: int64(math.Round(totalDur * 1000)),
 		SceneCount: totalScenes,
 		Spec:       spec,
 	}, nil

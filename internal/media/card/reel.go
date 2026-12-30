@@ -3,7 +3,6 @@ package card
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,51 +33,6 @@ const (
 	reelProgressY      = 176
 	reelFooterLine     = 1468
 )
-
-// reelFFmpegArgs builds the shared ffmpeg arguments for both storyboard and
-// browser-walkthrough 9:16 Reels with explicit BT.709 conversion/VUI tags,
-// closed 2s GOP, VBV rate cap, Apple-compatible avc1/aac_low tags, and
-// +faststart moov placement.
-func reelFFmpegArgs(audioPath, outPath string) []string {
-	fps := strconv.Itoa(reelFPS)
-	return []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "rawvideo",
-		"-pix_fmt", "rgba",
-		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
-		"-r", fps,
-		"-i", "pipe:0",
-		"-i", audioPath,
-		"-map", "0:v:0",
-		"-map", "1:a:0",
-		"-vf", "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
-		"-c:v", "libx264",
-		"-preset", "veryfast",
-		"-crf", "22",
-		"-profile:v", "high",
-		"-level", "4.0",
-		"-tag:v", "avc1",
-		"-pix_fmt", "yuv420p",
-		"-colorspace", "bt709",
-		"-color_primaries", "bt709",
-		"-color_trc", "bt709",
-		"-color_range", "tv",
-		"-r", fps,
-		"-g", "60",
-		"-maxrate", "8M",
-		"-bufsize", "16M",
-		"-threads", "1",
-		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2:keyint=60:min-keyint=30:open-gop=0",
-		"-c:a", "aac",
-		"-profile:a", "aac_low",
-		"-b:a", "128k",
-		"-ar", "48000",
-		"-ac", "2",
-		"-movflags", "+faststart",
-		"-shortest",
-		outPath,
-	}
-}
 
 // boundedStderrBuffer retains at most the last max bytes written to it so a
 // noisy ffmpeg process cannot grow memory unboundedly.
@@ -212,10 +165,93 @@ func RenderReelScenes(spec Spec, theme Theme) ([]*image.RGBA, error) {
 }
 
 // RenderReel encodes the deterministic @zenit.hosting storyboard keyframes into
-// an Instagram Reels-ready MP4 (1080x1920, H.264 yuv420p, 30fps, AAC 48kHz
-// stereo, +faststart) via ffmpeg.
+// an Instagram Reels-ready MP4 (1080x1920, H.264 yuv420p, 30fps, silent AAC
+// 48kHz stereo, +faststart) via ffmpeg.
 func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error) {
+	return RenderReelWithOptions(ctx, spec, theme, ReelOptions{
+		Audio: ReelAudioOptions{Mode: ReelAudioSilent},
+	})
+}
+
+func computeReelSceneFrames(sceneCount, fadeFrames int, targetDurationSecs float64) ([]int, int) {
+	durations := []float64{3.0, 3.8, 3.6, 2.6}
+	if sceneCount == 3 {
+		durations = []float64{3.4, 5.2, 3.0}
+	}
+
+	minDur := func(i int) int {
+		if i == 0 || i == sceneCount-1 {
+			return fadeFrames + 1
+		}
+		return 2*fadeFrames + 1
+	}
+
+	durFrames := make([]int, sceneCount)
+	if target, ok := clampTargetReelDuration(targetDurationSecs); ok {
+		targetTotalFrames := int(math.Round(target * reelFPS))
+		targetSum := targetTotalFrames + (sceneCount-1)*fadeFrames
+		baseSum := 0.0
+		for _, d := range durations {
+			baseSum += d
+		}
+		sum := 0
+		for i, d := range durations {
+			f := int(math.Round(float64(targetSum) * (d / baseSum)))
+			if f < minDur(i) {
+				f = minDur(i)
+			}
+			durFrames[i] = f
+			sum += f
+		}
+		heroIdx := min(1, sceneCount-1)
+		durFrames[heroIdx] += targetSum - sum
+		if durFrames[heroIdx] < minDur(heroIdx) {
+			deficit := minDur(heroIdx) - durFrames[heroIdx]
+			durFrames[heroIdx] = minDur(heroIdx)
+			for i := 0; i < sceneCount && deficit > 0; i++ {
+				if i == heroIdx {
+					continue
+				}
+				slack := durFrames[i] - minDur(i)
+				if slack <= 0 {
+					continue
+				}
+				take := min(slack, deficit)
+				durFrames[i] -= take
+				deficit -= take
+			}
+		}
+		totalFrames := 0
+		for i, f := range durFrames {
+			totalFrames += f
+			if i > 0 {
+				totalFrames -= fadeFrames
+			}
+		}
+		return durFrames, totalFrames
+	}
+
+	totalFrames := 0
+	for i := range durations {
+		durFrames[i] = max(minDur(i), int(math.Round(durations[i]*reelFPS)))
+		totalFrames += durFrames[i]
+		if i > 0 {
+			totalFrames -= fadeFrames
+		}
+	}
+	return durFrames, totalFrames
+}
+
+// RenderReelWithOptions encodes the deterministic @zenit.hosting storyboard
+// keyframes into an Instagram Reels-ready MP4 with configurable audio mode
+// (silent by default, clean ambient pad, or voiceover) and optional target
+// duration scaling (10..25s).
+func RenderReelWithOptions(ctx context.Context, spec Spec, theme Theme, opts ReelOptions) (ReelResult, error) {
 	if err := ctx.Err(); err != nil {
+		return ReelResult{}, err
+	}
+	audioOpts, err := normalizeReelAudioOptions(opts.Audio)
+	if err != nil {
 		return ReelResult{}, err
 	}
 	ffmpegPath, err := exec.LookPath("ffmpeg")
@@ -231,21 +267,8 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		return ReelResult{}, err
 	}
 
-	durations := []float64{3.0, 3.8, 3.6, 2.6}
-	if len(scenes) == 3 {
-		durations = []float64{3.4, 5.2, 3.0}
-	}
-
 	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
-	durFrames := make([]int, len(scenes))
-	totalFrames := 0
-	for i := range scenes {
-		durFrames[i] = max(fadeFrames+1, int(math.Round(durations[i]*reelFPS)))
-		totalFrames += durFrames[i]
-		if i > 0 {
-			totalFrames -= fadeFrames
-		}
-	}
+	durFrames, totalFrames := computeReelSceneFrames(len(scenes), fadeFrames, opts.TargetDurationSecs)
 	totalDur := float64(totalFrames) / float64(reelFPS)
 
 	tmpDir, err := os.MkdirTemp("", "zenit-reel-*")
@@ -254,19 +277,16 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	// Generate the subtle dark-tech ambient pulse audio bed directly in Go as
-	// 48kHz 16-bit stereo PCM WAV. Using ffmpeg's lavfi aevalsrc alongside a
-	// rawvideo pipe balloons ffmpeg RSS by ~560 MB; a small WAV keeps it ~320 MB.
-	audioPath := filepath.Join(tmpDir, "ambient.wav")
-	if err := writeAmbientPulseWAV(audioPath, totalDur); err != nil {
-		return ReelResult{}, fmt.Errorf("card: write ambient wav: %w", err)
+	audioPath, isVoiceover, err := prepareReelAudio(tmpDir, totalDur, audioOpts)
+	if err != nil {
+		return ReelResult{}, err
 	}
 	outPath := filepath.Join(tmpDir, "reel.mp4")
 
 	// Stream raw RGBA frames directly into single-threaded libx264 instead of
 	// running ffmpeg xfade over 4 parallel -loop 1 PNG decoders (~1.26 GB RSS ->
 	// ~320 MB RSS), keeping app pods well below memory limits without temp PNGs.
-	args := reelFFmpegArgs(audioPath, outPath)
+	args := reelFFmpegArgsWithAudio(audioPath, outPath, isVoiceover)
 
 	encCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -400,56 +420,10 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		MIMEType:   "video/mp4",
 		Width:      reelWidth,
 		Height:     reelHeight,
-		DurationMS: int64(totalDur * 1000),
+		DurationMS: int64(math.Round(totalDur * 1000)),
 		SceneCount: sceneCount,
 		Spec:       spec,
 	}, nil
-}
-
-func writeAmbientPulseWAV(path string, durationSecs float64) error {
-	const (
-		sampleRate  = 48000
-		numChannels = 2
-		bitsPerSamp = 16
-	)
-	numSamples := max(1, int(math.Round(durationSecs*sampleRate)))
-	dataSize := numSamples * numChannels * (bitsPerSamp / 8)
-
-	buf := make([]byte, 44+dataSize)
-	copy(buf[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
-	copy(buf[8:12], "WAVE")
-	copy(buf[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(buf[16:20], 16)
-	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
-	binary.LittleEndian.PutUint16(buf[22:24], numChannels)
-	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
-	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*numChannels*(bitsPerSamp/8))
-	binary.LittleEndian.PutUint16(buf[32:34], numChannels*(bitsPerSamp/8))
-	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSamp)
-	copy(buf[36:40], "data")
-	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
-
-	fadeIn := 0.4
-	fadeOut := 0.6
-	off := 44
-	for i := 0; i < numSamples; i++ {
-		t := float64(i) / sampleRate
-		env := 1.0
-		if t < fadeIn {
-			env = t / fadeIn
-		} else if rem := durationSecs - t; rem < fadeOut {
-			env = max(0, rem/fadeOut)
-		}
-		tm := math.Mod(t, 2.5)
-		s := (0.014*math.Sin(2*math.Pi*110*t)*math.Exp(-0.22*tm) + 0.007*math.Sin(2*math.Pi*165*t)*math.Exp(-0.25*tm)) * env
-		val := int16(max(-32767, min(32767, math.Round(s*32767))))
-		u := uint16(val)
-		binary.LittleEndian.PutUint16(buf[off:off+2], u)
-		binary.LittleEndian.PutUint16(buf[off+2:off+4], u)
-		off += 4
-	}
-	return os.WriteFile(path, buf, 0o600)
 }
 
 func easeInOutCubic(t float64) float64 {
