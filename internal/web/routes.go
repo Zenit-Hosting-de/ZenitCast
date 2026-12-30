@@ -162,6 +162,10 @@ func (s *Server) routes() {
 
 	// Insights and autopilot.
 	s.handle("GET /api/insights/posts", anyUser, s.postInsights)
+	s.handle("GET /api/insights/overview", anyUser, s.insightsOverview)
+	s.handle("GET /api/insights/breakdown", anyUser, s.insightsBreakdown)
+	s.handle("GET /api/insights/recommendations", anyUser, s.insightsRecommendations)
+	s.handle("GET /api/insights/export", anyUser, s.insightsExport)
 	s.handle("GET /api/autopilot/status", anyUser, s.autopilotStatus)
 	s.handle("POST /api/autopilot/run", editor, s.runAutopilot)
 	s.handle("GET /api/autopilot/runs", anyUser, s.listAutopilotRuns)

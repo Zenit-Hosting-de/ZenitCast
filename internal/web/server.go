@@ -79,6 +79,10 @@ type GoogleFlowService interface {
 // InsightsService is the subset of *analytics.InsightsService used by the HTTP handlers.
 type InsightsService interface {
 	Report(ctx context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error)
+	Overview(ctx context.Context, windowDays int, platform string) (domain.InsightsOverview, error)
+	Breakdown(ctx context.Context, windowDays int, platform string) (domain.InsightsBreakdown, error)
+	Recommendations(ctx context.Context, windowDays int, platform string) (domain.InsightsRecommendations, error)
+	Export(ctx context.Context, format string, windowDays int, platform string) (data []byte, contentType string, filename string, err error)
 }
 
 // AutopilotService is the subset of *autopilot.Service used by the HTTP handlers.

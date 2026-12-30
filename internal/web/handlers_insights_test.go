@@ -44,12 +44,19 @@ func (f *fakeMediaStorageService) TestStorage(context.Context) (domain.StoragePr
 }
 
 type fakeInsightsService struct {
-	mu           sync.Mutex
-	report       domain.PostInsightsReport
-	err          error
-	lastDays     int
-	lastPlatform string
-	lastLimit    int
+	mu              sync.Mutex
+	report          domain.PostInsightsReport
+	overview        domain.InsightsOverview
+	breakdown       domain.InsightsBreakdown
+	recommendations domain.InsightsRecommendations
+	exportData      []byte
+	exportCT        string
+	exportFilename  string
+	err             error
+	lastDays        int
+	lastPlatform    string
+	lastLimit       int
+	lastFormat      string
 }
 
 func (f *fakeInsightsService) Report(_ context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error) {
@@ -59,6 +66,39 @@ func (f *fakeInsightsService) Report(_ context.Context, windowDays int, platform
 	f.lastPlatform = platform
 	f.lastLimit = topLimit
 	return f.report, f.err
+}
+
+func (f *fakeInsightsService) Overview(_ context.Context, windowDays int, platform string) (domain.InsightsOverview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDays = windowDays
+	f.lastPlatform = platform
+	return f.overview, f.err
+}
+
+func (f *fakeInsightsService) Breakdown(_ context.Context, windowDays int, platform string) (domain.InsightsBreakdown, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDays = windowDays
+	f.lastPlatform = platform
+	return f.breakdown, f.err
+}
+
+func (f *fakeInsightsService) Recommendations(_ context.Context, windowDays int, platform string) (domain.InsightsRecommendations, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDays = windowDays
+	f.lastPlatform = platform
+	return f.recommendations, f.err
+}
+
+func (f *fakeInsightsService) Export(_ context.Context, format string, windowDays int, platform string) ([]byte, string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastFormat = format
+	f.lastDays = windowDays
+	f.lastPlatform = platform
+	return f.exportData, f.exportCT, f.exportFilename, f.err
 }
 
 type fakeAutopilotService struct {
@@ -137,6 +177,10 @@ func TestStorageInsightsAutopilotUnavailable503(t *testing.T) {
 		{"PUT", "/api/media/storage/credentials", `{"accessKeyId":"AKIA","secretAccessKey":"SECRET"}`},
 		{"DELETE", "/api/media/storage/credentials", ""},
 		{"GET", "/api/insights/posts", ""},
+		{"GET", "/api/insights/overview", ""},
+		{"GET", "/api/insights/breakdown", ""},
+		{"GET", "/api/insights/recommendations", ""},
+		{"GET", "/api/insights/export", ""},
 		{"GET", "/api/autopilot/status", ""},
 		{"POST", "/api/autopilot/run", `{}`},
 		{"GET", "/api/autopilot/runs", ""},
@@ -159,7 +203,13 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		probe:  domain.StorageProbeResult{OK: true, Backend: "hybrid", LatencyMS: 12, Message: "OK"},
 	}
 	insights := &fakeInsightsService{
-		report: domain.PostInsightsReport{WindowDays: 60, TopPosts: []domain.TopPost{}},
+		report:          domain.PostInsightsReport{WindowDays: 60, TopPosts: []domain.TopPost{}},
+		overview:        domain.InsightsOverview{WindowDays: 60, Timezone: "Europe/Berlin", Granularity: "day", Series: []domain.TrendSeriesPoint{}},
+		breakdown:       domain.InsightsBreakdown{WindowDays: 60, Timezone: "Europe/Berlin", ByFormat: []domain.FormatPerformance{}, ByPillar: []domain.PillarPerformance{}, Heatmap: []domain.HeatmapSlot{}},
+		recommendations: domain.InsightsRecommendations{WindowDays: 60, MinRecommendedSample: 5, Items: []domain.RecommendationItem{}, TopPosts: []domain.TopPost{}, FlopPosts: []domain.TopPost{}, Anomalies: []domain.PostAnomaly{}},
+		exportData:      []byte("\xef\xbb\xbfpublication_id\n"),
+		exportCT:        "text/csv; charset=utf-8",
+		exportFilename:  "insights-60d.csv",
 	}
 	ap := &fakeAutopilotService{
 		status: domain.AutopilotStatus{Enabled: true, DailyTime: "09:00", Timezone: "Europe/Berlin"},
@@ -175,6 +225,10 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		{"PUT", "/api/media/storage/credentials"},
 		{"DELETE", "/api/media/storage/credentials"},
 		{"GET", "/api/insights/posts"},
+		{"GET", "/api/insights/overview"},
+		{"GET", "/api/insights/breakdown"},
+		{"GET", "/api/insights/recommendations"},
+		{"GET", "/api/insights/export"},
 		{"GET", "/api/autopilot/status"},
 		{"POST", "/api/autopilot/run"},
 		{"GET", "/api/autopilot/runs"},
@@ -190,6 +244,10 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 	for _, path := range []string{
 		"/api/media/storage/status",
 		"/api/insights/posts",
+		"/api/insights/overview",
+		"/api/insights/breakdown",
+		"/api/insights/recommendations",
+		"/api/insights/export",
 		"/api/autopilot/status",
 		"/api/autopilot/runs",
 	} {
@@ -471,6 +529,137 @@ func TestPostInsightsEndpoint(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/posts", nil, domain.RoleReviewer))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("insights error = %d, want 500", rec.Code)
+	}
+}
+
+func TestInsightsOverviewBreakdownRecommendationsExportEndpoints(t *testing.T) {
+	insights := &fakeInsightsService{
+		overview: domain.InsightsOverview{
+			WindowDays:       30,
+			Platform:         "meta",
+			Timezone:         "Europe/Berlin",
+			Granularity:      "day",
+			SampleSize:       10,
+			LowSampleWarning: false,
+			Series:           []domain.TrendSeriesPoint{},
+		},
+		breakdown: domain.InsightsBreakdown{
+			WindowDays: 30,
+			Platform:   "meta",
+			Timezone:   "Europe/Berlin",
+			ByFormat:   []domain.FormatPerformance{},
+			ByPillar:   []domain.PillarPerformance{},
+			Heatmap:    []domain.HeatmapSlot{},
+			PipelineHealth: domain.PipelineHealthStats{
+				MediaCostHints: []domain.MediaCostSummary{},
+			},
+		},
+		recommendations: domain.InsightsRecommendations{
+			WindowDays:           30,
+			Platform:             "meta",
+			SampleSize:           10,
+			MinRecommendedSample: 5,
+			Items:                []domain.RecommendationItem{},
+			TopPosts:             []domain.TopPost{},
+			FlopPosts:            []domain.TopPost{},
+			Anomalies:            []domain.PostAnomaly{},
+		},
+		exportData: []byte("\xef\xbb\xbfpublication_id\n"),
+		exportCT:   "text/csv; charset=utf-8",
+	}
+	s := newTestInsightsServer(nil, insights, nil, nil)
+
+	// Overview happy path + query forwarding.
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/overview?days=30&platform=%20Meta%20", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if insights.lastDays != 30 || insights.lastPlatform != "meta" {
+		t.Fatalf("overview params = (%d, %q), want (30, meta)", insights.lastDays, insights.lastPlatform)
+	}
+
+	// Breakdown happy path.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/breakdown?days=90", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK || insights.lastDays != 90 || insights.lastPlatform != "" {
+		t.Fatalf("breakdown = %d days=%d platform=%q", rec.Code, insights.lastDays, insights.lastPlatform)
+	}
+
+	// Recommendations happy path.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/recommendations?days=14&platform=discord", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK || insights.lastDays != 14 || insights.lastPlatform != "discord" {
+		t.Fatalf("recommendations = %d days=%d platform=%q", rec.Code, insights.lastDays, insights.lastPlatform)
+	}
+
+	// Export CSV default + security headers.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?days=30&format=csv", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export csv = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if insights.lastFormat != "csv" || insights.lastDays != 30 {
+		t.Fatalf("export params = (%q, %d), want (csv, 30)", insights.lastFormat, insights.lastDays)
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="insights-30d.csv"` {
+		t.Fatalf("Content-Disposition = %q, want attachment; filename=\"insights-30d.csv\"", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/csv; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/csv; charset=utf-8", got)
+	}
+
+	// Export JSON.
+	insights.exportData = []byte(`{"posts":[]}`)
+	insights.exportCT = "application/json; charset=utf-8"
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?days=90&format=json&platform=meta", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export json = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="insights-90d.json"` {
+		t.Fatalf("Content-Disposition = %q, want attachment; filename=\"insights-90d.json\"", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+
+	// Validation errors -> 422 across new endpoints.
+	for _, path := range []string{
+		"/api/insights/overview?days=0",
+		"/api/insights/overview?days=-1",
+		"/api/insights/overview?days=abc",
+		"/api/insights/overview?platform=" + strings.Repeat("a", maxPlatformParamLen+1),
+		"/api/insights/overview?platform=bad%0aname",
+		"/api/insights/breakdown?days=0",
+		"/api/insights/recommendations?platform=bad%0dname",
+		"/api/insights/export?format=xlsx",
+		"/api/insights/export?format=xml",
+		"/api/insights/export?days=0",
+	} {
+		r := httptest.NewRecorder()
+		s.mux.ServeHTTP(r, reqWithRole("GET", path, nil, domain.RoleReviewer))
+		if r.Code != http.StatusUnprocessableEntity {
+			t.Errorf("GET %s = %d %s, want 422", path, r.Code, r.Body.String())
+		}
+	}
+
+	// Service error -> 500.
+	insights.err = errors.New("db down")
+	for _, path := range []string{
+		"/api/insights/overview",
+		"/api/insights/breakdown",
+		"/api/insights/recommendations",
+		"/api/insights/export?format=csv",
+	} {
+		r := httptest.NewRecorder()
+		s.mux.ServeHTTP(r, reqWithRole("GET", path, nil, domain.RoleReviewer))
+		if r.Code != http.StatusInternalServerError {
+			t.Errorf("error GET %s = %d, want 500", path, r.Code)
+		}
 	}
 }
 

@@ -332,11 +332,18 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	if err != nil {
 		return parts, err
 	}
-	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
+	var analyticsMetrics *analytics.AnalyticsMetrics
+	if reg != nil {
+		analyticsMetrics = analytics.NewMetrics(reg)
+	}
+	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log, Metrics: analyticsMetrics})
 	if err != nil {
 		return parts, err
 	}
 	insightsSvc := analytics.NewInsightsService(st, time.Now)
+	insightsSvc.SetPillarProvider(func() []brand.ContentPillar {
+		return append([]brand.ContentPillar(nil), cfgSvc.Brand().ContentPillars...)
+	})
 	styleSvc := brandstyle.NewService(brandstyle.Options{
 		Accounts: &styleAccountResolver{st: st, vault: vault},
 		Vision:   brandstyle.NewVisionAnalyzer(visionConfigResolver(cfgSvc, vault, googleOAuth)),
