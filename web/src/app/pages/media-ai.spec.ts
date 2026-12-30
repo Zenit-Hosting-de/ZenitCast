@@ -4,12 +4,13 @@ import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angul
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { Api } from '../core/api';
-import { FETCH } from '../core/api-client';
+import { ApiClient, FETCH } from '../core/api-client';
 import {
   GoogleOAuthStatus,
   MCPServerStatus,
   MediaActivityEntry,
   MediaCapabilities,
+  PiperStatus,
   StorageStatus,
   User,
 } from '../core/models';
@@ -35,6 +36,45 @@ const editor: User = {
   role: 'EDITOR',
   active: true,
   createdAt: NOW,
+};
+
+const reviewer: User = {
+  id: 'u-reviewer',
+  username: 'rita',
+  displayName: 'Rita Reviewer',
+  role: 'REVIEWER',
+  active: true,
+  createdAt: NOW,
+};
+
+const samplePiperStatus: PiperStatus = {
+  installed: true,
+  binaryPath: '/data/piper/piper',
+  arch: 'linux/amd64',
+  defaultVoiceId: 'de_DE-thorsten-high',
+  installing: false,
+  voices: [
+    {
+      id: 'de_DE-thorsten-high',
+      name: 'Thorsten (Hoch)',
+      language: 'de_DE',
+      gender: 'männlich',
+      quality: 'high',
+      description: 'Klare männliche Studio-Stimme für deutschsprachige Reels.',
+      installed: true,
+      sizeBytes: 66_000_000,
+    },
+    {
+      id: 'de_DE-eva_k-x_low',
+      name: 'Eva K.',
+      language: 'de_DE',
+      gender: 'weiblich',
+      quality: 'medium',
+      description: 'Natürliche weibliche Stimme.',
+      installed: false,
+      sizeBytes: 42_500_000,
+    },
+  ],
 };
 
 const sampleCaps: MediaCapabilities = {
@@ -194,6 +234,7 @@ async function setup(
     caps?: MediaCapabilities;
     storage?: StorageStatus;
     google?: GoogleOAuthStatus;
+    piper?: PiperStatus;
     servers?: MCPServerStatus[];
     logs?: MediaActivityEntry[];
     routes?: Record<string, Responder>;
@@ -219,6 +260,7 @@ async function setup(
         hasLoginPassword: false,
         hasCookieHeader: false,
       }),
+    'GET /api/media/tts/piper/status': () => jsonResponse(options.piper ?? samplePiperStatus),
     'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
     'GET /api/media/logs': () => jsonResponse({ items: options.logs ?? sampleLogs }),
     ...options.routes,
@@ -1262,5 +1304,169 @@ describe('MediaAiPage', () => {
     );
     expect(llmLink).toBeTruthy();
     expect(llmLink?.getAttribute('href')).toBe('/llm');
+  });
+
+  it('renders authType=none local provider without API-key disclosure or Kein Schlüssel badge', async () => {
+    const { el } = await setup({
+      caps: {
+        ffmpegAvailable: true,
+        mcpServers: [],
+        providers: [
+          {
+            id: 'piper',
+            displayName: 'Piper (Lokale KI-Stimme)',
+            enabled: true,
+            configured: true,
+            authType: 'none',
+            kinds: ['audio'],
+            models: ['de_DE-thorsten-high'],
+            supportsImageToVideo: false,
+            supportsVoices: true,
+            allowPrivate: false,
+          },
+        ],
+      },
+    });
+
+    const section = el.querySelector('section[aria-labelledby="media-providers-heading"]')!;
+    const text = section.textContent ?? '';
+    expect(text).toContain('Piper (Lokale KI-Stimme)');
+    expect(text).toContain('Lokal (kein API-Key nötig)');
+    expect(text).not.toContain('Kein Schlüssel');
+    expect(text).not.toContain('API-Schlüssel verwalten');
+    expect(el.querySelector('#provider-key-piper')).toBeNull();
+  });
+
+  it('renders Piper TTS status, installs selected voice as ADMIN, and previews audio with URL cleanup', async () => {
+    const createdUrls = ['blob:piper-preview-1', 'blob:piper-preview-2'];
+    let urlIdx = 0;
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      return createdUrls[urlIdx++] ?? 'blob:piper-preview-extra';
+    });
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    try {
+      const { fixture, el, requests, toast } = await setup({
+        routes: {
+          'POST /api/media/tts/piper/install': (req) => {
+            const body = JSON.parse(String(req.body)) as { voiceId?: string };
+            return jsonResponse({
+              ...samplePiperStatus,
+              installed: true,
+              voices: samplePiperStatus.voices.map((v) =>
+                v.id === body.voiceId ? { ...v, installed: true } : v,
+              ),
+            });
+          },
+          'POST /api/media/tts/piper/preview': () =>
+            new Response(new Uint8Array([0x52, 0x49, 0x46, 0x46]), {
+              status: 200,
+              headers: { 'Content-Type': 'audio/wav' },
+            }),
+          'POST /api/media/asset-1/voiceover': () =>
+            jsonResponse({
+              id: 'asset-1',
+              draftId: 'd1',
+              kind: 'video',
+              status: 'ready',
+              source: 'mux',
+              altText: 'Reel',
+              sizeBytes: 1024,
+              selected: true,
+              sortOrder: 0,
+              createdAt: NOW,
+              updatedAt: NOW,
+            }),
+        },
+      });
+      TestBed.inject(ApiClient).csrfToken.set('csrf-piper-token');
+
+      const section = el.querySelector('section[aria-labelledby="piper-tts-heading"]')!;
+      expect(section).not.toBeNull();
+      const text = section.textContent ?? '';
+      expect(text).toContain('Lokale deutsche KI-Stimme (Piper TTS)');
+      expect(text).toContain('Installiert');
+      expect(text).toContain('linux/amd64');
+      expect(text).toContain('Thorsten (Hoch)');
+
+      // Preview installed voice twice and verify previous object URL is revoked
+      findButton(section as HTMLElement, 'Hörprobe').click();
+      await settle(fixture);
+
+      const previewReq = requests.find(
+        (r) => r.method === 'POST' && r.url === '/api/media/tts/piper/preview',
+      );
+      expect(previewReq).toBeTruthy();
+      expect((previewReq?.headers as Record<string, string>)['X-CSRF-Token']).toBe(
+        'csrf-piper-token',
+      );
+      expect(JSON.parse(String(previewReq?.body))).toMatchObject({
+        voiceId: 'de_DE-thorsten-high',
+      });
+
+      const audio = section.querySelector('audio') as HTMLAudioElement | null;
+      expect(audio).not.toBeNull();
+      expect(audio?.controls).toBe(true);
+      expect(audio?.getAttribute('playsinline')).not.toBeNull();
+      expect(audio?.getAttribute('src')).toBe('blob:piper-preview-1');
+
+      findButton(section as HTMLElement, 'Hörprobe').click();
+      await settle(fixture);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:piper-preview-1');
+      expect(section.querySelector('audio')?.getAttribute('src')).toBe('blob:piper-preview-2');
+
+      // Select second voice and install it
+      const voiceSelect = section.querySelector('#piper-voice-select') as HTMLSelectElement;
+      voiceSelect.value = 'de_DE-eva_k-x_low';
+      voiceSelect.dispatchEvent(new Event('change'));
+      await settle(fixture);
+
+      findButton(section as HTMLElement, 'Stimme installieren').click();
+      await settle(fixture);
+      const installReq = requests.find(
+        (r) => r.method === 'POST' && r.url === '/api/media/tts/piper/install',
+      );
+      expect(installReq).toBeTruthy();
+      expect(JSON.parse(String(installReq?.body))).toEqual({ voiceId: 'de_DE-eva_k-x_low' });
+      expect(toast.success).toHaveBeenCalled();
+
+      // Verify addMediaVoiceover API helper
+      const api = TestBed.inject(Api);
+      const muxed = await api.addMediaVoiceover('asset-1', {
+        script: 'Hallo Welt',
+        voiceId: 'de_DE-thorsten-high',
+        provider: 'piper',
+      });
+      expect(muxed.id).toBe('asset-1');
+
+      // Unmount revokes active preview URL
+      fixture.destroy();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:piper-preview-2');
+      expect(createObjectURL).toHaveBeenCalledTimes(2);
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+    }
+  });
+
+  it('enforces Piper role guards and displays installing / not-installed badges', async () => {
+    const ed = await setup({
+      user: editor,
+      piper: { ...samplePiperStatus, installed: false, installing: true },
+    });
+    const edSection = ed.el.querySelector('section[aria-labelledby="piper-tts-heading"]')!;
+    expect(edSection.textContent).toContain('Installation läuft …');
+    expect(edSection.textContent).not.toContain('Stimme installieren');
+    expect(findButton(edSection as HTMLElement, 'Hörprobe').disabled).toBe(true);
+
+    TestBed.resetTestingModule();
+    const rev = await setup({
+      user: reviewer,
+      piper: { ...samplePiperStatus, installed: false, installing: false },
+    });
+    const revSection = rev.el.querySelector('section[aria-labelledby="piper-tts-heading"]')!;
+    expect(revSection.textContent).toContain('Nicht installiert');
+    expect(revSection.textContent).not.toContain('Stimme installieren');
+    expect(revSection.textContent).not.toContain('Hörprobe');
   });
 });

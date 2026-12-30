@@ -1322,4 +1322,78 @@ describe('StudioPage', () => {
       requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/style/presets/zenit-dark'),
     ).toBe(true);
   });
+
+  it('renders Piper provider label and saves reelAudioMode setting in Google Flow & Medien-Standards', async () => {
+    const settingsWithPiper: MediaSettingsResponse = {
+      ...sampleSettings,
+      config: {
+        ...currentConfig,
+        providers: {
+          gemini: { enabled: true },
+          elevenlabs: { enabled: false },
+          piper: { enabled: true },
+          custom: { enabled: false },
+        },
+        defaults: {
+          ...currentConfig.defaults,
+          reelAudioMode: 'ambient',
+        },
+      },
+    };
+
+    const { fixture, el, requests, toast } = await setup({
+      settings: settingsWithPiper,
+      routes: {
+        'PUT /api/media/settings': (req) => {
+          const body = JSON.parse(String(req.body)) as { config: MediaConfigDoc };
+          return jsonResponse({ version: 4, config: body.config });
+        },
+      },
+    });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+
+    const providerNames = [...el.querySelectorAll('.studio-provider-name')].map((n) =>
+      n.textContent?.trim(),
+    );
+    expect(providerNames).toEqual([
+      'Google Flow (Nano Banana & Veo)',
+      'ElevenLabs',
+      'Piper (Lokale KI-Stimme)',
+      'Custom / ComfyUI / Webhook',
+    ]);
+    expect(el.querySelector('#studio-prov-piper')?.textContent?.trim()).toBe(
+      'Piper (Lokale KI-Stimme)',
+    );
+
+    const select = el.querySelector('#cfg-reel-audio-mode') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.value).toBe('ambient');
+    expect([...select.options].map((o) => [o.value, o.textContent?.trim()])).toEqual([
+      ['voiceover', 'Mit deutscher Stimme (Voiceover)'],
+      ['silence', 'Stumm (ohne Störton)'],
+      ['ambient', 'Dezenter Hintergrundton'],
+    ]);
+
+    select.value = 'silence';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Ungespeicherte Änderungen');
+
+    findButton(el, 'Konfiguration speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find((r) => r.method === 'PUT' && r.url === '/api/media/settings');
+    expect(putReq).toBeTruthy();
+    const payload = JSON.parse(String(putReq?.body)) as { config: MediaConfigDoc };
+    expect(payload.config.defaults.reelAudioMode).toBe('silence');
+    expect(toast.success).toHaveBeenCalled();
+
+    TestBed.resetTestingModule();
+    const ed = await setup({ user: editor, settings: settingsWithPiper });
+    clickTab(ed.el, 'Optimal-Konfiguration');
+    await settle(ed.fixture);
+    expect((ed.el.querySelector('#cfg-reel-audio-mode') as HTMLSelectElement).disabled).toBe(true);
+  });
 });
