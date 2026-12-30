@@ -12,6 +12,29 @@ const CSRF = 'csrf-test-token';
 const NOW = '2026-12-07T09:00:00Z';
 const NEXT_SLOT = '2026-12-08T08:30:00Z';
 
+function tinySilentWavBytes(): Buffer {
+  const sampleRate = 22050;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const numSamples = 220;
+  const dataSize = numSamples * numChannels * (bitsPerSample / 8);
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(numChannels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28);
+  buf.writeUInt16LE(numChannels * (bitsPerSample / 8), 32);
+  buf.writeUInt16LE(bitsPerSample, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
 interface User {
   id: string;
   username: string;
@@ -237,6 +260,24 @@ export interface MockState {
   }[];
   mcpServerSecrets: Record<string, unknown>;
   ffmpegAvailable: boolean;
+  piperStatus: {
+    installed: boolean;
+    binaryPath?: string;
+    arch?: string;
+    defaultVoiceId: string;
+    voices: {
+      id: string;
+      name: string;
+      language: string;
+      gender: string;
+      quality: string;
+      description: string;
+      installed: boolean;
+      sizeBytes: number;
+    }[];
+    installing: boolean;
+    error?: string;
+  };
   storageStatus: {
     backend: 'local' | 's3' | 'hybrid';
     configured: boolean;
@@ -591,6 +632,8 @@ interface MockMediaConfigDoc {
     aspectRatios: Record<string, string>;
     audioEnabledByDefault: boolean;
     autoMuxAudioWithVideo: boolean;
+    reelAudioMode?: '' | 'voiceover' | 'silence' | 'ambient';
+    defaultVoiceId?: string;
     maxImageMB: number;
     maxVideoMB: number;
     maxAudioMB: number;
@@ -676,6 +719,13 @@ function optimalMediaConfig(): MockMediaConfigDoc {
         timeoutSeconds: 240,
         allowPrivate: false,
       },
+      piper: {
+        enabled: true,
+        defaultAudioModel: 'de_DE-thorsten-high',
+        defaultVoiceId: 'de_DE-thorsten-high',
+        timeoutSeconds: 120,
+        allowPrivate: false,
+      },
       custom: {
         enabled: false,
         baseUrl: '',
@@ -692,7 +742,7 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       image: ['gemini', 'antigravity', 'openai', 'openart'],
       video: ['gemini', 'openart', 'openai'],
       imageToVideo: ['openart', 'gemini'],
-      audioTts: ['elevenlabs', 'openai'],
+      audioTts: ['elevenlabs', 'openai', 'piper'],
       audioSfx: ['elevenlabs'],
       audioMusic: ['elevenlabs'],
     },
@@ -710,6 +760,8 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       },
       audioEnabledByDefault: false,
       autoMuxAudioWithVideo: false,
+      reelAudioMode: 'voiceover',
+      defaultVoiceId: 'de_DE-thorsten-high',
       maxImageMB: 16,
       maxVideoMB: 200,
       maxAudioMB: 32,
@@ -1164,6 +1216,27 @@ function initialState(options: MockOptions): MockState {
         supportsVoices: false,
         allowPrivate: false,
       },
+      {
+        id: 'piper',
+        displayName: 'Piper (Lokale KI-Stimme DE)',
+        enabled: true,
+        configured: true,
+        authType: 'none',
+        kinds: ['audio'],
+        models: {
+          audio: [
+            'de_DE-thorsten-high',
+            'de_DE-thorsten-medium',
+            'de_DE-thorsten_emotional-medium',
+            'de_DE-kerstin-low',
+          ],
+        },
+        aspectRatios: [],
+        maxDurationSeconds: 120,
+        supportsImageToVideo: false,
+        supportsVoices: true,
+        allowPrivate: false,
+      },
     ],
     mediaProviderKeys: { openai: 'mock-key', gemini: 'mock-key' },
     mcpServers: [
@@ -1196,6 +1269,55 @@ function initialState(options: MockOptions): MockState {
     ],
     mcpServerSecrets: { 'mcp-studio': { token: 'mock-token' } },
     ffmpegAvailable: false,
+    piperStatus: {
+      installed: true,
+      binaryPath: '/data/tools/piper/piper/piper',
+      arch: 'linux/amd64',
+      defaultVoiceId: 'de_DE-thorsten-high',
+      installing: false,
+      voices: [
+        {
+          id: 'de_DE-thorsten-high',
+          name: 'Thorsten — Studio-Qualität',
+          language: 'de',
+          gender: 'male',
+          quality: 'high',
+          description: 'Natürliche deutsche Studio-Stimme für Reels und Ankündigungen.',
+          installed: true,
+          sizeBytes: 113895201,
+        },
+        {
+          id: 'de_DE-thorsten-medium',
+          name: 'Thorsten — Schnell',
+          language: 'de',
+          gender: 'male',
+          quality: 'medium',
+          description: 'Kompakte, schnelle deutsche Stimme.',
+          installed: false,
+          sizeBytes: 63221984,
+        },
+        {
+          id: 'de_DE-thorsten_emotional-medium',
+          name: 'Thorsten — Dynamisch',
+          language: 'de',
+          gender: 'male',
+          quality: 'medium',
+          description: 'Ausdrucksstarke deutsche Stimme für dynamische Clips.',
+          installed: false,
+          sizeBytes: 76766131,
+        },
+        {
+          id: 'de_DE-kerstin-low',
+          name: 'Kerstin — Klar & kompakt',
+          language: 'de',
+          gender: 'female',
+          quality: 'low',
+          description: 'Klare weibliche deutsche Stimme mit geringem Ressourcenbedarf.',
+          installed: false,
+          sizeBytes: 63104526,
+        },
+      ],
+    },
     storageStatus: {
       backend: 'hybrid',
       configured: true,
@@ -3245,6 +3367,15 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       });
     }
     if ((m = path.match(/^\/media\/providers\/([^/]+)\/voices$/)) && method === 'GET') {
+      if (m[1] === 'piper') {
+        return json(route, {
+          voices: state.piperStatus.voices.map((v) => ({
+            id: v.id,
+            name: v.name,
+            language: v.language,
+          })),
+        });
+      }
       return json(route, {
         voices: [
           { id: 'alloy', name: 'Alloy', language: 'de-DE' },
@@ -3838,6 +3969,87 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       state.googleOAuthStatus.expiresAt = undefined;
       return noContent(route);
     }
+    // Piper local German TTS endpoints & per-video voiceover re-dub (kept before /media/:id catch-all).
+    if (key === 'GET /media/tts/piper/status') {
+      return json(route, state.piperStatus);
+    }
+    if (key === 'POST /media/tts/piper/install') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Piper-Stimmen installieren.');
+      }
+      const voiceId = String(b['voiceId'] ?? state.piperStatus.defaultVoiceId).trim();
+      state.piperStatus.installed = true;
+      state.piperStatus.installing = false;
+      state.piperStatus.error = undefined;
+      const targetVoice =
+        state.piperStatus.voices.find((v) => v.id === voiceId) ?? state.piperStatus.voices[0];
+      if (targetVoice) {
+        targetVoice.installed = true;
+      }
+      return json(route, state.piperStatus);
+    }
+    if (key === 'POST /media/tts/piper/preview') {
+      if (state.user.role === 'REVIEWER') {
+        return error(route, 403, 'forbidden', 'Keine Berechtigung für die Sprach-Hörprobe.');
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'audio/wav',
+        body: tinySilentWavBytes(),
+      });
+    }
+    if ((m = path.match(/^\/media\/([^/]+)\/voiceover$/)) && method === 'POST') {
+      if (state.user.role === 'REVIEWER') {
+        return error(route, 403, 'forbidden', 'Keine Berechtigung zum Vertonen von Videos.');
+      }
+      const sourceId = m[1];
+      const sourceAsset = state.media.find((a) => a.id === sourceId);
+      if (!sourceAsset) {
+        return error(route, 404, 'not_found', 'Video-Asset nicht gefunden.');
+      }
+      if (!state.ffmpegAvailable) {
+        return error(
+          route,
+          422,
+          'ffmpeg_unavailable',
+          'ffmpeg ist auf dem Server nicht verfügbar.',
+        );
+      }
+      const script =
+        String(b['script'] ?? '').trim() ||
+        'Schnellere Deployments ohne Stress – mit Zenit Hosting startest du in Sekunden.';
+      const voiceId = String(b['voiceId'] ?? state.piperStatus.defaultVoiceId).trim();
+      const provider = String(b['provider'] ?? 'piper').trim() || 'piper';
+      const id = nextId('media', 'media');
+      sourceAsset.selected = false;
+      const voicedAsset = {
+        id,
+        draftId: sourceAsset.draftId,
+        kind: 'video' as const,
+        status: 'ready' as const,
+        source: 'mux' as const,
+        provider,
+        model: voiceId,
+        altText: sourceAsset.altText || 'Reel mit deutschem Voiceover',
+        transcript: script,
+        aspectRatio: sourceAsset.aspectRatio ?? '9:16',
+        voiceId,
+        audioMode: 'tts' as const,
+        sourceAssetId: sourceAsset.id,
+        mimeType: 'video/mp4',
+        sizeBytes: 12288,
+        width: sourceAsset.width ?? 1080,
+        height: sourceAsset.height ?? 1920,
+        durationMs: sourceAsset.durationMs ?? 12000,
+        selected: true,
+        sortOrder: state.media.length,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(voicedAsset);
+      return json(route, voicedAsset, 201);
+    }
+
     // Catch-all single-segment /media/:id route kept after all specific /media/* routes.
     if ((m = path.match(/^\/media\/([^/]+)$/))) {
       const id = m[1];
