@@ -38,6 +38,8 @@ function emptyBreakdown(windowDays = 30, platform?: string) {
     generatedAt: '2026-12-07T09:00:00Z',
     byFormat: [],
     byPillar: [],
+    byPlatform: [],
+    byHashtag: [],
     heatmap: [],
     pipelineHealth: {
       totalPublications: 0,
@@ -85,6 +87,8 @@ test('Insights & Autopilot: filter window/platform, sort pillars, inspect heatma
   for (const heading of [
     'Reichweite & Engagement-Verlauf',
     'Format-Vergleich',
+    'Plattform-Vergleich',
+    'Top-Hashtags',
     'Pillar-Performance',
     'Wochentag × Uhrzeit-Heatmap (Europe/Berlin)',
     'Pipeline- & Produktions-Gesundheit',
@@ -96,22 +100,80 @@ test('Insights & Autopilot: filter window/platform, sort pillars, inspect heatma
   }
   await expect(page.getByText('Auto-Freigabe: Aus (Sicher)')).toBeVisible();
 
-  // Verify KPI overview and period-over-period deltas without NaN/Infinity.
+  // Verify KPI overview, data freshness, and period-over-period deltas without NaN/Infinity.
   const kpiSection = page.getByRole('region', { name: 'Kennzahlen-Übersicht' });
   await expect(kpiSection).toContainText('Reichweite');
   await expect(kpiSection).toContainText('Engagement-Rate');
   await expect(kpiSection).toContainText('Veröffentlichte Beiträge');
   await expect(kpiSection).toContainText('Top-Format');
   await expect(kpiSection).toContainText('ggü. Vorperiode');
+  await expect(kpiSection).toContainText('10 von 12 Beiträgen mit Kennzahlen');
+  await expect(kpiSection).toContainText('Letzter Abruf:');
   await expect(kpiSection).not.toContainText(/NaN|Infinity/);
 
-  // Verify Trend SVG and Heatmap grid.
+  // Verify Trend SVG, keyboard-focusable trend points, and Heatmap grid arrow navigation.
   await expect(
     page.getByRole('img', { name: /Tagesverlauf für Reichweite und Engagement-Rate/ }),
   ).toBeVisible();
-  await expect(
-    page.getByRole('grid', { name: 'Wochentag mal Uhrzeit Heatmap in Europe/Berlin' }),
-  ).toBeVisible();
+  const trendPoints = page.getByRole('group', {
+    name: 'Datenpunkte im Verlauf per Tastatur oder Klick prüfen',
+  });
+  const activePoint = trendPoints.locator('button[tabindex="0"]');
+  await activePoint.focus();
+  await expect(activePoint).toBeFocused();
+  const trendDetail = page.locator('.insights-trend-detail');
+  const initialTrendDetail = await trendDetail.textContent();
+  await page.keyboard.press('ArrowLeft');
+  await expect(trendDetail).not.toHaveText(initialTrendDetail ?? '');
+  await expect(trendPoints.locator('button[tabindex="0"]')).toBeFocused();
+
+  const heatmap = page.getByRole('grid', {
+    name: 'Wochentag mal Uhrzeit Heatmap in Europe/Berlin',
+  });
+  await expect(heatmap).toBeVisible();
+  const activeCell = heatmap.locator('[role="gridcell"][tabindex="0"]');
+  await activeCell.focus();
+  await expect(activeCell).toBeFocused();
+  const heatmapDetail = page.locator('.insights-heatmap-detail');
+  const detailBeforeRight = await heatmapDetail.textContent();
+  await page.keyboard.press('ArrowRight');
+  await expect(heatmapDetail).not.toHaveText(detailBeforeRight ?? '');
+  const detailBeforeDown = await heatmapDetail.textContent();
+  await page.keyboard.press('ArrowDown');
+  await expect(heatmapDetail).not.toHaveText(detailBeforeDown ?? '');
+
+  // Verify sortable Plattform-Vergleich table updates aria-sort and row order.
+  const platformTable = page.getByRole('table', {
+    name: /Performance nach Plattform im gewählten Zeitraum/,
+  });
+  await expect(platformTable).toContainText('Mastodon');
+  await expect(platformTable).toContainText('5/6 erfasst');
+  await expect(platformTable).toContainText('Bluesky');
+  await expect(platformTable).toContainText('4/4 erfasst');
+  const platformRateHeader = platformTable.getByRole('columnheader', {
+    name: /Median Engagement/,
+  });
+  await platformRateHeader.getByRole('button').click();
+  await expect(platformRateHeader).toHaveAttribute('aria-sort', 'descending');
+  await expect(platformTable.locator('tbody tr').first()).toContainText('Bluesky');
+  await platformRateHeader.getByRole('button').click();
+  await expect(platformRateHeader).toHaveAttribute('aria-sort', 'ascending');
+  await expect(platformTable.locator('tbody tr').first()).toContainText('Mastodon');
+
+  // Verify sortable Top-Hashtags table updates aria-sort and row order.
+  const hashtagTable = page.getByRole('table', {
+    name: /Häufigste und erfolgreichste Hashtags/,
+  });
+  await expect(hashtagTable).toContainText('#zenitcast');
+  await expect(hashtagTable).toContainText('#release');
+  await expect(hashtagTable).toContainText('#social');
+  const hashtagHeader = hashtagTable.getByRole('columnheader', { name: /Hashtag/ });
+  await hashtagHeader.getByRole('button').click();
+  await expect(hashtagHeader).toHaveAttribute('aria-sort', 'ascending');
+  await expect(hashtagTable.locator('tbody tr').first()).toContainText('#release');
+  await hashtagHeader.getByRole('button').click();
+  await expect(hashtagHeader).toHaveAttribute('aria-sort', 'descending');
+  await expect(hashtagTable.locator('tbody tr').first()).toContainText('#zenitcast');
 
   // Verify sortable Pillar table updates aria-sort.
   const pillarTable = page.getByRole('table', { name: /Sortierbare Performance-Übersicht/ });
@@ -120,6 +182,22 @@ test('Insights & Autopilot: filter window/platform, sort pillars, inspect heatma
   await expect(scoreHeader).toHaveAttribute('aria-sort', 'descending');
   await scoreHeader.getByRole('button').click();
   await expect(scoreHeader).toHaveAttribute('aria-sort', 'ascending');
+
+  // Trigger manual metrics sync as EDITOR and verify toast + reload.
+  let overviewReloadsAfterSync = 0;
+  await page.route('**/api/insights/overview**', async (route) => {
+    overviewReloadsAfterSync += 1;
+    await route.fallback();
+  });
+  await page.getByRole('button', { name: 'Kennzahlen synchronisieren' }).click();
+  await expect(
+    page
+      .locator('z-toast-outlet')
+      .getByText('Kennzahlen synchronisiert: 10 aktualisiert (12 geprüft).'),
+  ).toBeVisible();
+  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/insights/sync')).toBe(true);
+  await expect.poll(() => overviewReloadsAfterSync).toBeGreaterThanOrEqual(1);
+  await page.unroute('**/api/insights/overview**');
 
   // Verify Top/Flop ranking toggle and links.
   const rankingPanel = page.getByRole('table', { name: /Top-Beiträge/ });
@@ -189,8 +267,22 @@ test('Insights & Autopilot: REVIEWER sees read-only status without manual trigge
     page.getByText('Tagesbeitrag mit Bild erfolgreich als Entwurf erstellt.'),
   ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Täglichen Post jetzt erzeugen' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Kennzahlen synchronisieren' })).toHaveCount(0);
   await expect(page.getByLabel('Themen-Hinweis (optional)')).toHaveCount(0);
   await checkPage(page, 'Insights & Autopilot (Reviewer)');
+});
+
+test('Insights: fits 360x800 narrow mobile viewport without horizontal overflow or a11y errors', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, role: 'EDITOR' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/insights');
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights & Autopilot' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Plattform-Vergleich' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Top-Hashtags' })).toBeVisible();
+  await checkPage(page, 'Insights & Autopilot (360px)');
 });
 
 test('Insights: empty period state renders cleanly and expands to 90 days', async ({

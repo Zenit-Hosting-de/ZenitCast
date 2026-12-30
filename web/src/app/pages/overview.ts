@@ -30,7 +30,13 @@ import {
   platformName,
   statusOf,
 } from '../core/format';
-import { Dashboard, DiscordBotStatus, StorageStatus } from '../core/models';
+import {
+  Dashboard,
+  DiscordBotStatus,
+  FormatPerformance,
+  InsightsOverview,
+  StorageStatus,
+} from '../core/models';
 import { formatRelative } from '../core/relative-time';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
@@ -64,6 +70,11 @@ interface QuickAction {
   icon: string;
 }
 
+const rateFmt = new Intl.NumberFormat('de-DE', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
 function isAbortError(err: unknown): boolean {
   return (
     err !== null &&
@@ -78,6 +89,29 @@ function safeNumber(value: number | null | undefined): string {
     return '–';
   }
   return formatNumber(value);
+}
+
+function formatRateValue(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) {
+    return '–';
+  }
+  return `${rateFmt.format(rate * 100)}\u00a0%`;
+}
+
+function formatSignedDeltaPct(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null;
+  }
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${rateFmt.format(Math.abs(value))}\u00a0%`;
+}
+
+function formatSignedDeltaPp(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null;
+  }
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${rateFmt.format(Math.abs(value))}\u00a0Pp`;
 }
 
 function safeUrl(url: string | undefined): string | null {
@@ -332,6 +366,17 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         border-block-end: 0.0625rem solid var(--border);
       }
 
+      .overview-perf-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        min-width: 0;
+        padding: var(--space-3) var(--space-4);
+        border-block-start: 0.0625rem solid var(--border);
+      }
+
       @media (prefers-reduced-motion: reduce) {
         .overview-status-pill,
         .overview-quick-link {
@@ -485,6 +530,53 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
             />
           </z-metrics>
         </z-panel>
+
+        @if (insights(); as ov) {
+          <z-panel title="Performance (30 Tage)" headingLevel="2" flush>
+            <a zPanelActions zBtn="ghost" size="sm" routerLink="/insights">Insights öffnen</a>
+            @if (isEmptyInsights(ov)) {
+              <div class="app-panel-inset">
+                <p class="app-text z-muted">
+                  Noch keine veröffentlichten Beiträge in den letzten 30 Tagen.
+                  <a routerLink="/insights">Insights öffnen</a>
+                </p>
+              </div>
+            } @else {
+              <z-metrics>
+                <z-metric
+                  label="Reichweite"
+                  [value]="num(ov.current.reach)"
+                  [sub]="insightsReachSub(ov)"
+                />
+                <z-metric
+                  label="Engagement-Rate"
+                  [value]="formatRate(ov.current.engagementRate)"
+                  [sub]="insightsEngagementSub(ov)"
+                />
+                <z-metric
+                  label="Mit Kennzahlen"
+                  [value]="insightsCoverageValue(ov)"
+                  [unit]="'/ ' + num(ov.current.posts)"
+                  [sub]="insightsCoverageSub(ov)"
+                />
+                <z-metric
+                  label="Top-Format"
+                  [value]="ov.topFormat?.label || '–'"
+                  [sub]="insightsTopFormatSub(ov.topFormat)"
+                />
+              </z-metrics>
+              <div class="overview-perf-footer">
+                <span class="caption z-muted">
+                  {{ ov.lastMetricFetchedAt ? 'Letzter Abruf:' : 'Stand:' }}
+                  <app-time [value]="ov.lastMetricFetchedAt ?? ov.generatedAt" withDate />
+                </span>
+                @if (insightsCoverage(ov) === 0) {
+                  <z-badge status="info" dot>Noch keine Kennzahlen erfasst</z-badge>
+                }
+              </div>
+            }
+          </z-panel>
+        }
 
         <z-panel title="Schnellzugriff" headingLevel="2">
           <nav class="overview-quick-actions" aria-label="Schnellzugriff">
@@ -702,8 +794,26 @@ export class OverviewPage {
     },
   });
 
+  private readonly insightsRes = resource({
+    loader: async ({ abortSignal }): Promise<InsightsOverview | null> => {
+      try {
+        return await this.api.insightsOverview({ days: 30 }, abortSignal);
+      } catch (err) {
+        if (abortSignal.aborted || isAbortError(err)) {
+          throw err;
+        }
+        return null;
+      }
+    },
+  });
+
   /** The dashboard, or undefined while loading or after an error (value() throws then). */
   private readonly value = computed(() => resourceValue(this.data));
+
+  /** Non-fatal 30-day insights summary, or null when unavailable/forbidden. */
+  protected readonly insights = computed<InsightsOverview | null>(
+    () => resourceValue(this.insightsRes) ?? null,
+  );
 
   protected readonly failedCount = computed(() => {
     const n = this.value()?.failed;
@@ -855,8 +965,48 @@ export class OverviewPage {
   });
 
   protected readonly num = safeNumber;
+  protected readonly formatRate = formatRateValue;
   protected readonly platform = platformName;
   protected readonly safeUrl = safeUrl;
+  protected isEmptyInsights(ov: InsightsOverview): boolean {
+    const posts = ov.current?.posts;
+    return typeof posts === 'number' && Number.isFinite(posts) && posts <= 0;
+  }
+  protected insightsCoverage(ov: InsightsOverview): number | null {
+    const raw = ov.postsWithMetrics ?? ov.current?.postsWithMetrics;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+      return null;
+    }
+    return Math.trunc(raw);
+  }
+  protected insightsCoverageValue(ov: InsightsOverview): string {
+    const cov = this.insightsCoverage(ov);
+    return cov === null ? '–' : safeNumber(cov);
+  }
+  protected insightsCoverageSub(ov: InsightsOverview): string {
+    const cov = this.insightsCoverage(ov);
+    if (cov === 0) {
+      return 'Noch keine Messwerte';
+    }
+    return cov === null ? 'Abdeckung unbekannt' : 'Beiträge mit Messwerten';
+  }
+  protected insightsReachSub(ov: InsightsOverview): string {
+    const delta = formatSignedDeltaPct(ov.deltas?.reachPct);
+    return delta
+      ? `${delta} ggü. Vorperiode`
+      : `Impressionen: ${safeNumber(ov.current?.impressions)}`;
+  }
+  protected insightsEngagementSub(ov: InsightsOverview): string {
+    const delta = formatSignedDeltaPp(ov.deltas?.engagementRatePp);
+    const engagements = `${safeNumber(ov.current?.engagements)} Interaktionen`;
+    return delta ? `${delta} · ${engagements}` : engagements;
+  }
+  protected insightsTopFormatSub(fmt: FormatPerformance | undefined): string {
+    if (!fmt) {
+      return 'Noch keine Formatdaten';
+    }
+    return `Median ${formatRateValue(fmt.medianEngagementRate)} · n = ${safeNumber(fmt.posts)}`;
+  }
   protected refresh(): void {
     if (this.data.isLoading()) {
       return;
@@ -864,6 +1014,7 @@ export class OverviewPage {
     this.data.reload();
     this.discordBotRes.reload();
     this.storageRes.reload();
+    this.insightsRes.reload();
   }
   protected draftStatus(s: string) {
     return statusOf(DRAFT_STATUS, s);

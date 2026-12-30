@@ -80,3 +80,23 @@ test('navigation: unknown routes redirect to the overview', async ({ page, api }
   await expect(page.locator('app-loading')).toHaveCount(0);
   await checkPage(page, 'Übersicht nach Redirect');
 });
+
+test('overview: shows 30-day Performance panel at 360px and navigates to /insights', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, role: 'EDITOR' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
+
+  const perfHeading = page.getByRole('heading', { level: 2, name: 'Performance (30 Tage)' });
+  await expect(perfHeading).toBeVisible();
+  await expect(page.getByText('4:5 Feed-Post')).toBeVisible();
+  await expect(page.getByText('Letzter Abruf:')).toBeVisible();
+  await checkPage(page, 'Übersicht mit Performance-Kachel (360px)');
+
+  await page.getByRole('link', { name: 'Insights öffnen' }).click();
+  await expect(page).toHaveURL(/\/insights$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights & Autopilot' })).toBeVisible();
+});

@@ -2126,6 +2126,7 @@ function error(
 /** Installs the mock on the page and returns its live state for assertions. */
 export async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState> {
   const state = initialState(options);
+  let insightsLastSyncedAt = '2026-12-07T08:45:00Z';
   const seq = {
     account: state.accounts.length,
     source: state.sources.length,
@@ -4017,6 +4018,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const isDiscord = platformFilter === 'discord';
       const isMastodon = platformFilter === 'mastodon';
       const posts = isDiscord ? 1 : isMastodon ? 6 : 12;
+      const postsWithMetrics = isDiscord ? 1 : isMastodon ? 5 : 10;
       const reach = isDiscord ? 0 : isMastodon ? 14200 : 28400;
       const impressions = isDiscord ? 0 : isMastodon ? 18500 : 36900;
       const engagements = isDiscord ? 24 : isMastodon ? 980 : 2140;
@@ -4030,8 +4032,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         generatedAt: NOW,
         sampleSize: posts,
         lowSampleWarning: posts < 5,
+        postsWithMetrics,
+        lastMetricFetchedAt: insightsLastSyncedAt,
         current: {
           posts,
+          postsWithMetrics,
           reach,
           impressions,
           likes: isDiscord ? 16 : isMastodon ? 520 : 1120,
@@ -4113,6 +4118,50 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'GET /insights/breakdown') {
       const days = Number(url.searchParams.get('days') ?? 30);
       const platformFilter = url.searchParams.get('platform') || undefined;
+      const allPlatforms = [
+        {
+          platform: 'mastodon',
+          posts: 6,
+          postsWithMetrics: 5,
+          reach: 14200,
+          impressions: 18500,
+          engagements: 980,
+          avgScore: 86.2,
+          medianScore: 88.0,
+          avgEngagementRate: 0.069,
+          medianEngagementRate: 0.074,
+          avgReach: 2367,
+          medianReach: 2400,
+        },
+        {
+          platform: 'bluesky',
+          posts: 4,
+          postsWithMetrics: 4,
+          reach: 9800,
+          impressions: 12600,
+          engagements: 820,
+          avgScore: 84.8,
+          medianScore: 85.5,
+          avgEngagementRate: 0.084,
+          medianEngagementRate: 0.086,
+          avgReach: 2450,
+          medianReach: 2500,
+        },
+        {
+          platform: 'x',
+          posts: 2,
+          postsWithMetrics: 1,
+          reach: 4400,
+          impressions: 5800,
+          engagements: 340,
+          avgScore: 78.4,
+          medianScore: 79.0,
+          avgEngagementRate: 0.077,
+          medianEngagementRate: 0.077,
+          avgReach: 2200,
+          medianReach: 2200,
+        },
+      ];
       return json(route, {
         windowDays: days,
         platform: platformFilter,
@@ -4203,6 +4252,56 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             medianScore: 76.5,
             avgEngagementRate: 0.063,
             medianEngagementRate: 0.063,
+          },
+        ],
+        byPlatform: platformFilter
+          ? allPlatforms.filter((p) => p.platform === platformFilter)
+          : allPlatforms,
+        byHashtag: [
+          {
+            tag: 'zenitcast',
+            posts: 8,
+            postsWithMetrics: 7,
+            reach: 19600,
+            impressions: 25200,
+            engagements: 1540,
+            totalEngagements: 1540,
+            avgScore: 87.4,
+            medianScore: 88.5,
+            avgEngagementRate: 0.079,
+            medianEngagementRate: 0.082,
+            avgReach: 2450,
+            medianReach: 2500,
+          },
+          {
+            tag: 'release',
+            posts: 4,
+            postsWithMetrics: 4,
+            reach: 11400,
+            impressions: 14800,
+            engagements: 960,
+            totalEngagements: 960,
+            avgScore: 85.1,
+            medianScore: 86.0,
+            avgEngagementRate: 0.084,
+            medianEngagementRate: 0.085,
+            avgReach: 2850,
+            medianReach: 2900,
+          },
+          {
+            tag: 'social',
+            posts: 3,
+            postsWithMetrics: 2,
+            reach: 6200,
+            impressions: 8100,
+            engagements: 420,
+            totalEngagements: 420,
+            avgScore: 76.2,
+            medianScore: 77.0,
+            avgEngagementRate: 0.068,
+            medianEngagementRate: 0.069,
+            avgReach: 2067,
+            medianReach: 2100,
           },
         ],
         heatmap: [
@@ -4417,6 +4516,25 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           'Content-Disposition': `attachment; filename="insights-${days}d.csv"`,
         },
         body: csv,
+      });
+    }
+    if (key === 'POST /insights/sync') {
+      if (state.user.role === 'REVIEWER') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen Kennzahlen synchronisieren.',
+        );
+      }
+      insightsLastSyncedAt = '2026-12-07T09:05:00Z';
+      return json(route, {
+        checked: 12,
+        stored: 10,
+        skipped: 2,
+        errors: 0,
+        durationMs: 420,
+        syncedAt: insightsLastSyncedAt,
       });
     }
     if (key === 'GET /autopilot/status') {
