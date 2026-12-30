@@ -492,33 +492,60 @@ func (s *Service) executeLocked(
 		return run, err
 	}
 
+	var recentRuns []domain.AutopilotRun
+	recentLoaded := false
+	if s.store != nil {
+		if runs, lerr := s.store.ListAutopilotRuns(ctx, maxRunListLimit); lerr == nil {
+			recentRuns = runs
+			recentLoaded = true
+		} else {
+			s.logger.Warn("autopilot: failed to load recent runs", "run_id", run.ID, "err", lerr)
+		}
+	}
+
+	feedback := ComputeFeedbackSignals(report, cfg.Pillars, recentRuns)
+	s.logger.Info("autopilot: feedback evaluated",
+		"run_id", run.ID,
+		"active", feedback.Active,
+		"sample_size", feedback.SampleSize,
+		"reason", feedback.Reason,
+		"format_mix_capped", feedback.FormatMixCapped,
+		"preferred_format_override", feedback.PreferredFormatOverride,
+		"starved_pillars", feedback.StarvedPillars,
+	)
+
 	// Daily Reel + Post pairing when maxPostsPerDay >= 2 and no explicit
 	// mediaKind was forced: guarantee one 10-15s video Reel and one 4:5 image
 	// Post each day.
 	forcedDailyKind := ""
-	if cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && s.store != nil {
-		if runs, lerr := s.store.ListAutopilotRuns(ctx, maxRunListLimit); lerr == nil {
-			todayVideo, todayImage := 0, 0
-			for _, r := range runs {
-				if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
-					continue
-				}
-				switch strings.ToLower(strings.TrimSpace(r.SelectedMediaKind)) {
-				case "video":
-					todayVideo++
-				case "image":
-					todayImage++
-				}
+	if cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && recentLoaded {
+		todayVideo, todayImage := 0, 0
+		for _, r := range recentRuns {
+			if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
+				continue
 			}
-			if todayVideo == 0 {
-				forcedDailyKind = "video"
-			} else if todayImage == 0 {
-				forcedDailyKind = "image"
+			switch strings.ToLower(strings.TrimSpace(r.SelectedMediaKind)) {
+			case "video":
+				todayVideo++
+			case "image":
+				todayImage++
 			}
+		}
+		if todayVideo == 0 {
+			forcedDailyKind = "video"
+		} else if todayImage == 0 {
+			forcedDailyKind = "image"
 		}
 	}
 
-	pillar, perr := s.choosePillarForKind(ctx, cfg, req.PillarID, forcedDailyKind)
+	pillarPreferredKind := forcedDailyKind
+	if pillarPreferredKind == "" && strings.TrimSpace(req.MediaKind) == "" &&
+		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
+		feedback.FormatMixCapped && feedback.PreferredFormatOverride != "" {
+		pillarPreferredKind = feedback.PreferredFormatOverride
+	}
+
+	pillar, perr := s.choosePillarForKind(ctx, cfg, req.PillarID, pillarPreferredKind, recentRuns, feedback)
 	if perr != nil {
 		finish(domain.AutopilotRunFailed, "Säulenauswahl fehlgeschlagen", perr.Error())
 		return run, perr
@@ -527,6 +554,10 @@ func (s *Service) executeLocked(
 	preferred := cfg.PreferredMediaKind
 	if forcedDailyKind != "" {
 		preferred = forcedDailyKind
+	} else if strings.TrimSpace(req.MediaKind) == "" &&
+		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
+		feedback.FormatMixCapped && feedback.PreferredFormatOverride != "" {
+		preferred = feedback.PreferredFormatOverride
 	} else if pillar != nil && strings.TrimSpace(req.MediaKind) == "" {
 		if pmk := strings.ToLower(strings.TrimSpace(pillar.PreferredMediaKind)); pmk == "image" || pmk == "video" {
 			preferred = pmk
@@ -698,6 +729,9 @@ func (s *Service) executeLocked(
 	}
 	if len(run.MediaAssetIDs) > 0 {
 		summary = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", summary, len(run.MediaAssetIDs))
+	}
+	if note := formatFeedbackSummaryNote(feedback); note != "" {
+		summary = fmt.Sprintf("%s; %s", summary, note)
 	}
 	if len(warnings) > 0 {
 		summary = fmt.Sprintf("%s; Hinweise: %s", summary, strings.Join(warnings, "; "))

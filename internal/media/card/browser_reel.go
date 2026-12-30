@@ -178,6 +178,7 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	encCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
+	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
@@ -189,10 +190,28 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		return ReelResult{}, fmt.Errorf("card: start ffmpeg browser reel encoder: %w", err)
 	}
 
+	// Ensure ffmpeg is always terminated and reaped on any early return or panic
+	// so no zombie processes or blocked goroutines remain.
+	waited := false
+	defer func() {
+		if !waited {
+			_ = stdin.Close()
+			cancel()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+			waited = true
+		}
+	}()
+
 	frameBuf := make([]byte, reelWidth*reelHeight*4)
 	renderBuf := image.NewRGBA(image.Rect(0, 0, reelWidth, reelHeight))
 
 	writeBuf := func(pix []byte) error {
+		if err := encCtx.Err(); err != nil {
+			return err
+		}
 		_, werr := stdin.Write(pix)
 		return werr
 	}
@@ -205,6 +224,15 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		maxOffY  int
 		firstPix *image.RGBA
 		lastPix  *image.RGBA
+	}
+	releasePrepared := func(ps *preparedScreen) {
+		if ps == nil {
+			return
+		}
+		ps.base = nil
+		ps.scaled = nil
+		ps.firstPix = nil
+		ps.lastPix = nil
 	}
 	prepare := func(idx int, sc BrowserReelScreen) *preparedScreen {
 		base := newReelCanvas(p, accent, spec.BackgroundImage)
@@ -233,7 +261,23 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	}
 
 	var writeErr error
-	prevScreen := prepare(0, validScreens[0])
+	var prevScreen *preparedScreen
+	defer func() {
+		releasePrepared(prevScreen)
+		prevScreen = nil
+		hookCanvas = nil
+		outroCanvas = nil
+		frameBuf = nil
+		renderBuf = nil
+		vpCornerMask = nil
+	}()
+
+	if err := encCtx.Err(); err != nil {
+		writeErr = err
+	} else {
+		prevScreen = prepare(0, validScreens[0])
+		validScreens[0].Image = nil
+	}
 
 	// 1. Hook hold (with smooth 30fps top progress bar) + slideLeft into Screen 1
 	hookHold := max(1, hookFrames-fadeFrames)
@@ -253,9 +297,16 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	// vignette, animated scroll pill, and continuous progress bar.
 	for i := 0; i < len(validScreens) && writeErr == nil; i++ {
 		ps := prevScreen
+		prevScreen = nil
 		var nextPS *preparedScreen
 		if i < len(validScreens)-1 {
+			if err := encCtx.Err(); err != nil {
+				releasePrepared(ps)
+				writeErr = err
+				break
+			}
 			nextPS = prepare(i+1, validScreens[i+1])
+			validScreens[i+1].Image = nil
 		}
 
 		innerFrames := max(1, screenFrames-2*fadeFrames)
@@ -305,6 +356,11 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 			writeErr = writeBuf(renderBuf.Pix)
 		}
 
+		// Release intermediate buffers before transition; only lastPix is needed now.
+		ps.base = nil
+		ps.scaled = nil
+		ps.firstPix = nil
+
 		// Transition to next screen or Outro.
 		if nextPS != nil {
 			for f := 0; f < fadeFrames && writeErr == nil; f++ {
@@ -319,8 +375,11 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 				writeErr = writeBuf(frameBuf)
 			}
 		}
+		releasePrepared(ps)
 		prevScreen = nextPS
 	}
+	releasePrepared(prevScreen)
+	prevScreen = nil
 
 	// 3. Outro hold (with smooth 30fps top progress bar).
 	outroHold := max(1, outroFrames-fadeFrames)
@@ -329,9 +388,26 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		drawReelProgressBarSmooth(renderBuf, m, p, accent, totalScenes-1, totalScenes, float64(f+1)/float64(outroHold))
 		writeErr = writeBuf(renderBuf.Pix)
 	}
+
+	// Free all large frame buffers before waiting/reading the encoded MP4.
+	outroCanvas = nil
+	frameBuf = nil
+	renderBuf = nil
+	vpCornerMask = nil
+
 	_ = stdin.Close()
+	if writeErr != nil && encCtx.Err() != nil {
+		cancel()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
 
 	waitErr := cmd.Wait()
+	waited = true
+	if ctx.Err() != nil {
+		return ReelResult{}, ctx.Err()
+	}
 	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 400 {

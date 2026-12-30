@@ -1494,3 +1494,97 @@ func TestAutopilotDailyReelAndPostPair(t *testing.T) {
 		t.Fatalf("expected still 2 runs on same day, got %d", st.count())
 	}
 }
+
+func TestAutopilotFeedbackLoopFormatMixCapAndSummary(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 30, 12, 0)
+	st := &memRunStore{}
+	// Seed 8 completed video runs + 2 completed image runs (80% video > 70% cap).
+	for i := 0; i < 8; i++ {
+		st.runs = append(st.runs, domain.AutopilotRun{
+			ID:                uuid.New(),
+			RunDate:           "2026-12-20",
+			Trigger:           domain.AutopilotTriggerSchedule,
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "video",
+			Summary:           "Säule: Video Reels. Reel erstellt",
+			StartedAt:         now.Add(-time.Duration(20-i) * time.Hour),
+		})
+	}
+	for i := 0; i < 2; i++ {
+		st.runs = append(st.runs, domain.AutopilotRun{
+			ID:                uuid.New(),
+			RunDate:           "2026-12-21",
+			Trigger:           domain.AutopilotTriggerSchedule,
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "image",
+			Summary:           "Säule: Bild Updates. Post erstellt",
+			StartedAt:         now.Add(-time.Duration(10-i) * time.Hour),
+		})
+	}
+
+	insights := &fakeInsights{
+		report: domain.PostInsightsReport{
+			WindowDays: 60,
+			TotalPosts: 14,
+			AvgScore:   50,
+			ByMediaKind: []domain.MediaKindPerformance{
+				{MediaKind: "video", Posts: 8, AvgScore: 95}, // top performer, but capped by 70% mix limit!
+				{MediaKind: "image", Posts: 6, AvgScore: 40},
+			},
+		},
+	}
+	planner := &fakePlanner{
+		result: PlanResult{
+			IdeaID:   uuid.New(),
+			PostID:   uuid.New(),
+			DraftIDs: []uuid.UUID{uuid.New()},
+			Summary:  "Tagesbeitrag",
+		},
+	}
+	media := &fakeMedia{assets: []uuid.UUID{uuid.New()}}
+
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				DailyTime:          "09:00",
+				Timezone:           "Europe/Berlin",
+				MaxPostsPerDay:     1,
+				PreferredMediaKind: "auto",
+				Pillars: []brand.ContentPillar{
+					{ID: "reels", Name: "Video Reels", PreferredMediaKind: "video", CadenceWeight: 2, Enabled: boolPtr(true)},
+					{ID: "bilder", Name: "Bild Updates", PreferredMediaKind: "image", CadenceWeight: 2, Enabled: boolPtr(true)},
+				},
+			}
+		},
+		Store:    st,
+		Insights: insights,
+		Planner:  planner,
+		Media:    media,
+		Logger:   logger,
+		Now:      func() time.Time { return now },
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{Force: true}, "tester")
+	if err != nil {
+		t.Fatalf("RunNow failed: %v", err)
+	}
+	if run.SelectedMediaKind != "image" {
+		t.Fatalf("expected FormatMixCapped to rotate video -> image, got %q", run.SelectedMediaKind)
+	}
+	if media.lastKind != domain.MediaKindImage {
+		t.Fatalf("expected media kind image, got %q", media.lastKind)
+	}
+	if !strings.Contains(run.Summary, "Feedback aktiv") {
+		t.Fatalf("expected active feedback note in summary, got %q", run.Summary)
+	}
+	if !strings.Contains(run.Summary, "Format-Mix-Cap") {
+		t.Fatalf("expected Format-Mix-Cap note in summary, got %q", run.Summary)
+	}
+	if !strings.Contains(logBuf.String(), "autopilot: feedback evaluated") {
+		t.Fatalf("expected feedback evaluated log line, got %q", logBuf.String())
+	}
+}
