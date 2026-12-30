@@ -1,7 +1,6 @@
 package card
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -147,40 +145,14 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	}
 	outPath := filepath.Join(tmpDir, "reel.mp4")
 
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "rawvideo",
-		"-pix_fmt", "rgba",
-		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
-		"-r", strconv.Itoa(reelFPS),
-		"-i", "pipe:0",
-		"-i", audioPath,
-		"-map", "0:v:0",
-		"-map", "1:a:0",
-		"-c:v", "libx264",
-		"-preset", "veryfast",
-		"-crf", "22",
-		"-profile:v", "high",
-		"-level", "4.0",
-		"-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(reelFPS),
-		"-threads", "1",
-		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2",
-		"-c:a", "aac",
-		"-b:a", "128k",
-		"-ar", "48000",
-		"-ac", "2",
-		"-movflags", "+faststart",
-		"-shortest",
-		outPath,
-	}
+	args := reelFFmpegArgs(audioPath, outPath)
 
 	encCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
 	cmd.WaitDelay = 5 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := newBoundedStderrBuffer(maxReelStderrBytes)
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ReelResult{}, fmt.Errorf("card: ffmpeg stdin pipe: %w", err)
@@ -409,10 +381,7 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		return ReelResult{}, ctx.Err()
 	}
 	if waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 400 {
-			msg = msg[:400]
-		}
+		msg := truncateRunes(strings.TrimSpace(stderr.String()), 400)
 		return ReelResult{}, fmt.Errorf("card: ffmpeg browser reel encode failed: %w (%s)", waitErr, msg)
 	}
 	if writeErr != nil {

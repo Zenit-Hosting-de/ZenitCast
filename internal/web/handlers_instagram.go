@@ -831,16 +831,18 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", publicMediaCacheControl)
 
-	var modTime time.Time
-	if fi != nil {
+	sha := strings.TrimSpace(asset.SHA256)
+	modTime := asset.UpdatedAt
+	if fi != nil && !fi.ModTime().IsZero() {
 		modTime = fi.ModTime()
-	} else {
-		modTime = asset.UpdatedAt
 	}
 
 	if format == "jpeg" {
 		switch baseMIME {
 		case "image/png", "image/gif", "image/webp":
+			if sha != "" {
+				w.Header().Set("ETag", `"`+sha+`-jpeg"`)
+			}
 			if r.Method == http.MethodHead {
 				w.Header().Set("Content-Type", "image/jpeg")
 				w.WriteHeader(http.StatusOK)
@@ -864,6 +866,9 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(data)
 			return
 		case "image/jpeg":
+			if sha != "" {
+				w.Header().Set("ETag", `"`+sha+`"`)
+			}
 			w.Header().Set("Content-Type", "image/jpeg")
 			http.ServeContent(w, r, filepath.Base(asset.ID.String()+".jpg"), modTime, rs)
 			return
@@ -873,6 +878,9 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if sha != "" {
+		w.Header().Set("ETag", `"`+sha+`"`)
+	}
 	w.Header().Set("Content-Type", baseMIME)
 	ext := media.ExtensionForMIME(baseMIME)
 	http.ServeContent(w, r, filepath.Base(asset.ID.String()+ext), modTime, rs)

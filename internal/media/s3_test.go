@@ -13,9 +13,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -161,6 +163,33 @@ func (f *fakeS3Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("ETag", `"`+obj.etag+`"`)
 		w.Header().Set("Last-Modified", obj.modTime.UTC().Format(http.TimeFormat))
+		if rng := strings.TrimSpace(r.Header.Get("Range")); strings.HasPrefix(rng, "bytes=") {
+			spec := strings.TrimPrefix(rng, "bytes=")
+			parts := strings.SplitN(spec, "-", 2)
+			if len(parts) == 2 {
+				start, sErr := strconv.ParseInt(parts[0], 10, 64)
+				total := int64(len(obj.data))
+				end := total - 1
+				var eErr error
+				if parts[1] != "" {
+					end, eErr = strconv.ParseInt(parts[1], 10, 64)
+				}
+				if sErr != nil || eErr != nil || start < 0 || start >= total || end < start {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				if end >= total {
+					end = total - 1
+				}
+				slice := obj.data[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(slice)
+				return
+			}
+		}
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(obj.data)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(obj.data)
@@ -883,5 +912,276 @@ func TestHybridStorageDeleteOlderThanPreservesLiveMirrorsAndSkipsSweepOnS3Error(
 	}
 	if _, err := os.Stat(orphanLocalPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected local-only orphan swept, got %v", err)
+	}
+}
+
+func makeSyntheticLargeMP4(size int) []byte {
+	// Minimal valid ftyp ISO BMFF header followed by mdat box payload.
+	if size < 32 {
+		size = 32
+	}
+	buf := make([]byte, size)
+	// ftyp box (20 bytes)
+	binary.BigEndian.PutUint32(buf[0:4], 20)
+	copy(buf[4:8], "ftyp")
+	copy(buf[8:12], "isom")
+	binary.BigEndian.PutUint32(buf[12:16], 0x200)
+	copy(buf[16:20], "mp41")
+	// mdat box covering remainder
+	binary.BigEndian.PutUint32(buf[20:24], uint32(size-20))
+	copy(buf[24:28], "mdat")
+	for i := 28; i < size; i += 1024 {
+		buf[i] = byte(i % 251)
+	}
+	return buf
+}
+
+func TestHybridStorageCachesLargeVideoAbove4MiBAndCoalesces(t *testing.T) {
+	ctx := context.Background()
+	fs := newFakeS3Server(t, "hybrid-video-bucket", true, "")
+	s3Store, err := NewS3Storage(S3Config{
+		Endpoint:  fs.server.URL,
+		Region:    "eu-central-1",
+		Bucket:    "hybrid-video-bucket",
+		Prefix:    "media",
+		PathStyle: true,
+		Credentials: S3Credentials{
+			AccessKeyID:     "AKIAVID",
+			SecretAccessKey: "SECRETVID",
+		},
+		HTTPClient: fs.server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localStore, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hybrid := NewHybridStorage(s3Store, localStore)
+
+	// 4.5 MiB synthetic MP4 (> s3MemoryOpenThreshold = 4 MiB).
+	largeMP4 := makeSyntheticLargeMP4(s3MemoryOpenThreshold + (512 << 10))
+	key := "drafts/large-reel.mp4"
+	if _, err := s3Store.Put(ctx, key, domain.MediaKindVideo, largeMP4); err != nil {
+		t.Fatalf("S3 Put large mp4: %v", err)
+	}
+
+	// Count S3 GET requests before first Open.
+	countGETs := func() int {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		n := 0
+		for _, r := range fs.requests {
+			if r.Method == http.MethodGet {
+				n++
+			}
+		}
+		return n
+	}
+
+	// First Hybrid Open: cache miss -> streams from S3 and populates local cache.
+	rc1, fi1, err := hybrid.Open(ctx, key)
+	if err != nil {
+		t.Fatalf("Hybrid Open #1: %v", err)
+	}
+	if fi1.Size() != int64(len(largeMP4)) {
+		_ = rc1.Close()
+		t.Fatalf("Open #1 size = %d, want %d", fi1.Size(), len(largeMP4))
+	}
+	head2 := make([]byte, 2)
+	if _, err := io.ReadFull(rc1, head2); err != nil || !bytes.Equal(head2, largeMP4[:2]) {
+		_ = rc1.Close()
+		t.Fatalf("Open #1 head2 mismatch: err=%v got=%x", err, head2)
+	}
+	_ = rc1.Close()
+
+	if gets := countGETs(); gets != 1 {
+		t.Fatalf("expected 1 S3 GET after first Open, got %d", gets)
+	}
+
+	// Local mirror must now exist on disk.
+	localPath, err := localStore.Path(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(localPath); err != nil || st.Size() != int64(len(largeMP4)) {
+		t.Fatalf("expected cached local file of %d bytes, stat=%v err=%v", len(largeMP4), st, err)
+	}
+
+	// Second Hybrid Open (simulating subsequent Range request): served from local cache, 0 extra S3 GETs.
+	rc2, fi2, err := hybrid.Open(ctx, key)
+	if err != nil {
+		t.Fatalf("Hybrid Open #2: %v", err)
+	}
+	if _, err := rc2.Seek(int64(len(largeMP4)-16), io.SeekStart); err != nil {
+		_ = rc2.Close()
+		t.Fatal(err)
+	}
+	tail16 := make([]byte, 16)
+	if _, err := io.ReadFull(rc2, tail16); err != nil || !bytes.Equal(tail16, largeMP4[len(largeMP4)-16:]) {
+		_ = rc2.Close()
+		t.Fatalf("Open #2 tail mismatch: err=%v", err)
+	}
+	_ = rc2.Close()
+	if fi2.Size() != int64(len(largeMP4)) {
+		t.Fatalf("Open #2 size = %d, want %d", fi2.Size(), len(largeMP4))
+	}
+	if gets := countGETs(); gets != 1 {
+		t.Fatalf("expected still 1 S3 GET after cached Open #2, got %d", gets)
+	}
+}
+
+func TestS3StorageOpenRange(t *testing.T) {
+	ctx := context.Background()
+	fs := newFakeS3Server(t, "range-bucket", true, "")
+	s3Store, err := NewS3Storage(S3Config{
+		Endpoint:  fs.server.URL,
+		Region:    "eu-central-1",
+		Bucket:    "range-bucket",
+		PathStyle: true,
+		Credentials: S3Credentials{
+			AccessKeyID:     "AKIARNG",
+			SecretAccessKey: "SECRETRNG",
+		},
+		HTTPClient: fs.server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mp4 := makeSyntheticLargeMP4(128)
+	if _, err := s3Store.Put(ctx, "vid/clip.mp4", domain.MediaKindVideo, mp4); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	rc, info, err := s3Store.OpenRange(ctx, "vid/clip.mp4", 4, 11)
+	if err != nil {
+		t.Fatalf("OpenRange: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(got) != "ftypisom" || info.Size != 8 {
+		t.Fatalf("OpenRange got %q (size=%d), want %q (size=8)", string(got), info.Size, "ftypisom")
+	}
+
+	// Out-of-bounds range -> ErrInvalidMedia.
+	if _, _, err := s3Store.OpenRange(ctx, "vid/clip.mp4", 500, 600); !errors.Is(err, ErrInvalidMedia) {
+		t.Fatalf("OpenRange out-of-bounds err = %v, want ErrInvalidMedia", err)
+	}
+	// Negative start -> ErrInvalidMedia.
+	if _, _, err := s3Store.OpenRange(ctx, "vid/clip.mp4", -1, 10); !errors.Is(err, ErrInvalidMedia) {
+		t.Fatalf("OpenRange negative start err = %v, want ErrInvalidMedia", err)
+	}
+	// Missing key -> os.ErrNotExist.
+	if _, _, err := s3Store.OpenRange(ctx, "vid/missing.mp4", 0, 1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenRange missing err = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestMuxFFmpegArgsAndFaststart(t *testing.T) {
+	args := muxFFmpegArgs("/tmp/v.mp4", "/tmp/a.wav", "/tmp/out.mp4")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-map 0:v:0",
+		"-map 1:a:0",
+		"-c:v copy",
+		"-c:a aac",
+		"-profile:a aac_low",
+		"-b:a 128k",
+		"-ar 48000",
+		"-ac 2",
+		"-movflags +faststart",
+		"-shortest",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("muxFFmpegArgs missing %q in %q", want, joined)
+		}
+	}
+
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+
+	tmp := t.TempDir()
+	vidPath := filepath.Join(tmp, "video.mp4")
+	audPath := filepath.Join(tmp, "audio.wav")
+	outPath := filepath.Join(tmp, "muxed.mp4")
+
+	// Generate a 1s synthetic H.264 MP4 (with an existing audio stream) and a separate 1s WAV.
+	if out, err := exec.Command(ffmpegBin,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=160x160:d=1:r=15",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=44100",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ar", "44100", "-ac", "1",
+		vidPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("create synthetic video: %v (%s)", err, out)
+	}
+	if out, err := exec.Command(ffmpegBin,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "sine=frequency=880:duration=1:sample_rate=48000",
+		"-ac", "2",
+		audPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("create synthetic audio: %v (%s)", err, out)
+	}
+
+	muxer := NewMuxer()
+	if err := muxer.Mux(context.Background(), vidPath, audPath, outPath); err != nil {
+		t.Fatalf("Muxer.Mux: %v", err)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read mux output: %v", err)
+	}
+
+	// Verify +faststart placed moov box before mdat box at MP4 top level.
+	moovOff, mdatOff := -1, -1
+	for off := 0; off+8 <= len(data); {
+		sz := int(binary.BigEndian.Uint32(data[off : off+4]))
+		boxType := string(data[off+4 : off+8])
+		if sz == 1 && off+16 <= len(data) {
+			sz = int(binary.BigEndian.Uint64(data[off+8 : off+16]))
+		} else if sz == 0 {
+			sz = len(data) - off
+		}
+		if sz < 8 || off+sz > len(data) {
+			break
+		}
+		if boxType == "moov" && moovOff < 0 {
+			moovOff = off
+		}
+		if boxType == "mdat" && mdatOff < 0 {
+			mdatOff = off
+		}
+		off += sz
+	}
+	if moovOff < 0 || mdatOff < 0 || moovOff >= mdatOff {
+		t.Fatalf("expected moov before mdat (+faststart), got moov=%d mdat=%d", moovOff, mdatOff)
+	}
+
+	if ffprobeBin, err := exec.LookPath("ffprobe"); err == nil {
+		probeOut, err := exec.Command(ffprobeBin,
+			"-v", "error",
+			"-select_streams", "a:0",
+			"-show_entries", "stream=codec_name,sample_rate,channels",
+			"-of", "default=noprint_wrappers=1",
+			outPath,
+		).Output()
+		if err != nil {
+			t.Fatalf("ffprobe muxed audio: %v", err)
+		}
+		info := string(probeOut)
+		for _, want := range []string{"codec_name=aac", "sample_rate=48000", "channels=2"} {
+			if !strings.Contains(info, want) {
+				t.Errorf("ffprobe muxed audio missing %q in:\n%s", want, info)
+			}
+		}
 	}
 }

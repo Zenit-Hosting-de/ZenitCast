@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/draw"
 	_ "image/png"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -219,17 +220,27 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 			urlCancel()
 		}
 		if err != nil {
-			// If a single URL hit its per-URL budget while the overall capture
-			// still has time left and additional URLs remain, stop loading and
-			// continue so one slow page does not starve subsequent screens.
 			isTimeout := errors.Is(err, ErrCaptureTimeout) || errors.Is(err, context.DeadlineExceeded)
-			if isTimeout && capCtx.Err() == nil && len(urls) > 1 {
-				stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = client.call(stopCtx, ic.sessionID, "Page.stopLoading", nil, nil)
-				stopCancel()
-				lastTimeoutErr = err
-				lastTimeoutTarget = targetLabel
-				continue
+			if isTimeout {
+				// Preserve already-captured screens if the overall capture
+				// deadline expired while working on a subsequent URL.
+				if capCtx.Err() != nil {
+					if len(screens) > 0 && errors.Is(capCtx.Err(), context.DeadlineExceeded) {
+						break
+					}
+					return CaptureResult{}, formatCaptureError(err, targetLabel, req.Auth)
+				}
+				// If a single URL hit its per-URL budget while the overall capture
+				// still has time left and additional URLs remain, stop loading and
+				// continue so one slow page does not starve subsequent screens.
+				if len(urls) > 1 {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = client.call(stopCtx, ic.sessionID, "Page.stopLoading", nil, nil)
+					stopCancel()
+					lastTimeoutErr = err
+					lastTimeoutTarget = targetLabel
+					continue
+				}
 			}
 			return CaptureResult{}, formatCaptureError(err, targetLabel, req.Auth)
 		}
@@ -302,13 +313,7 @@ func captureSingleURL(
 		title: document.title || ''
 	})`, &dims)
 
-	clipH := float64(vh)
-	if dims.ScrollHeight > clipH {
-		clipH = dims.ScrollHeight
-	}
-	if clipH > float64(maxScroll) {
-		clipH = float64(maxScroll)
-	}
+	clipH := clampClipHeight(vh, vw, dims.ScrollHeight, maxScroll, dsf)
 
 	var shotRes struct {
 		Data string `json:"data"`
@@ -358,6 +363,54 @@ func captureSingleURL(
 		Image:            rgba,
 		ViewportHeightPx: int(float64(vh) * dsf),
 	}, nil
+}
+
+// clampClipHeight bounds the CSS capture height so the resulting Retina PNG
+// stays within both maxScroll and MaxCapturedImageDim/MaxCapturedPixels before
+// requesting Page.captureScreenshot from Chrome.
+func clampClipHeight(vh, vw int, scrollHeight float64, maxScroll int, dsf float64) float64 {
+	maxClipH := float64(maxScroll)
+	if dsf > 0 {
+		if dimCap := math.Floor(float64(MaxCapturedImageDim) / dsf); dimCap > 0 && dimCap < maxClipH {
+			maxClipH = dimCap
+		}
+		if pxW := float64(vw) * dsf; pxW > 0 {
+			if pixCap := math.Floor(float64(MaxCapturedPixels) / (pxW * dsf)); pixCap > 0 && pixCap < maxClipH {
+				maxClipH = pixCap
+			}
+		}
+	}
+	clipH := float64(vh)
+	if scrollHeight > clipH {
+		clipH = scrollHeight
+	}
+	if clipH > maxClipH {
+		clipH = maxClipH
+	}
+	if clipH < 1 {
+		clipH = 1
+	}
+	return clipH
+}
+
+// computeNavWait couples the loadEventFired wait to the remaining per-URL
+// context budget so a slow page never consumes the entire URL deadline before
+// fonts, cleanup, and screenshot capture can run.
+func computeNavWait(ctx context.Context) time.Duration {
+	const defaultNavWait = 15 * time.Second
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return defaultNavWait
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return 0
+	}
+	half := rem / 2
+	if half < defaultNavWait {
+		return half
+	}
+	return defaultNavWait
 }
 
 // computePerURLBudget divides the remaining capture deadline fairly across
@@ -425,8 +478,8 @@ func formatCaptureError(err error, target string, authCfg *AuthConfig) error {
 		if nl := strings.IndexByte(msg, '\n'); nl >= 0 {
 			msg = strings.TrimSpace(msg[:nl])
 		}
-		if len(msg) > 240 {
-			msg = msg[:240]
+		if runes := []rune(msg); len(runes) > 240 {
+			msg = string(runes[:240])
 		}
 		return errors.New(msg)
 	}
@@ -448,13 +501,20 @@ func navigateAndSettle(ctx context.Context, ic *isolatedContext, rawURL string, 
 		return fmt.Errorf("navigation error: %s", navRes.ErrorText)
 	}
 
-	navTimer := time.NewTimer(15 * time.Second)
-	defer navTimer.Stop()
-	select {
-	case <-loaded:
-	case <-navTimer.C:
-	case <-ctx.Done():
-		return ctx.Err()
+	navWait := computeNavWait(ctx)
+	if navWait <= 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	} else {
+		navTimer := time.NewTimer(navWait)
+		defer navTimer.Stop()
+		select {
+		case <-loaded:
+		case <-navTimer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	// Wait for document fonts & brief Angular hydration settle.

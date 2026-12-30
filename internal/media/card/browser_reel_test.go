@@ -80,6 +80,7 @@ func TestRenderBrowserReelTwoModes(t *testing.T) {
 	if len(res.Data) < 10_000 || !bytes.Contains(res.Data[:32], []byte("ftyp")) {
 		t.Fatalf("invalid mp4 output (%d bytes)", len(res.Data))
 	}
+	assertReelMP4Metadata(t, res.Data)
 }
 
 func TestRenderBrowserReelContextCancelAndCleanup(t *testing.T) {

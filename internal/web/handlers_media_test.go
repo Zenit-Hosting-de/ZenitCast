@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
@@ -35,6 +36,7 @@ type fakeMediaService struct {
 	assets    []domain.MediaAsset
 	openAsset *domain.MediaAsset
 	openBytes []byte
+	openInfo  os.FileInfo
 	voices    []domain.MediaVoice
 	servers   []domain.MCPServerStatus
 	probed    domain.MCPServerStatus
@@ -121,7 +123,7 @@ func (f *fakeMediaService) OpenAsset(context.Context, uuid.UUID) (*domain.MediaA
 	if f.openAsset == nil {
 		return nil, nil, nil, store.ErrNotFound
 	}
-	return f.openAsset, bytesReadSeekCloser{bytes.NewReader(f.openBytes)}, nil, nil
+	return f.openAsset, bytesReadSeekCloser{bytes.NewReader(f.openBytes)}, f.openInfo, nil
 }
 
 func (f *fakeMediaService) PatchAsset(_ context.Context, id uuid.UUID, patch media.AssetPatch) (*domain.MediaAsset, error) {
@@ -1044,5 +1046,210 @@ func TestMediaProviderKeyRejectsAntigravity(t *testing.T) {
 				t.Fatalf("unexpected error message: %q", body.Error.Message)
 			}
 		})
+	}
+}
+
+type fakeFileInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (i fakeFileInfo) Name() string       { return i.name }
+func (i fakeFileInfo) Size() int64        { return i.size }
+func (i fakeFileInfo) Mode() os.FileMode  { return 0o640 }
+func (i fakeFileInfo) ModTime() time.Time { return i.modTime }
+func (i fakeFileInfo) IsDir() bool        { return false }
+func (i fakeFileInfo) Sys() any           { return nil }
+
+func TestServeMediaHEADRangeIfRangeAndModTimeFallback(t *testing.T) {
+	id := uuid.New()
+	data := []byte("0123456789abcdef")
+	sha := "cafebabe0123456789"
+	updatedAt := time.Date(2026, 12, 25, 10, 30, 0, 0, time.UTC)
+
+	fake := &fakeMediaService{
+		openAsset: &domain.MediaAsset{
+			ID:        id,
+			MIMEType:  " VIDEO/MP4; codecs=\"avc1.640028, mp4a.40.2\" ",
+			SHA256:    sha,
+			UpdatedAt: updatedAt,
+		},
+		openBytes: data,
+		// Simulate S3 FileInfo without Last-Modified (zero ModTime) -> must fall back to asset.UpdatedAt.
+		openInfo: fakeFileInfo{name: id.String() + ".mp4", size: int64(len(data))},
+	}
+	s := newTestMediaServer(fake)
+	path := "/api/media/" + id.String()
+
+	// 1. HEAD returns 200, Accept-Ranges: bytes, Content-Length, normalized MIME, Last-Modified from UpdatedAt, empty body.
+	headRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(headRec, reqWithRole(http.MethodHead, path, nil, domain.RoleReviewer))
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want 200", headRec.Code)
+	}
+	if got := headRec.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("HEAD Accept-Ranges = %q, want bytes", got)
+	}
+	if got := headRec.Header().Get("Content-Length"); got != "16" {
+		t.Fatalf("HEAD Content-Length = %q, want 16", got)
+	}
+	if got := headRec.Header().Get("Content-Type"); got != "video/mp4" {
+		t.Fatalf("HEAD Content-Type = %q, want video/mp4", got)
+	}
+	if got := headRec.Header().Get("ETag"); got != `"`+sha+`"` {
+		t.Fatalf("HEAD ETag = %q, want %q", got, `"`+sha+`"`)
+	}
+	if got := headRec.Header().Get("Last-Modified"); got != updatedAt.UTC().Format(http.TimeFormat) {
+		t.Fatalf("HEAD Last-Modified = %q, want %q (UpdatedAt fallback)", got, updatedAt.UTC().Format(http.TimeFormat))
+	}
+	if headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD body len = %d, want 0", headRec.Body.Len())
+	}
+
+	// 2. Safari/iOS initial probe Range: bytes=0-1 -> 206 Partial Content + Content-Range.
+	probeReq := reqWithRole(http.MethodGet, path, nil, domain.RoleReviewer)
+	probeReq.Header.Set("Range", "bytes=0-1")
+	probeRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusPartialContent {
+		t.Fatalf("Range bytes=0-1 status = %d, want 206", probeRec.Code)
+	}
+	if got := probeRec.Header().Get("Content-Range"); got != "bytes 0-1/16" {
+		t.Fatalf("Content-Range = %q, want bytes 0-1/16", got)
+	}
+	if got := probeRec.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("Accept-Ranges = %q, want bytes", got)
+	}
+	if got := probeRec.Body.String(); got != "01" {
+		t.Fatalf("Range bytes=0-1 body = %q, want 01", got)
+	}
+
+	// 3. If-Range matching ETag -> 206 Partial Content.
+	ifRangeMatch := reqWithRole(http.MethodGet, path, nil, domain.RoleReviewer)
+	ifRangeMatch.Header.Set("Range", "bytes=4-7")
+	ifRangeMatch.Header.Set("If-Range", `"`+sha+`"`)
+	matchRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(matchRec, ifRangeMatch)
+	if matchRec.Code != http.StatusPartialContent {
+		t.Fatalf("If-Range match status = %d, want 206", matchRec.Code)
+	}
+	if got := matchRec.Body.String(); got != "4567" {
+		t.Fatalf("If-Range match body = %q, want 4567", got)
+	}
+
+	// 4. If-Range mismatched ETag -> 200 OK with full content.
+	ifRangeMiss := reqWithRole(http.MethodGet, path, nil, domain.RoleReviewer)
+	ifRangeMiss.Header.Set("Range", "bytes=4-7")
+	ifRangeMiss.Header.Set("If-Range", `"different-etag"`)
+	missRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(missRec, ifRangeMiss)
+	if missRec.Code != http.StatusOK {
+		t.Fatalf("If-Range mismatch status = %d, want 200", missRec.Code)
+	}
+	if got := missRec.Body.String(); got != string(data) {
+		t.Fatalf("If-Range mismatch body = %q, want full %q", got, string(data))
+	}
+
+	// 5. Invalid/unsatisfiable Range -> 416 Range Not Satisfiable.
+	badRange := reqWithRole(http.MethodGet, path, nil, domain.RoleReviewer)
+	badRange.Header.Set("Range", "bytes=999-1000")
+	badRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(badRec, badRange)
+	if badRec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("unsatisfiable Range status = %d, want 416", badRec.Code)
+	}
+	if got := badRec.Header().Get("Content-Range"); got != "bytes */16" {
+		t.Fatalf("416 Content-Range = %q, want bytes */16", got)
+	}
+
+	// 6. If-None-Match matching ETag -> 304 Not Modified with empty body.
+	condReq := reqWithRole(http.MethodGet, path, nil, domain.RoleReviewer)
+	condReq.Header.Set("If-None-Match", `"`+sha+`"`)
+	condRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match status = %d, want 304", condRec.Code)
+	}
+	if condRec.Body.Len() != 0 {
+		t.Fatalf("304 body len = %d, want 0", condRec.Body.Len())
+	}
+
+	// 7. Non-zero FileInfo ModTime takes precedence over asset.UpdatedAt.
+	fileMod := time.Date(2026, 12, 29, 14, 0, 0, 0, time.UTC)
+	fake.openInfo = fakeFileInfo{name: id.String() + ".mp4", size: int64(len(data)), modTime: fileMod}
+	modRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(modRec, reqWithRole(http.MethodHead, path, nil, domain.RoleReviewer))
+	if got := modRec.Header().Get("Last-Modified"); got != fileMod.UTC().Format(http.TimeFormat) {
+		t.Fatalf("non-zero FileInfo Last-Modified = %q, want %q", got, fileMod.UTC().Format(http.TimeFormat))
+	}
+}
+
+func TestServeMediaPublicETagAndModTimeFallback(t *testing.T) {
+	key, err := crypto.RandomBytes(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedNow := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 12, 24, 9, 15, 0, 0, time.UTC)
+	exp := fixedNow.Add(15 * time.Minute)
+	id := uuid.New()
+	sha := "abcdef0123456789"
+	data := []byte("0123456789abcdef")
+
+	fake := &fakeMediaService{
+		openAsset: &domain.MediaAsset{
+			ID:        id,
+			Status:    domain.MediaStatusReady,
+			MIMEType:  "video/mp4",
+			SHA256:    sha,
+			UpdatedAt: updatedAt,
+		},
+		openBytes: data,
+		openInfo:  fakeFileInfo{name: id.String() + ".mp4", size: int64(len(data))}, // zero ModTime
+	}
+	s := &Server{
+		opts: Options{
+			Keyring:               kr,
+			Media:                 fake,
+			PublicURL:             "https://cast.example.org",
+			DisableMediaRateLimit: true,
+			Now:                   func() time.Time { return fixedNow },
+		},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		mux: http.NewServeMux(),
+	}
+	s.routes()
+
+	sig := kr.SignMediaToken(id.String(), "orig", exp)
+	u := fmt.Sprintf("/api/media/public/%s?exp=%d&sig=%s&fmt=orig", id.String(), exp.Unix(), sig)
+
+	// HEAD verifies ETag, Accept-Ranges, and UpdatedAt fallback for zero FileInfo ModTime.
+	headRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, u, nil))
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("public HEAD = %d, want 200", headRec.Code)
+	}
+	if got := headRec.Header().Get("ETag"); got != `"`+sha+`"` {
+		t.Fatalf("public ETag = %q, want %q", got, `"`+sha+`"`)
+	}
+	if got := headRec.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("public Accept-Ranges = %q, want bytes", got)
+	}
+	if got := headRec.Header().Get("Last-Modified"); got != updatedAt.UTC().Format(http.TimeFormat) {
+		t.Fatalf("public Last-Modified = %q, want %q", got, updatedAt.UTC().Format(http.TimeFormat))
+	}
+
+	// If-None-Match matching ETag returns 304.
+	condReq := httptest.NewRequest(http.MethodGet, u, nil)
+	condReq.Header.Set("If-None-Match", `"`+sha+`"`)
+	condRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("public If-None-Match = %d, want 304", condRec.Code)
 	}
 }
