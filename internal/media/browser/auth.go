@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -161,9 +162,9 @@ func resolveShouldAuthenticate(requestedMode string, urls []string, authCfg *Aut
 	}
 }
 
-func newGuardedHTTPClient(allowPrivate bool, override *http.Client) *http.Client {
+func newGuardedHTTPClient(allowPrivate bool, override *http.Client) (*http.Client, func()) {
 	if override != nil {
-		return override
+		return override, func() {}
 	}
 	tr := &http.Transport{
 		ForceAttemptHTTP2:   true,
@@ -184,16 +185,56 @@ func newGuardedHTTPClient(allowPrivate bool, override *http.Client) *http.Client
 			}
 			return nil
 		},
-	}
+	}, tr.CloseIdleConnections
 }
 
 func redactSecret(msg string, secrets ...string) string {
-	out := msg
-	for _, s := range secrets {
-		s = strings.TrimSpace(s)
-		if s != "" && len(s) >= 4 {
-			out = strings.ReplaceAll(out, s, "[REDACTED]")
+	if msg == "" || len(secrets) == 0 {
+		return msg
+	}
+	seen := make(map[string]struct{}, len(secrets)*4)
+	candidates := make([]string, 0, len(secrets)*4)
+	addCandidate := func(v string) {
+		v = strings.TrimSpace(v)
+		if len(v) < 4 {
+			return
 		}
+		for _, variant := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
+			if len(variant) < 4 {
+				continue
+			}
+			if _, ok := seen[variant]; ok {
+				continue
+			}
+			seen[variant] = struct{}{}
+			candidates = append(candidates, variant)
+		}
+	}
+	for _, s := range secrets {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		addCandidate(trimmed)
+		// Also redact individual cookie values when a full Cookie header
+		// ("name=value; other=value2") is supplied.
+		if strings.ContainsRune(trimmed, '=') {
+			for _, part := range strings.Split(trimmed, ";") {
+				kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+				if len(kv) != 2 {
+					continue
+				}
+				val := strings.Trim(strings.TrimSpace(kv[1]), `"`)
+				addCandidate(val)
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return len(candidates[i]) > len(candidates[j])
+	})
+	out := msg
+	for _, c := range candidates {
+		out = strings.ReplaceAll(out, c, "[REDACTED]")
 	}
 	return out
 }
@@ -222,7 +263,13 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 			return noop, fmt.Errorf("%w: apiBaseUrl required for synthetic_session", ErrAuthRequired)
 		}
 		sessionURL := apiBase + "/synthetic/session"
-		hc := newGuardedHTTPClient(cfg.AllowPrivate, cfg.httpClient)
+		hc, closeIdle := newGuardedHTTPClient(cfg.AllowPrivate, cfg.httpClient)
+		cleanupIdle := true
+		defer func() {
+			if cleanupIdle {
+				closeIdle()
+			}
+		}()
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sessionURL, nil)
 		if err != nil {
@@ -251,7 +298,9 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 			return noop, fmt.Errorf("inject synthetic cookies: %w", err)
 		}
 
+		cleanupIdle = false
 		closeFn := func() {
+			defer closeIdle()
 			delCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			delReq, err := http.NewRequestWithContext(delCtx, http.MethodDelete, sessionURL, nil)
@@ -283,7 +332,8 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 			}
 			loginURL = apiBase + "/auth/login"
 		}
-		hc := newGuardedHTTPClient(cfg.AllowPrivate, cfg.httpClient)
+		hc, closeIdle := newGuardedHTTPClient(cfg.AllowPrivate, cfg.httpClient)
+		defer closeIdle()
 
 		payload, _ := json.Marshal(map[string]string{
 			"email":    email,

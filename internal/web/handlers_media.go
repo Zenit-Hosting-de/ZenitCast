@@ -629,7 +629,7 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rs.Close()
 
-	mime := strings.TrimSpace(asset.MIMEType)
+	mime := normalizeMediaMIME(asset.MIMEType)
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
@@ -642,11 +642,9 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := media.ExtensionForMIME(mime)
 	name := filepath.Base(asset.ID.String() + ext)
-	var modTime time.Time
-	if fi != nil {
+	modTime := asset.UpdatedAt
+	if fi != nil && !fi.ModTime().IsZero() {
 		modTime = fi.ModTime()
-	} else {
-		modTime = asset.UpdatedAt
 	}
 	http.ServeContent(w, r, name, modTime, rs)
 }

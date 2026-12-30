@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -323,6 +325,80 @@ func (s *S3Storage) spillToTempFile(r io.Reader, name string, modTime time.Time,
 		modTime: modTime,
 	}
 	return &s3TempFileCloser{File: tmp, path: tmpPath}, info, nil
+}
+
+// OpenRange fetches an inclusive byte range [start, end] (or [start, EOF) when
+// end < 0) of key from S3 without downloading the entire object. The returned
+// reader is strictly bounded by the configured storage size limits.
+func (s *S3Storage) OpenRange(ctx context.Context, key string, start, end int64) (io.ReadCloser, S3ObjectInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, S3ObjectInfo{}, err
+	}
+	if err := validateS3ObjectKey(key); err != nil {
+		return nil, S3ObjectInfo{}, err
+	}
+	if start < 0 || (end >= 0 && end < start) {
+		return nil, S3ObjectInfo{}, fmt.Errorf("%w: invalid byte range %d-%d", ErrInvalidMedia, start, end)
+	}
+	maxBytes := s.maxOpenBytes()
+	if end >= 0 && end-start+1 > maxBytes {
+		return nil, S3ObjectInfo{}, fmt.Errorf("%w: requested range exceeds read limit of %d bytes", ErrTooLarge, maxBytes)
+	}
+
+	req, err := s.newRequest(ctx, http.MethodGet, s.fullKey(key), nil, nil, "", emptyPayloadSHA256)
+	if err != nil {
+		return nil, S3ObjectInfo{}, err
+	}
+	if end >= 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	} else {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+	}
+
+	resp, err := s.do(req)
+	if err != nil {
+		return nil, S3ObjectInfo{}, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		return nil, S3ObjectInfo{}, fmt.Errorf("media: s3 object %q: %w", key, os.ErrNotExist)
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		err := s.statusError("range", resp)
+		_ = resp.Body.Close()
+		return nil, S3ObjectInfo{}, fmt.Errorf("%w: %v", ErrInvalidMedia, err)
+	}
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		err := s.statusError("range", resp)
+		_ = resp.Body.Close()
+		return nil, S3ObjectInfo{}, err
+	}
+	if resp.ContentLength > maxBytes {
+		_ = resp.Body.Close()
+		return nil, S3ObjectInfo{}, fmt.Errorf("%w: %d bytes exceeds read limit of %d bytes", ErrTooLarge, resp.ContentLength, maxBytes)
+	}
+
+	modTime, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
+	size := resp.ContentLength
+	if size < 0 {
+		size = 0
+	}
+	info := S3ObjectInfo{
+		Key:          key,
+		Size:         size,
+		LastModified: modTime,
+		ETag:         strings.Trim(strings.TrimSpace(resp.Header.Get("ETag")), "\""),
+	}
+	limit := maxBytes
+	if end >= 0 {
+		if want := end - start + 1; want < limit {
+			limit = want
+		}
+	}
+	return &s3LimitedReadCloser{
+		r:      io.LimitReader(resp.Body, limit),
+		closer: resp.Body,
+	}, info, nil
 }
 
 // Read downloads key into memory, enforcing maxBytes (or configured limits when
@@ -899,6 +975,14 @@ type s3BytesReadSeekCloser struct {
 
 func (*s3BytesReadSeekCloser) Close() error { return nil }
 
+type s3LimitedReadCloser struct {
+	r      io.Reader
+	closer io.Closer
+}
+
+func (l *s3LimitedReadCloser) Read(p []byte) (int, error) { return l.r.Read(p) }
+func (l *s3LimitedReadCloser) Close() error               { return l.closer.Close() }
+
 type s3TempFileCloser struct {
 	*os.File
 	path string
@@ -934,13 +1018,17 @@ func (i s3FileInfo) Sys() any           { return nil }
 type HybridStorage struct {
 	s3    *S3Storage
 	local *LocalStorage
+
+	inflightMu sync.Mutex
+	inflight   map[string]chan struct{}
 }
 
 // NewHybridStorage creates a HybridStorage backed by s3 and local.
 func NewHybridStorage(s3 *S3Storage, local *LocalStorage) *HybridStorage {
 	return &HybridStorage{
-		s3:    s3,
-		local: local,
+		s3:       s3,
+		local:    local,
+		inflight: make(map[string]chan struct{}),
 	}
 }
 
@@ -963,8 +1051,9 @@ func (h *HybridStorage) Put(ctx context.Context, key string, kind domain.MediaKi
 }
 
 // Open serves key from LocalStorage when cached; on a cache miss it fetches
-// from S3Storage, repopulates the local mirror best-effort, and returns the
-// opened reader.
+// from S3Storage, repopulates the local mirror best-effort (including streaming
+// objects larger than 4 MiB so subsequent HTTP Range/HEAD requests are served
+// locally without re-downloading from S3), and returns the opened reader.
 func (h *HybridStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser, os.FileInfo, error) {
 	if h.local != nil {
 		rc, info, err := h.local.Open(ctx, key)
@@ -978,24 +1067,254 @@ func (h *HybridStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser
 	if h.s3 == nil {
 		return nil, nil, fmt.Errorf("media: hybrid object %q: %w", key, os.ErrNotExist)
 	}
+	if h.local == nil {
+		return h.s3.Open(ctx, key)
+	}
 
-	rc, info, err := h.s3.Open(ctx, key)
+	// Coalesce concurrent cache-miss fetches for the same key so parallel video
+	// range probes do not trigger duplicate full downloads from S3.
+	for {
+		h.inflightMu.Lock()
+		if h.inflight == nil {
+			h.inflight = make(map[string]chan struct{})
+		}
+		if done, busy := h.inflight[key]; busy {
+			h.inflightMu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+			if rc, info, err := h.local.Open(ctx, key); err == nil {
+				return rc, info, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, nil, err
+			}
+			continue
+		}
+		done := make(chan struct{})
+		h.inflight[key] = done
+		h.inflightMu.Unlock()
+
+		defer func() {
+			h.inflightMu.Lock()
+			delete(h.inflight, key)
+			close(done)
+			h.inflightMu.Unlock()
+		}()
+		break
+	}
+
+	// Re-check local cache once we own the inflight slot.
+	if rc, info, err := h.local.Open(ctx, key); err == nil {
+		return rc, info, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+
+	return h.openAndCacheFromS3(ctx, key)
+}
+
+func (h *HybridStorage) openAndCacheFromS3(ctx context.Context, key string) (io.ReadSeekCloser, os.FileInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := validateS3ObjectKey(key); err != nil {
+		return nil, nil, err
+	}
+
+	req, err := h.s3.newRequest(ctx, http.MethodGet, h.s3.fullKey(key), nil, nil, "", emptyPayloadSHA256)
 	if err != nil {
 		return nil, nil, err
 	}
-	if h.local != nil && info != nil && info.Size() <= s3MemoryOpenThreshold {
-		data, readErr := io.ReadAll(io.LimitReader(rc, s3MemoryOpenThreshold+1))
-		_ = rc.Close()
-		if readErr != nil {
-			return nil, nil, readErr
-		}
-		h.mirrorLocal(ctx, key, data)
+	resp, err := h.s3.do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil, fmt.Errorf("media: s3 object %q: %w", key, os.ErrNotExist)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, nil, h.s3.statusError("get", resp)
+	}
+
+	maxBytes := h.s3.maxOpenBytes()
+	if resp.ContentLength > maxBytes {
+		return nil, nil, fmt.Errorf("%w: %d bytes exceeds read limit of %d bytes", ErrTooLarge, resp.ContentLength, maxBytes)
+	}
+
+	modTime, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
+	name := path.Base(key)
+
+	if resp.ContentLength > s3MemoryOpenThreshold {
+		return h.streamToLocalCache(ctx, key, nil, resp.Body, name, modTime, maxBytes)
+	}
+
+	// Read up to threshold+1 first to decide between in-memory mirroring and
+	// streaming directly to the local cache directory.
+	buf, err := io.ReadAll(io.LimitReader(resp.Body, s3MemoryOpenThreshold+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("media: s3 read body: %s", redactS3(err.Error(), h.s3.creds))
+	}
+	if int64(len(buf)) > maxBytes {
+		return nil, nil, fmt.Errorf("%w: exceeds read limit of %d bytes", ErrTooLarge, maxBytes)
+	}
+	if int64(len(buf)) <= s3MemoryOpenThreshold {
+		h.mirrorLocal(ctx, key, buf)
 		if localRC, localInfo, openErr := h.local.Open(ctx, key); openErr == nil {
 			return localRC, localInfo, nil
 		}
-		return &s3BytesReadSeekCloser{Reader: bytes.NewReader(data)}, info, nil
+		info := s3FileInfo{
+			name:    name,
+			size:    int64(len(buf)),
+			modTime: modTime,
+		}
+		return &s3BytesReadSeekCloser{Reader: bytes.NewReader(buf)}, info, nil
 	}
-	return rc, info, nil
+
+	return h.streamToLocalCache(ctx, key, buf, resp.Body, name, modTime, maxBytes)
+}
+
+// streamToLocalCache streams a >4 MiB S3 object directly to a temporary file
+// inside h.local's directory, validates the header prefix and per-kind size
+// limits, atomically commits it into h.local, and returns the opened file.
+// If local caching is unavailable or the payload fails media validation, it
+// degrades safely to a temporary seekable file deleted on Close.
+func (h *HybridStorage) streamToLocalCache(
+	ctx context.Context,
+	key string,
+	head []byte,
+	rest io.Reader,
+	name string,
+	modTime time.Time,
+	maxBytes int64,
+) (io.ReadSeekCloser, os.FileInfo, error) {
+	full, err := h.local.resolveKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	dir := filepath.Dir(full)
+	canCommit := false
+	if mkErr := os.MkdirAll(dir, 0o750); mkErr == nil {
+		if h.local.checkContained(dir) == nil && h.local.checkContained(full) == nil {
+			canCommit = true
+		}
+	}
+
+	var tmp *os.File
+	if canCommit {
+		tmp, err = os.CreateTemp(dir, ".tmp-*")
+		if err != nil {
+			canCommit = false
+		}
+	}
+	if tmp == nil {
+		// Fallback to OS temp dir if local cache directory is not writable.
+		src := rest
+		if len(head) > 0 {
+			src = io.MultiReader(bytes.NewReader(head), rest)
+		}
+		return h.s3.spillToTempFile(src, name, modTime, maxBytes)
+	}
+
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	var prefixBuf []byte
+	var written int64
+	if len(head) > 0 {
+		if len(head) > unsafePrefixScanBytes {
+			prefixBuf = append(prefixBuf, head[:unsafePrefixScanBytes]...)
+		} else {
+			prefixBuf = append(prefixBuf, head...)
+		}
+		n, wErr := tmp.Write(head)
+		written += int64(n)
+		if wErr != nil {
+			return nil, nil, fmt.Errorf("media: s3 buffer local cache: %s", redactS3(strings.ReplaceAll(wErr.Error(), tmpPath, "<tmp>"), h.s3.creds))
+		}
+	}
+	if len(prefixBuf) < unsafePrefixScanBytes && written <= maxBytes {
+		need := int64(unsafePrefixScanBytes - len(prefixBuf))
+		if rem := maxBytes + 1 - written; need > rem {
+			need = rem
+		}
+		chunk, rErr := io.ReadAll(io.LimitReader(rest, need))
+		if rErr != nil {
+			return nil, nil, fmt.Errorf("media: s3 read body: %s", redactS3(rErr.Error(), h.s3.creds))
+		}
+		if len(chunk) > 0 {
+			prefixBuf = append(prefixBuf, chunk...)
+			n, wErr := tmp.Write(chunk)
+			written += int64(n)
+			if wErr != nil {
+				return nil, nil, fmt.Errorf("media: s3 buffer local cache: %s", redactS3(strings.ReplaceAll(wErr.Error(), tmpPath, "<tmp>"), h.s3.creds))
+			}
+		}
+	}
+	if written <= maxBytes {
+		n, cErr := io.Copy(tmp, io.LimitReader(rest, maxBytes+1-written))
+		written += n
+		if cErr != nil {
+			return nil, nil, fmt.Errorf("media: s3 buffer local cache: %s", redactS3(strings.ReplaceAll(cErr.Error(), tmpPath, "<tmp>"), h.s3.creds))
+		}
+	}
+	if written > maxBytes {
+		return nil, nil, fmt.Errorf("%w: exceeds read limit of %d bytes", ErrTooLarge, maxBytes)
+	}
+
+	// Only persist into the local cache when the payload header passes safety
+	// checks and fits within LocalStorage's per-kind limit.
+	safeToCache := false
+	if canCommit && len(prefixBuf) >= 3 && rejectUnsafeMarkupPrefix(prefixBuf) == nil {
+		if kind, ok := KindForMIME(DetectMIME(prefixBuf)); ok && written <= h.local.limits.ForKind(kind) {
+			safeToCache = true
+		}
+	}
+
+	if safeToCache {
+		if syncErr := tmp.Sync(); syncErr == nil {
+			if closeErr := tmp.Close(); closeErr == nil {
+				if !modTime.IsZero() {
+					_ = os.Chtimes(tmpPath, modTime, modTime)
+				}
+				if renameErr := os.Rename(tmpPath, full); renameErr == nil {
+					cleanup = false
+					if localRC, localInfo, openErr := h.local.Open(ctx, key); openErr == nil {
+						return localRC, localInfo, nil
+					}
+					return nil, nil, fmt.Errorf("media: reopen cached object %q failed", key)
+				}
+				// Rename failed after closing tmp; reopen tmp as a fallback reader if possible.
+				if reopened, roErr := os.Open(tmpPath); roErr == nil {
+					cleanup = false
+					info := s3FileInfo{name: name, size: written, modTime: modTime}
+					return &s3TempFileCloser{File: reopened, path: tmpPath}, info, nil
+				}
+				return nil, nil, errors.New("media: commit local cache temp file failed")
+			}
+		}
+	}
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, errors.New("media: s3 seek temp file failed")
+	}
+	cleanup = false
+	info := s3FileInfo{
+		name:    name,
+		size:    written,
+		modTime: modTime,
+	}
+	return &s3TempFileCloser{File: tmp, path: tmpPath}, info, nil
 }
 
 // Read serves key from LocalStorage when cached; on a cache miss it fetches

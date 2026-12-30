@@ -3,12 +3,16 @@ package card
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderReelScenesAllTemplates(t *testing.T) {
@@ -167,22 +171,153 @@ func TestRenderReelMP4WithFFmpeg(t *testing.T) {
 	if len(res.Data) < 8 || string(res.Data[4:8]) != "ftyp" {
 		t.Fatalf("missing ftyp MP4 header, len=%d", len(res.Data))
 	}
+	assertReelMP4Metadata(t, res.Data)
+}
 
-	if ffprobe, err := exec.LookPath("ffprobe"); err == nil {
-		tmp := filepath.Join(t.TempDir(), "test.mp4")
-		if err := os.WriteFile(tmp, res.Data, 0o644); err != nil {
-			t.Fatal(err)
+func assertReelMP4Metadata(t *testing.T, data []byte) {
+	t.Helper()
+
+	// Walk top-level MP4 boxes to assert +faststart (moov before mdat).
+	ftypOff, moovOff, mdatOff := -1, -1, -1
+	for off := 0; off+8 <= len(data); {
+		sz := int(binary.BigEndian.Uint32(data[off : off+4]))
+		boxType := string(data[off+4 : off+8])
+		if sz == 1 && off+16 <= len(data) {
+			sz = int(binary.BigEndian.Uint64(data[off+8 : off+16]))
+		} else if sz == 0 {
+			sz = len(data) - off
 		}
-		out, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,pix_fmt,sample_rate", "-of", "csv=p=0", tmp).Output()
-		if err != nil {
-			t.Fatalf("ffprobe: %v", err)
+		if sz < 8 || off+sz > len(data) {
+			t.Fatalf("malformed MP4 box %q at offset %d (size=%d, total=%d)", boxType, off, sz, len(data))
 		}
-		info := string(out)
-		for _, want := range []string{"h264", "1080,1920", "yuv420p", "aac", "48000"} {
-			if !strings.Contains(info, want) {
-				t.Errorf("ffprobe missing %q in:\n%s", want, info)
+		switch boxType {
+		case "ftyp":
+			if ftypOff < 0 {
+				ftypOff = off
+			}
+		case "moov":
+			if moovOff < 0 {
+				moovOff = off
+			}
+		case "mdat":
+			if mdatOff < 0 {
+				mdatOff = off
 			}
 		}
+		off += sz
+	}
+	if ftypOff != 0 {
+		t.Fatalf("expected ftyp box at offset 0, got %d", ftypOff)
+	}
+	if moovOff < 0 || mdatOff < 0 {
+		t.Fatalf("missing MP4 moov/mdat boxes: moov=%d mdat=%d", moovOff, mdatOff)
+	}
+	if moovOff >= mdatOff {
+		t.Fatalf("expected moov before mdat (+faststart), got moov=%d mdat=%d", moovOff, mdatOff)
+	}
+
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(t.TempDir(), "reel.mp4")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	vOut, err := exec.Command(
+		ffprobe, "-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,codec_tag_string,width,height,pix_fmt,color_space,color_primaries,color_transfer,color_range",
+		"-of", "default=noprint_wrappers=1",
+		tmp,
+	).Output()
+	if err != nil {
+		t.Fatalf("ffprobe video: %v", err)
+	}
+	vInfo := string(vOut)
+	for _, want := range []string{
+		"codec_name=h264",
+		"codec_tag_string=avc1",
+		"width=1080",
+		"height=1920",
+		"pix_fmt=yuv420p",
+		"color_space=bt709",
+		"color_primaries=bt709",
+		"color_transfer=bt709",
+		"color_range=tv",
+	} {
+		if !strings.Contains(vInfo, want) {
+			t.Errorf("ffprobe video missing %q in:\n%s", want, vInfo)
+		}
+	}
+
+	aOut, err := exec.Command(
+		ffprobe, "-v", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,sample_rate,channels",
+		"-of", "default=noprint_wrappers=1",
+		tmp,
+	).Output()
+	if err != nil {
+		t.Fatalf("ffprobe audio: %v", err)
+	}
+	aInfo := string(aOut)
+	for _, want := range []string{
+		"codec_name=aac",
+		"sample_rate=48000",
+		"channels=2",
+	} {
+		if !strings.Contains(aInfo, want) {
+			t.Errorf("ffprobe audio missing %q in:\n%s", want, aInfo)
+		}
+	}
+}
+
+func TestRenderReelContextCancelAndBoundedStderr(t *testing.T) {
+	// Verify boundedStderrBuffer caps retained bytes cleanly.
+	sb := newBoundedStderrBuffer(8)
+	_, _ = sb.Write([]byte("12345"))
+	_, _ = sb.Write([]byte("67890"))
+	if got := sb.String(); got != "34567890" {
+		t.Fatalf("boundedStderrBuffer = %q, want 34567890", got)
+	}
+	_, _ = sb.Write([]byte("abcdefghij"))
+	if got := sb.String(); got != "cdefghij" {
+		t.Fatalf("boundedStderrBuffer overwrite = %q, want cdefghij", got)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake ffmpeg helper")
+	}
+
+	fakeBinDir := t.TempDir()
+	customTmp := t.TempDir()
+	t.Setenv("TMPDIR", customTmp)
+	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	fakeFFmpeg := filepath.Join(fakeBinDir, "ffmpeg")
+	if err := os.WriteFile(fakeFFmpeg, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write fake ffmpeg: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := RenderReel(ctx, Spec{Headline: "Cancel Reel"}, DefaultZenitTheme())
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context error on mid-encode cancel, got %v", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("RenderReel hung on cancel (%v)", elapsed)
+	}
+	entries, rerr := os.ReadDir(customTmp)
+	if rerr != nil {
+		t.Fatalf("readdir customTmp: %v", rerr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected tmpDir cleaned up on cancel, found leftover entries: %v", entries)
 	}
 }
 

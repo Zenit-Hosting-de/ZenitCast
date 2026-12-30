@@ -64,15 +64,17 @@ type cdpEvent struct {
 }
 
 type cdpClient struct {
-	conn     *websocket.Conn
-	cleanup  func()
-	nextID   atomic.Int64
-	mu       sync.Mutex
-	pending  map[int64]chan cdpEnvelope
-	closed   bool
-	closeErr error
-	readDone chan struct{}
-	once     sync.Once
+	conn       *websocket.Conn
+	cleanup    func()
+	nextID     atomic.Int64
+	mu         sync.Mutex
+	pending    map[int64]chan cdpEnvelope
+	closed     bool
+	closeErr   error
+	readCtx    context.Context
+	readCancel context.CancelFunc
+	readDone   chan struct{}
+	once       sync.Once
 
 	evMu     sync.Mutex
 	evClosed bool
@@ -142,6 +144,7 @@ func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, s
 	req.Host = hostPort
 
 	hc := &http.Client{Timeout: 10 * time.Second}
+	defer hc.CloseIdleConnections()
 	resp, err := hc.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("fetch /json/version: %w", err)
@@ -218,6 +221,7 @@ func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = 3 * time.Second
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
@@ -228,17 +232,11 @@ func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error
 		return nil, fmt.Errorf("%w: start %s: %v", ErrChromeUnavailable, bin, err)
 	}
 
-	cleanupProc := func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-		_ = os.RemoveAll(tmpDir)
-	}
-
 	wsCh := make(chan string, 1)
 	errCh := make(chan error, 1)
+	stderrDone := make(chan struct{})
 	go func() {
+		defer close(stderrDone)
 		scanner := bufio.NewScanner(stderr)
 		scanner.Buffer(make([]byte, 4096), maxCDPLineBytes)
 		var lastLines []string
@@ -265,6 +263,25 @@ func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error
 		default:
 		}
 	}()
+
+	var cleanupOnce sync.Once
+	cleanupProc := func() {
+		cleanupOnce.Do(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			// Always let the StderrPipe reader finish before calling cmd.Wait()
+			// to satisfy os/exec's pipe contract and avoid data races.
+			select {
+			case <-stderrDone:
+			case <-time.After(3 * time.Second):
+				_ = stderr.Close()
+				<-stderrDone
+			}
+			_ = cmd.Wait()
+			_ = os.RemoveAll(tmpDir)
+		})
+	}
 
 	startTimer := time.NewTimer(15 * time.Second)
 	defer startTimer.Stop()
@@ -303,11 +320,14 @@ func dialCDPWebSocket(ctx context.Context, wsURL, hostHeader string, cleanup fun
 	}
 	conn.SetReadLimit(defaultCDPReadLimit)
 
+	readCtx, readCancel := context.WithCancel(context.Background())
 	c := &cdpClient{
-		conn:     conn,
-		cleanup:  cleanup,
-		pending:  make(map[int64]chan cdpEnvelope),
-		readDone: make(chan struct{}),
+		conn:       conn,
+		cleanup:    cleanup,
+		pending:    make(map[int64]chan cdpEnvelope),
+		readCtx:    readCtx,
+		readCancel: readCancel,
+		readDone:   make(chan struct{}),
 	}
 	go c.readLoop()
 	return c, nil
@@ -315,8 +335,12 @@ func dialCDPWebSocket(ctx context.Context, wsURL, hostHeader string, cleanup fun
 
 func (c *cdpClient) readLoop() {
 	defer close(c.readDone)
+	readCtx := c.readCtx
+	if readCtx == nil {
+		readCtx = context.Background()
+	}
 	for {
-		_, data, err := c.conn.Read(context.Background())
+		_, data, err := c.conn.Read(readCtx)
 		if err != nil {
 			c.failAll(err)
 			return
@@ -389,10 +413,38 @@ func (c *cdpClient) Close() error {
 	c.once.Do(func() {
 		c.failAll(errors.New("cdp client closed"))
 		if c.conn != nil {
-			err = c.conn.Close(websocket.StatusNormalClosure, "done")
+			// Attempt a brief graceful close, then cancel readCtx and force-close
+			// via CloseNow so a dead or unresponsive remote peer cannot hang Close().
+			closeDone := make(chan error, 1)
+			go func() {
+				closeDone <- c.conn.Close(websocket.StatusNormalClosure, "done")
+			}()
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case err = <-closeDone:
+				timer.Stop()
+			case <-timer.C:
+				if c.readCancel != nil {
+					c.readCancel()
+				}
+				err = c.conn.CloseNow()
+				<-closeDone
+			}
+		}
+		if c.readCancel != nil {
+			c.readCancel()
 		}
 		if c.readDone != nil {
-			<-c.readDone
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-c.readDone:
+				timer.Stop()
+			case <-timer.C:
+				if c.conn != nil {
+					_ = c.conn.CloseNow()
+				}
+				<-c.readDone
+			}
 		}
 		if c.cleanup != nil {
 			c.cleanup()

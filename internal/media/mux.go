@@ -148,15 +148,7 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 	}()
 
 	// Pure argv list — never invoke a shell.
-	args := []string{
-		"-y",
-		"-i", videoPath,
-		"-i", audioPath,
-		"-c:v", "copy",
-		"-c:a", "aac",
-		"-shortest",
-		tmpPath,
-	}
+	args := muxFFmpegArgs(videoPath, audioPath, tmpPath)
 	cmd := exec.Command(bin, args...)
 	configureMuxCmd(cmd)
 	cmd.WaitDelay = DefaultMuxKillGrace
@@ -196,6 +188,27 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 			return fmt.Errorf("media: ffmpeg mux timed out after %s: %w", timeout, runCtx.Err())
 		}
 		return runCtx.Err()
+	}
+}
+
+// muxFFmpegArgs constructs the fixed ffmpeg argv list for muxing a video stream
+// with an external audio track into a Safari/iOS-compatible faststart MP4.
+func muxFFmpegArgs(videoPath, audioPath, outPath string) []string {
+	return []string{
+		"-y",
+		"-i", videoPath,
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-c:v", "copy",
+		"-c:a", "aac",
+		"-profile:a", "aac_low",
+		"-b:a", "128k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-movflags", "+faststart",
+		"-shortest",
+		outPath,
 	}
 }
 

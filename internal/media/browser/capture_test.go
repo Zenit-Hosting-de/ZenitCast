@@ -12,10 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
@@ -632,5 +636,217 @@ func TestCaptureTimeoutAndFriendlyGermanErrors(t *testing.T) {
 	})
 	if err == nil || !errors.Is(err, ErrCaptureTimeout) {
 		t.Fatalf("expected ErrCaptureTimeout for hung page, got %v", err)
+	}
+}
+
+func TestCapturePreservesPartialScreensOnOverallDeadline(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 80, 120))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	shotB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var mu sync.Mutex
+	navCount := 0
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"webSocketDebuggerUrl": "ws://127.0.0.1:9999/devtools/browser/partial",
+		})
+	})
+	mux.HandleFunc("/devtools/browser/partial", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64           `json:"id"`
+				SessionID string          `json:"sessionId"`
+				Method    string          `json:"method"`
+				Params    json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			var result any = map[string]any{}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				result = map[string]any{"browserContextId": "bc-p"}
+			case "Target.createTarget":
+				result = map[string]any{"targetId": "tgt-p"}
+			case "Target.attachToTarget":
+				result = map[string]any{"sessionId": "sess-p"}
+			case "Page.navigate":
+				mu.Lock()
+				navCount++
+				n := navCount
+				mu.Unlock()
+				if n >= 2 {
+					// Second URL hangs until overall capCtx expires.
+					<-r.Context().Done()
+					return
+				}
+				ev, _ := json.Marshal(map[string]any{
+					"sessionId": req.SessionID,
+					"method":    "Page.loadEventFired",
+					"params":    map[string]any{},
+				})
+				_ = conn.Write(r.Context(), websocket.MessageText, ev)
+				result = map[string]any{"frameId": "f1"}
+			case "Runtime.evaluate":
+				var p struct {
+					Expression string `json:"expression"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				switch {
+				case p.Expression == "location.href":
+					result = map[string]any{"result": map[string]any{"type": "string", "value": "http://127.0.0.1:18080/first"}}
+				case strings.Contains(p.Expression, "scrollHeight"):
+					result = map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{"scrollHeight": 900, "title": "First OK"}}}
+				default:
+					result = map[string]any{"result": map[string]any{"type": "string", "value": "ok"}}
+				}
+			case "Page.captureScreenshot":
+				result = map[string]any{"data": shotB64}
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": result})
+			_ = conn.Write(r.Context(), websocket.MessageText, resp)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Overall parent deadline allows URL #1 (~400ms) to finish, then expires mid-URL #2.
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	res, err := Capture(ctx, CaptureRequest{
+		URLs: []string{
+			"http://127.0.0.1:18080/first",
+			"http://127.0.0.1:18080/second-slow",
+		},
+		AuthMode:             AuthAnonymous,
+		CDPURL:               srv.URL,
+		WaitAfterLoad:        1 * time.Millisecond,
+		allowLoopbackForTest: true,
+	})
+	if err != nil {
+		t.Fatalf("expected partial success preserving first screen, got err: %v", err)
+	}
+	if len(res.Screens) != 1 || res.Screens[0].Title != "First OK" {
+		t.Fatalf("expected 1 preserved screen ('First OK'), got %+v", res.Screens)
+	}
+}
+
+func TestClampClipHeightAndNavWait(t *testing.T) {
+	// dsf=2.0 -> floor(4096/2.0)=2048 even when maxScroll=3000.
+	if got := clampClipHeight(760, 450, 3500, 3000, 2.0); got != 2048 {
+		t.Fatalf("clampClipHeight(dsf=2, maxScroll=3000) = %v, want 2048", got)
+	}
+	// maxScroll=2000 still wins when below dimCap.
+	if got := clampClipHeight(760, 450, 3500, 2000, 2.0); got != 2000 {
+		t.Fatalf("clampClipHeight(dsf=2, maxScroll=2000) = %v, want 2000", got)
+	}
+	// dsf=3.0 -> floor(4096/3.0)=1365.
+	if got := clampClipHeight(760, 450, 2500, 2000, 3.0); got != 1365 {
+		t.Fatalf("clampClipHeight(dsf=3) = %v, want 1365", got)
+	}
+
+	// computeNavWait couples to remaining budget.
+	if got := computeNavWait(context.Background()); got != 15*time.Second {
+		t.Fatalf("computeNavWait(no deadline) = %v, want 15s", got)
+	}
+	shortCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	gotShort := computeNavWait(shortCtx)
+	if gotShort <= 4*time.Second || gotShort > 6*time.Second {
+		t.Fatalf("computeNavWait(12s) = %v, want ~6s", gotShort)
+	}
+}
+
+func TestFormatCaptureErrorUTF8SafeAndRedactCookieValues(t *testing.T) {
+	// Build a German message with multi-byte umlauts crossing byte 240.
+	longGerman := strings.Repeat("ÄÖÜß", 80) // 320 runes, 640 bytes
+	err := formatCaptureError(errors.New(longGerman), "", nil)
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("formatCaptureError broke UTF-8: %q", err.Error())
+	}
+	if got := len([]rune(err.Error())); got != 240 {
+		t.Fatalf("expected 240 runes, got %d", got)
+	}
+
+	// Redact individual cookie values and URL-escaped secrets.
+	secretPass := "p@ss/w+rd=secret!"
+	cookieVal := "eyJhbGciOiJIUzI1NiJ9.payload.sig+99"
+	authCfg := &AuthConfig{
+		Password:     secretPass,
+		CookieHeader: "theme=dark; access_token=" + cookieVal + "; other=\"another_secret_val\"",
+	}
+	raw := "failed with cookie=" + cookieVal +
+		" and escaped=" + url.QueryEscape(secretPass) +
+		" and path=" + url.PathEscape(secretPass) +
+		" and quoted=another_secret_val"
+	redacted := formatCaptureError(errors.New(raw), "", authCfg).Error()
+	for _, leak := range []string{cookieVal, secretPass, url.QueryEscape(secretPass), url.PathEscape(secretPass), "another_secret_val"} {
+		if strings.Contains(redacted, leak) {
+			t.Fatalf("redactSecret leaked %q in %q", leak, redacted)
+		}
+	}
+}
+
+func TestCDPClientCloseUnblocksOnHungPeer(t *testing.T) {
+	// Server accepts WebSocket and then stalls forever without replying to Close.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client, err := dialCDPWebSocket(context.Background(), wsURL, "", nil)
+	if err != nil {
+		t.Fatalf("dialCDPWebSocket: %v", err)
+	}
+
+	start := time.Now()
+	_ = client.Close()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cdpClient.Close hung for %v on unresponsive peer", elapsed)
+	}
+}
+
+func TestLaunchLocalChromeStderrPipeRaceFreeOnEarlyCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake chrome helper")
+	}
+	binDir := t.TempDir()
+	fakeChrome := filepath.Join(binDir, "fake-chrome")
+	// Continuously writes to stderr without emitting DevTools URL, testing StderrPipe + Kill + Wait under -race.
+	script := "#!/bin/sh\ni=0\nwhile [ $i -lt 200 ]; do echo \"chrome noise line $i\" >&2; i=$((i+1)); done\nsleep 30\n"
+	if err := os.WriteFile(fakeChrome, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := launchLocalChrome(ctx, fakeChrome)
+	if err == nil {
+		t.Fatal("expected error when fake chrome does not emit DevTools URL")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("launchLocalChrome cleanup hung (%v)", elapsed)
 	}
 }

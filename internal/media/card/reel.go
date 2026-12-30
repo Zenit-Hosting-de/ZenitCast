@@ -14,25 +14,111 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/image/font"
 )
 
 const (
-	reelWidth      = 1080
-	reelHeight     = 1920
-	reelFPS        = 30
-	reelFadeSecs   = 0.45
-	maxReelBytes   = 25 << 20 // 25 MiB cap for deterministic 1080x1920 Reels
-	reelPadLeft    = 88
-	reelPadRight   = 152 // clears Instagram Reels right-rail buttons
-	reelContentW   = reelWidth - reelPadLeft - reelPadRight
-	reelTopY       = 230  // clears Reels top header & notch
-	reelBottomY    = 1520 // clears Reels bottom caption & audio bar
-	reelProgressY  = 176
-	reelFooterLine = 1468
+	reelWidth          = 1080
+	reelHeight         = 1920
+	reelFPS            = 30
+	reelFadeSecs       = 0.45
+	maxReelBytes       = 25 << 20 // 25 MiB cap for deterministic 1080x1920 Reels
+	maxReelStderrBytes = 16 << 10 // 16 KiB bounded stderr tail for ffmpeg encoders
+	reelPadLeft        = 88
+	reelPadRight       = 152 // clears Instagram Reels right-rail buttons
+	reelContentW       = reelWidth - reelPadLeft - reelPadRight
+	reelTopY           = 230  // clears Reels top header & notch
+	reelBottomY        = 1520 // clears Reels bottom caption & audio bar
+	reelProgressY      = 176
+	reelFooterLine     = 1468
 )
+
+// reelFFmpegArgs builds the shared ffmpeg arguments for both storyboard and
+// browser-walkthrough 9:16 Reels with explicit BT.709 conversion/VUI tags,
+// closed 2s GOP, VBV rate cap, Apple-compatible avc1/aac_low tags, and
+// +faststart moov placement.
+func reelFFmpegArgs(audioPath, outPath string) []string {
+	fps := strconv.Itoa(reelFPS)
+	return []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "rawvideo",
+		"-pix_fmt", "rgba",
+		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
+		"-r", fps,
+		"-i", "pipe:0",
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-vf", "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+		"-c:v", "libx264",
+		"-preset", "veryfast",
+		"-crf", "22",
+		"-profile:v", "high",
+		"-level", "4.0",
+		"-tag:v", "avc1",
+		"-pix_fmt", "yuv420p",
+		"-colorspace", "bt709",
+		"-color_primaries", "bt709",
+		"-color_trc", "bt709",
+		"-color_range", "tv",
+		"-r", fps,
+		"-g", "60",
+		"-maxrate", "8M",
+		"-bufsize", "16M",
+		"-threads", "1",
+		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2:keyint=60:min-keyint=30:open-gop=0",
+		"-c:a", "aac",
+		"-profile:a", "aac_low",
+		"-b:a", "128k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-movflags", "+faststart",
+		"-shortest",
+		outPath,
+	}
+}
+
+// boundedStderrBuffer retains at most the last max bytes written to it so a
+// noisy ffmpeg process cannot grow memory unboundedly.
+type boundedStderrBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func newBoundedStderrBuffer(max int) *boundedStderrBuffer {
+	return &boundedStderrBuffer{max: max}
+}
+
+func (b *boundedStderrBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf.Reset()
+		b.buf.Write(p[len(p)-b.max:])
+		return len(p), nil
+	}
+	overflow := b.buf.Len() + len(p) - b.max
+	if overflow > 0 {
+		tail := append([]byte(nil), b.buf.Bytes()[overflow:]...)
+		b.buf.Reset()
+		b.buf.Write(tail)
+	}
+	b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *boundedStderrBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // ReelResult holds the encoded Instagram Reel MP4 bytes and metadata.
 type ReelResult struct {
@@ -180,39 +266,14 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 	// Stream raw RGBA frames directly into single-threaded libx264 instead of
 	// running ffmpeg xfade over 4 parallel -loop 1 PNG decoders (~1.26 GB RSS ->
 	// ~320 MB RSS), keeping app pods well below memory limits without temp PNGs.
-	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "rawvideo",
-		"-pix_fmt", "rgba",
-		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
-		"-r", strconv.Itoa(reelFPS),
-		"-i", "pipe:0",
-		"-i", audioPath,
-		"-map", "0:v:0",
-		"-map", "1:a:0",
-		"-c:v", "libx264",
-		"-preset", "veryfast",
-		"-crf", "22",
-		"-profile:v", "high",
-		"-level", "4.0",
-		"-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(reelFPS),
-		"-threads", "1",
-		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2",
-		"-c:a", "aac",
-		"-b:a", "128k",
-		"-ar", "48000",
-		"-ac", "2",
-		"-movflags", "+faststart",
-		"-shortest",
-		outPath,
-	}
+	args := reelFFmpegArgs(audioPath, outPath)
 
 	encCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(encCtx, ffmpegPath, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+	stderr := newBoundedStderrBuffer(maxReelStderrBytes)
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ReelResult{}, fmt.Errorf("card: ffmpeg stdin pipe: %w", err)
@@ -221,6 +282,21 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		_ = stdin.Close()
 		return ReelResult{}, fmt.Errorf("card: start ffmpeg reel encoder: %w", err)
 	}
+
+	// Ensure ffmpeg is always terminated and reaped on any early return or panic
+	// so no zombie processes or blocked goroutines remain.
+	waited := false
+	defer func() {
+		if !waited {
+			_ = stdin.Close()
+			cancel()
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+			waited = true
+		}
+	}()
 
 	theme = theme.withDefaults(DefaultZenitTheme())
 	p := resolvePalette(theme)
@@ -231,6 +307,20 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 	m := reelLayoutMetrics()
 
 	frameBuf := make([]byte, reelWidth*reelHeight*4)
+	defer func() {
+		frameBuf = nil
+		scenes = nil
+	}()
+
+	writeBuf := func(pix []byte) error {
+		if err := encCtx.Err(); err != nil {
+			return err
+		}
+		_, werr := stdin.Write(pix)
+		return werr
+	}
+
+	sceneCount := len(scenes)
 	var writeErr error
 	for i := 0; i < len(scenes) && writeErr == nil; i++ {
 		leadFade := 0
@@ -243,14 +333,11 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		}
 		hold := max(1, durFrames[i]-leadFade-trailFade)
 		pix := scenes[i].Pix
-		for f := 0; f < hold; f++ {
+		for f := 0; f < hold && writeErr == nil; f++ {
 			copy(frameBuf, pix)
 			frac := float64(f+1) / float64(hold)
 			drawReelProgressBarSmooth(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)}, m, p, accent, i, len(scenes), frac)
-			if _, err := stdin.Write(frameBuf); err != nil {
-				writeErr = err
-				break
-			}
+			writeErr = writeBuf(frameBuf)
 		}
 		if writeErr != nil || i == len(scenes)-1 {
 			scenes[i] = nil
@@ -258,29 +345,37 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		}
 		next := scenes[i+1]
 		isOutroFade := i == len(scenes)-2
-		for f := 0; f < fadeFrames; f++ {
+		for f := 0; f < fadeFrames && writeErr == nil; f++ {
 			t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
 			if isOutroFade {
 				blendFrames(frameBuf, pix, next.Pix, t)
 			} else {
 				slideLeftFrames(frameBuf, pix, next.Pix, reelWidth, reelHeight, t)
 			}
-			if _, err := stdin.Write(frameBuf); err != nil {
-				writeErr = err
-				break
-			}
+			writeErr = writeBuf(frameBuf)
 		}
 		// Release finished scene buffer so Go GC can reclaim ~8.3 MB immediately.
 		scenes[i] = nil
 	}
+
+	frameBuf = nil
+	scenes = nil
+
 	_ = stdin.Close()
+	if writeErr != nil && encCtx.Err() != nil {
+		cancel()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
 
 	waitErr := cmd.Wait()
+	waited = true
+	if ctx.Err() != nil {
+		return ReelResult{}, ctx.Err()
+	}
 	if waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 400 {
-			msg = msg[:400]
-		}
+		msg := truncateRunes(strings.TrimSpace(stderr.String()), 400)
 		return ReelResult{}, fmt.Errorf("card: ffmpeg reel encode failed: %w (%s)", waitErr, msg)
 	}
 	if writeErr != nil {
@@ -306,7 +401,7 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		Width:      reelWidth,
 		Height:     reelHeight,
 		DurationMS: int64(totalDur * 1000),
-		SceneCount: len(scenes),
+		SceneCount: sceneCount,
 		Spec:       spec,
 	}, nil
 }
