@@ -442,7 +442,7 @@ func cleanupDOMScript(maskPII bool) string {
 		try {
 			const style = document.createElement('style');
 			style.textContent = [
-				'[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i],',
+				'app-cookie-banner, [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i],',
 				'[aria-label*="cookie" i], [aria-label*="consent" i], [aria-label*="einwilligung" i],',
 				'.cdk-overlay-container [class*="cookie" i], .crisp-client, #hubspot-messages-iframe-container,',
 				'#intercom-container, [id*="tawk" i], [class*="chat-widget" i], .z-toast-container {',

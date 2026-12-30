@@ -243,7 +243,7 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 				ErrAuthRequired, resp.StatusCode, redactSecret(strings.TrimSpace(string(body)), tok))
 		}
 
-		cookies := parseSetCookies(resp.Cookies(), targetParsed)
+		cookies := parseSetCookies(resp.Cookies(), resp.Request.URL, targetParsed)
 		if len(cookies) == 0 {
 			return noop, fmt.Errorf("%w: synthetic session returned no cookies", ErrAuthRequired)
 		}
@@ -307,7 +307,7 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 			return noop, fmt.Errorf("%w: login_api HTTP %d", ErrAuthRequired, resp.StatusCode)
 		}
 
-		cookies := parseSetCookies(resp.Cookies(), targetParsed)
+		cookies := parseSetCookies(resp.Cookies(), resp.Request.URL, targetParsed)
 		if len(cookies) == 0 {
 			// Some APIs return an accessToken JSON field instead of Set-Cookie.
 			var tokResp struct {
@@ -414,17 +414,29 @@ func acquireAuth(ctx context.Context, ic *isolatedContext, targetURL string, cfg
 	}
 }
 
-func parseSetCookies(raw []*http.Cookie, target *url.URL) []cdpCookie {
-	out := make([]cdpCookie, 0, len(raw))
-	targetHost := target.Hostname()
-	isHTTPS := strings.EqualFold(target.Scheme, "https")
+func parseSetCookies(raw []*http.Cookie, apiURL, target *url.URL) []cdpCookie {
+	out := make([]cdpCookie, 0, len(raw)*2)
+	targetHost := ""
+	isHTTPS := false
+	if target != nil {
+		targetHost = target.Hostname()
+		isHTTPS = strings.EqualFold(target.Scheme, "https")
+	}
+	apiHost := ""
+	if apiURL != nil {
+		apiHost = apiURL.Hostname()
+		if strings.EqualFold(apiURL.Scheme, "https") {
+			isHTTPS = true
+		}
+	}
+	now := time.Now()
 	for _, ck := range raw {
 		if ck == nil || strings.TrimSpace(ck.Name) == "" {
 			continue
 		}
-		domain := strings.TrimSpace(ck.Domain)
-		if domain == "" {
-			domain = targetHost
+		// Skip deletion cookies (empty value or already expired).
+		if ck.Value == "" || ck.MaxAge < 0 || (!ck.Expires.IsZero() && ck.Expires.Before(now)) {
+			continue
 		}
 		path := ck.Path
 		if path == "" {
@@ -439,19 +451,32 @@ func parseSetCookies(raw []*http.Cookie, target *url.URL) []cdpCookie {
 		case http.SameSiteNoneMode:
 			sameSite = "None"
 		}
-		c := cdpCookie{
-			Name:     ck.Name,
-			Value:    ck.Value,
-			Domain:   domain,
-			Path:     path,
-			Secure:   ck.Secure && isHTTPS,
-			HTTPOnly: ck.HttpOnly,
-			SameSite: sameSite,
+		domains := []string{}
+		if d := strings.TrimSpace(ck.Domain); d != "" {
+			domains = append(domains, d)
+		} else {
+			if apiHost != "" {
+				domains = append(domains, apiHost)
+			}
+			if targetHost != "" && !strings.EqualFold(targetHost, apiHost) {
+				domains = append(domains, targetHost)
+			}
 		}
-		if !ck.Expires.IsZero() {
-			c.Expires = float64(ck.Expires.Unix())
+		for _, domain := range domains {
+			c := cdpCookie{
+				Name:     ck.Name,
+				Value:    ck.Value,
+				Domain:   domain,
+				Path:     path,
+				Secure:   ck.Secure && isHTTPS,
+				HTTPOnly: ck.HttpOnly,
+				SameSite: sameSite,
+			}
+			if !ck.Expires.IsZero() {
+				c.Expires = float64(ck.Expires.Unix())
+			}
+			out = append(out, c)
 		}
-		out = append(out, c)
 	}
 	return out
 }

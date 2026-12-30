@@ -11,9 +11,11 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -251,6 +253,24 @@ func TestCaptureSyntheticSession(t *testing.T) {
 	}
 	if len(cdp.cookies) != 1 || cdp.cookies[0].Name != "access_token" {
 		t.Fatalf("expected access_token injected via CDP, got %+v", cdp.cookies)
+	}
+}
+
+func TestParseSetCookiesPropagatesAPIAndTargetDomains(t *testing.T) {
+	apiURL, _ := url.Parse("https://api.zenit-hosting.de/api/v1/synthetic/session")
+	targetURL, _ := url.Parse("https://zenit-hosting.de/user/dashboard")
+	cookies := parseSetCookies([]*http.Cookie{
+		{Name: "refresh_token", Value: "", Expires: time.Now().Add(-time.Hour)},
+		{Name: "access_token", Value: "jwt-123", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: time.Now().Add(2 * time.Hour)},
+	}, apiURL, targetURL)
+	if len(cookies) != 2 {
+		t.Fatalf("expected 2 cookies (api + target), got %d: %+v", len(cookies), cookies)
+	}
+	if cookies[0].Domain != "api.zenit-hosting.de" || cookies[1].Domain != "zenit-hosting.de" {
+		t.Fatalf("unexpected domains: %+v", cookies)
+	}
+	if !cookies[0].Secure || !cookies[0].HTTPOnly || cookies[0].SameSite != "Lax" {
+		t.Fatalf("unexpected cookie attrs: %+v", cookies[0])
 	}
 }
 
