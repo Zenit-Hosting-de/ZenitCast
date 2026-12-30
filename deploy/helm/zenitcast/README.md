@@ -86,7 +86,8 @@ helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast
   IngressClass.
 - With `ingress.tls.clusterIssuer` the chart adds the `cert-manager.io/cluster-issuer` annotation and cert-manager
   stores the certificate in the Secret `<fullname>-tls` (or `ingress.tls.secretName` if set).
-- With ingress-nginx the chart raises the body size limit to 17m (credential archive uploads are up to 16 MiB) and
+- With ingress-nginx the chart raises the body size limit to 52m (style screenshot imports accept up to 6 × 8 MiB
+  multipart / 50 MiB cap; credential archive uploads are up to 16 MiB) and
   the proxy timeouts for the WebSocket of the login console (`/api/ws/`). `ingress.nginxAnnotations` decides:
   - `name` (default): the annotations are added when `ingress.className` contains `nginx`. This needs no cluster
     access. `install.sh` sets `true` or `false` itself from the controller of the chosen class.
@@ -395,8 +396,14 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 - **NetworkPolicies.** `networkPolicy.defaultDeny` applies to *all* pods of the namespace; disable it when the
   namespace is shared. The bundled PostgreSQL accepts connections only from the app pods, Valkey only from app and
   worker; neither has egress. App and worker may reach DNS, outbound HTTPS (LLM vendors, CLI installers, sources)
-  and their database/Redis. Sources on plain HTTP need an `extraEgress` rule for port 80. The test pod may only
-  reach DNS and the app.
+  and their database/Redis. Sources on plain HTTP need an `extraEgress` rule for port 80. When `chrome.enabled=true`,
+  the optional headless Chrome sidecar accepts CDP (port 9222) only from the app pods and allows egress strictly to
+  DNS and public HTTPS (port 443; private RFC1918/CGNAT/ULA and link-local ranges are always blocked and
+  `networkPolicy.extraEgress` is never inherited). The test pod may only reach DNS and the app.
+- **Headless Chrome sidecar (`chrome.*`).** Optional isolated `chromedp/headless-shell` Deployment (`chrome.enabled=true`)
+  wired to the app via `ZENITCAST_CHROME_CDP_URL` for live browser reel capture (`internal/media/browser`). Runs under
+  Pod Security Standard `restricted` with `terminationGracePeriodSeconds: 15`, `--disable-dev-shm-usage` (uses `/tmp`
+  instead of a memory-backed `/dev/shm`), and supports immutable pinning via `chrome.image.digest`.
 - **Extra presets.** `presets` (file name to JSON) is rendered into a ConfigMap and mounted read-only at
   `<dataDir>/presets` in app (`/data/presets` by default, or `app.persistence.mountPath` + `/presets`) and
   `/data/presets` in worker, because the app validates adapter configurations against its own presets. The
@@ -426,7 +433,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `service.annotations` | `{}` | Extra annotations for the app Service. |
 | `ingress.enabled` | `false` | Create an Ingress for the app. |
 | `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised. |
-| `ingress.nginxAnnotations` | `"name"` | ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): `name` (class name contains "nginx"), `auto` (IngressClass lookup of the controller; needs get/list on IngressClasses), `true` or `false`. |
+| `ingress.nginxAnnotations` | `"name"` | ingress-nginx annotations (proxy-body-size 52m, proxy-read/send-timeout 3600): `name` (class name contains "nginx"), `auto` (IngressClass lookup of the controller; needs get/list on IngressClasses), `true` or `false`. |
 | `ingress.host` | `""` | Host name, e.g. cast.example.org (required with enabled). |
 | `ingress.tls.secretName` | `""` | Existing TLS Secret for the host. |
 | `ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate (Secret <fullname>-tls unless secretName is set). |
@@ -440,7 +447,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `redis.image` | `"docker.io/valkey/valkey:8-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7"` | Valkey image, pinned by digest. |
 | `storageClass` | `""` | StorageClass of all volumes. Empty: cluster default. |
 | `app.replicaCount` | `1` | App replicas (the app can be scaled; the worker always runs once). |
-| `app.resources` | `{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"512Mi"}}` | App resources. |
+| `app.resources` | `{"requests":{"cpu":"100m","memory":"256Mi"},"limits":{"memory":"1Gi"}}` | App resources. |
 | `app.publishMaxLateness` | `""` | How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h). |
 | `app.pdb.enabled` | `false` | Create a PodDisruptionBudget (`policy/v1`) for the app (only when `app.replicaCount > 1`). |
 | `app.pdb.minAvailable` | `null` | Minimum available app pods (integer or percentage; mutually exclusive with `maxUnavailable`; effective default `1` in template when neither is set). |
@@ -470,3 +477,9 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `networkPolicy.redisEgress` | `[{"to":[{"namespaceSelector":{}},{"ipBlock":{"cidr":"10.0.0.0/8"}},{"ipBlock":{"cidr":"172.16.0.0/12"}},{"ipBlock":{"cidr":"192.168.0.0/16"}}],"ports":[{"protocol":"TCP","port":6379}]}]` | Egress rules (to + ports) of app and worker to an external Redis. Narrow to your instance. |
 | `networkPolicy.extraEgress` | `[]` | Extra egress rules of app and worker (e.g. plain HTTP feeds on port 80). Never add database destinations. |
 | `tests.image` | `""` | Image of the helm test pod (needs sh and curl). Empty: the app image. |
+| `chrome.enabled` | `false` | Deploy an isolated headless-shell sidecar reachable only by the app pod (`ZENITCAST_CHROME_CDP_URL`). |
+| `chrome.image.repository` | `"chromedp/headless-shell"` | Headless Chrome container image repository. |
+| `chrome.image.tag` | `"160.0.8195.45"` | Headless Chrome image tag. |
+| `chrome.image.digest` | `""` | Image digest (`sha256:...`). Takes precedence over `chrome.image.tag`. |
+| `chrome.image.pullPolicy` | `"IfNotPresent"` | Pull policy (`""`, `"Always"`, `"IfNotPresent"`, or `"Never"`). |
+| `chrome.resources` | `{"requests":{"cpu":"100m","memory":"256Mi"},"limits":{"cpu":"1000m","memory":"1536Mi"}}` | Headless Chrome resources. |

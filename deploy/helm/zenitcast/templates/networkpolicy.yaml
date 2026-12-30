@@ -174,7 +174,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: chrome
   annotations:
-    zenitcast.io/note: "Ingress: CDP (9222) only from the app pods. Egress: DNS and HTTPS (443)."
+    zenitcast.io/note: "Ingress: CDP (9222) only from the app pods. Egress: DNS and public HTTPS (443) only (private/link-local ranges blocked; no extraEgress)."
 spec:
   podSelector:
     matchLabels:
@@ -192,7 +192,7 @@ spec:
           port: 9222
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
-    {{- include "zenitcast.httpsEgress" . | nindent 4 }}
+    {{- include "zenitcast.chromeHttpsEgress" . | nindent 4 }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
