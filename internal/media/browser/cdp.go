@@ -74,8 +74,9 @@ type cdpClient struct {
 	readDone chan struct{}
 	once     sync.Once
 
-	evMu    sync.Mutex
-	waiters []eventWaiter
+	evMu     sync.Mutex
+	evClosed bool
+	waiters  []eventWaiter
 }
 
 type eventWaiter struct {
@@ -350,6 +351,9 @@ func (c *cdpClient) readLoop() {
 				}
 				rem = append(rem, w)
 			}
+			for i := len(rem); i < len(c.waiters); i++ {
+				c.waiters[i] = eventWaiter{}
+			}
 			c.waiters = rem
 			c.evMu.Unlock()
 		}
@@ -371,8 +375,10 @@ func (c *cdpClient) failAll(err error) {
 	c.mu.Unlock()
 
 	c.evMu.Lock()
-	for _, w := range c.waiters {
+	c.evClosed = true
+	for i, w := range c.waiters {
 		close(w.ch)
+		c.waiters[i] = eventWaiter{}
 	}
 	c.waiters = nil
 	c.evMu.Unlock()
@@ -382,8 +388,12 @@ func (c *cdpClient) Close() error {
 	var err error
 	c.once.Do(func() {
 		c.failAll(errors.New("cdp client closed"))
-		err = c.conn.Close(websocket.StatusNormalClosure, "done")
-		<-c.readDone
+		if c.conn != nil {
+			err = c.conn.Close(websocket.StatusNormalClosure, "done")
+		}
+		if c.readDone != nil {
+			<-c.readDone
+		}
 		if c.cleanup != nil {
 			c.cleanup()
 		}
@@ -463,16 +473,40 @@ func (c *cdpClient) call(ctx context.Context, sessionID, method string, params a
 	}
 }
 
-func (c *cdpClient) waitEvent(sessionID, method string) <-chan cdpEvent {
+func (c *cdpClient) waitEvent(sessionID, method string) (<-chan cdpEvent, func()) {
 	ch := make(chan cdpEvent, 1)
 	c.evMu.Lock()
+	if c.evClosed {
+		c.evMu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	c.waiters = append(c.waiters, eventWaiter{
 		sessionID: sessionID,
 		method:    method,
 		ch:        ch,
 	})
 	c.evMu.Unlock()
-	return ch
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			c.evMu.Lock()
+			rem := c.waiters[:0]
+			for _, w := range c.waiters {
+				if w.ch == ch {
+					continue
+				}
+				rem = append(rem, w)
+			}
+			for i := len(rem); i < len(c.waiters); i++ {
+				c.waiters[i] = eventWaiter{}
+			}
+			c.waiters = rem
+			c.evMu.Unlock()
+		})
+	}
+	return ch, cancel
 }
 
 type isolatedContext struct {
@@ -500,7 +534,9 @@ func (c *cdpClient) newIsolatedContext(ctx context.Context) (*isolatedContext, e
 		"url":              "about:blank",
 		"browserContextId": bcRes.BrowserContextID,
 	}, &tRes); err != nil {
-		_ = c.call(context.Background(), "", "Target.disposeBrowserContext", map[string]any{
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.call(cleanupCtx, "", "Target.disposeBrowserContext", map[string]any{
 			"browserContextId": bcRes.BrowserContextID,
 		}, nil)
 		return nil, err
@@ -513,8 +549,10 @@ func (c *cdpClient) newIsolatedContext(ctx context.Context) (*isolatedContext, e
 		"targetId": tRes.TargetID,
 		"flatten":  true,
 	}, &aRes); err != nil {
-		_ = c.call(context.Background(), "", "Target.closeTarget", map[string]any{"targetId": tRes.TargetID}, nil)
-		_ = c.call(context.Background(), "", "Target.disposeBrowserContext", map[string]any{"browserContextId": bcRes.BrowserContextID}, nil)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.call(cleanupCtx, "", "Target.closeTarget", map[string]any{"targetId": tRes.TargetID}, nil)
+		_ = c.call(cleanupCtx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": bcRes.BrowserContextID}, nil)
 		return nil, err
 	}
 
@@ -527,7 +565,7 @@ func (c *cdpClient) newIsolatedContext(ctx context.Context) (*isolatedContext, e
 }
 
 func (ic *isolatedContext) Close() {
-	if ic == nil || ic.closed {
+	if ic == nil || ic.closed || ic.client == nil {
 		return
 	}
 	ic.closed = true

@@ -48,6 +48,18 @@ func SelectNextPillar(
 	recentRuns []domain.AutopilotRun,
 	isLive func(tag string) bool,
 ) *brand.ContentPillar {
+	return SelectNextPillarWithFeedback(pillars, recentRuns, isLive, FeedbackDecision{})
+}
+
+// SelectNextPillarWithFeedback chooses the next eligible content pillar using
+// deterministic deficit-weighted rotation adjusted by bounded feedback
+// multipliers when fb.Active is true. Multipliers are clamped to [0.75, 1.35].
+func SelectNextPillarWithFeedback(
+	pillars []brand.ContentPillar,
+	recentRuns []domain.AutopilotRun,
+	isLive func(tag string) bool,
+	fb FeedbackDecision,
+) *brand.ContentPillar {
 	if len(pillars) == 0 {
 		return nil
 	}
@@ -55,7 +67,7 @@ func SelectNextPillar(
 	var best *brand.ContentPillar
 	bestScore := 0.0
 	bestLastIdx := -1
-	bestWeight := -1
+	bestWeight := -1.0
 
 	noRunIdx := len(recentRuns) + 1
 	liveCache := map[string]bool{}
@@ -90,8 +102,13 @@ func SelectNextPillar(
 			}
 		}
 
-		w := p.Weight()
-		score := (float64(count) + 0.5) / float64(w)
+		w := float64(p.Weight())
+		if fb.Active {
+			if mult, ok := lookupPillarMultiplier(fb.PillarMultipliers, p.ID); ok {
+				w *= clampFeedbackMultiplier(mult)
+			}
+		}
+		score := (float64(count) + 0.5) / w
 
 		better := false
 		switch {
@@ -179,7 +196,13 @@ func (s *Service) checkLiveContext(ctx context.Context, tag string) bool {
 	return ok
 }
 
-func (s *Service) choosePillarForKind(ctx context.Context, cfg Config, requestedID, preferredKind string) (*brand.ContentPillar, error) {
+func (s *Service) choosePillarForKind(
+	ctx context.Context,
+	cfg Config,
+	requestedID, preferredKind string,
+	recent []domain.AutopilotRun,
+	fb FeedbackDecision,
+) (*brand.ContentPillar, error) {
 	if len(cfg.Pillars) == 0 {
 		if strings.TrimSpace(requestedID) != "" {
 			return nil, errPillarUnavailable(requestedID)
@@ -201,8 +224,7 @@ func (s *Service) choosePillarForKind(ctx context.Context, cfg Config, requested
 		return nil, errPillarUnavailable(requestedID)
 	}
 
-	var recent []domain.AutopilotRun
-	if s.store != nil {
+	if recent == nil && s.store != nil {
 		if list, err := s.store.ListAutopilotRuns(ctx, maxRunListLimit); err == nil {
 			recent = list
 		} else {
@@ -221,13 +243,13 @@ func (s *Service) choosePillarForKind(ctx context.Context, cfg Config, requested
 			}
 		}
 		if len(matching) > 0 {
-			if picked := SelectNextPillar(matching, recent, isLive); picked != nil {
+			if picked := SelectNextPillarWithFeedback(matching, recent, isLive, fb); picked != nil {
 				return picked, nil
 			}
 		}
 	}
 
-	return SelectNextPillar(cfg.Pillars, recent, isLive), nil
+	return SelectNextPillarWithFeedback(cfg.Pillars, recent, isLive, fb), nil
 }
 
 func errPillarUnavailable(id string) error {

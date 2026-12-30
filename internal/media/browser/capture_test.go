@@ -404,3 +404,233 @@ func TestValidateTargetURLBlocksSSRF(t *testing.T) {
 		t.Errorf("expected disallowed host to be blocked")
 	}
 }
+
+func TestComputePerURLBudgetBounds(t *testing.T) {
+	tests := []struct {
+		name      string
+		remaining time.Duration
+		urls      int
+		want      time.Duration
+	}{
+		{name: "3 urls full 60s", remaining: 60 * time.Second, urls: 3, want: 20 * time.Second},
+		{name: "1 url clamped to max 35s", remaining: 60 * time.Second, urls: 1, want: 35 * time.Second},
+		{name: "3 urls 30s raised to min 12s", remaining: 30 * time.Second, urls: 3, want: 12 * time.Second},
+		{name: "remaining below min capped to remaining", remaining: 7 * time.Second, urls: 2, want: 7 * time.Second},
+		{name: "2 urls 65s fair split", remaining: 65 * time.Second, urls: 2, want: 32500 * time.Millisecond},
+		{name: "expired returns zero", remaining: 0, urls: 2, want: 0},
+		{name: "negative returns zero", remaining: -time.Second, urls: 1, want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := computePerURLBudget(tc.remaining, tc.urls); got != tc.want {
+				t.Fatalf("computePerURLBudget(%v, %d) = %v, want %v", tc.remaining, tc.urls, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCDPWaitEventUnsubscribeAndCloseNoLeak(t *testing.T) {
+	c := &cdpClient{
+		pending: make(map[int64]chan cdpEnvelope),
+	}
+
+	// Register multiple waiters and unsubscribe some (idempotently).
+	_, cancel1 := c.waitEvent("sess-1", "Page.loadEventFired")
+	ch2, cancel2 := c.waitEvent("sess-1", "Page.loadEventFired")
+	_, cancel3 := c.waitEvent("sess-2", "Page.domContentEventFired")
+
+	c.evMu.Lock()
+	if got := len(c.waiters); got != 3 {
+		c.evMu.Unlock()
+		t.Fatalf("expected 3 waiters, got %d", got)
+	}
+	c.evMu.Unlock()
+
+	// Double cancel must be safe and remove only its waiter.
+	cancel1()
+	cancel1()
+	c.evMu.Lock()
+	if got := len(c.waiters); got != 2 {
+		c.evMu.Unlock()
+		t.Fatalf("expected 2 waiters after cancel1, got %d", got)
+	}
+	c.evMu.Unlock()
+
+	// Close must drain all remaining waiters and close their channels.
+	_ = c.Close()
+	c.evMu.Lock()
+	rem := len(c.waiters)
+	closed := c.evClosed
+	c.evMu.Unlock()
+	if rem != 0 || !closed {
+		t.Fatalf("expected 0 waiters and evClosed=true after Close, got rem=%d closed=%v", rem, closed)
+	}
+
+	select {
+	case _, ok := <-ch2:
+		if ok {
+			t.Fatal("expected ch2 to be closed on client Close")
+		}
+	default:
+		t.Fatal("expected ch2 to be immediately readable (closed)")
+	}
+
+	// Calling cancel2/cancel3 after Close must be safe.
+	cancel2()
+	cancel3()
+
+	// Registering after Close must return an already-closed channel and not grow waiters.
+	chAfter, cancelAfter := c.waitEvent("sess-1", "Page.loadEventFired")
+	cancelAfter()
+	if _, ok := <-chAfter; ok {
+		t.Fatal("expected waitEvent after Close to return closed channel")
+	}
+	c.evMu.Lock()
+	if len(c.waiters) != 0 {
+		c.evMu.Unlock()
+		t.Fatalf("expected 0 waiters after closed waitEvent, got %d", len(c.waiters))
+	}
+	c.evMu.Unlock()
+}
+
+func TestDecodeGuardedPNG_MemoryBounds(t *testing.T) {
+	// Empty payload rejected.
+	if _, err := decodeGuardedPNG(nil); err == nil {
+		t.Fatal("expected error for empty PNG payload")
+	}
+
+	// Oversized byte slice rejected before decode.
+	tooBig := make([]byte, MaxCapturedPNGBytes+1)
+	if _, err := decodeGuardedPNG(tooBig); err == nil {
+		t.Fatal("expected error for payload > MaxCapturedPNGBytes")
+	}
+
+	// Dimension > MaxCapturedImageDim rejected via DecodeConfig before full pixel decode.
+	wide := image.NewPaletted(image.Rect(0, 0, MaxCapturedImageDim+1, 2), color.Palette{color.Black})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, wide); err != nil {
+		t.Fatalf("encode wide png: %v", err)
+	}
+	if _, err := decodeGuardedPNG(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "exceed limits") {
+		t.Fatalf("expected dimension limit error, got %v", err)
+	}
+
+	// Total pixels > MaxCapturedPixels (e.g., 4001x4001 = 16,008,001 > 16,000,000) rejected.
+	hugePix := image.NewPaletted(image.Rect(0, 0, 4001, 4001), color.Palette{color.Black})
+	buf.Reset()
+	if err := png.Encode(&buf, hugePix); err != nil {
+		t.Fatalf("encode huge png: %v", err)
+	}
+	if _, err := decodeGuardedPNG(buf.Bytes()); err == nil || !strings.Contains(err.Error(), "exceed limits") {
+		t.Fatalf("expected MaxCapturedPixels limit error, got %v", err)
+	}
+
+	// Valid RGBA PNG decodes cleanly.
+	valid := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	buf.Reset()
+	if err := png.Encode(&buf, valid); err != nil {
+		t.Fatalf("encode valid png: %v", err)
+	}
+	got, err := decodeGuardedPNG(buf.Bytes())
+	if err != nil {
+		t.Fatalf("expected valid PNG to decode, got %v", err)
+	}
+	if got.Bounds().Dx() != 64 || got.Bounds().Dy() != 64 {
+		t.Fatalf("unexpected decoded bounds: %v", got.Bounds())
+	}
+}
+
+func TestCaptureTimeoutAndFriendlyGermanErrors(t *testing.T) {
+	// 1. Timeout error wraps ErrCaptureTimeout with German message and no secrets.
+	authCfg := &AuthConfig{
+		Password:       "super-secret-password",
+		SyntheticToken: "zst_top_secret_token",
+		CookieHeader:   "session=secret-cookie-val",
+	}
+	tErr := formatCaptureError(context.DeadlineExceeded, "zenit-hosting.de/flex", authCfg)
+	if !errors.Is(tErr, ErrCaptureTimeout) {
+		t.Fatalf("expected ErrCaptureTimeout, got %v", tErr)
+	}
+	if !strings.Contains(tErr.Error(), "Zeitbudget") {
+		t.Fatalf("expected German timeout message, got %q", tErr.Error())
+	}
+
+	// 2. Chrome unavailable wraps ErrChromeUnavailable with clean German message (no internal paths/stacktraces).
+	cErr := formatCaptureError(errors.Join(ErrChromeUnavailable, errors.New("/usr/bin/chromium stderr stacktrace")), "", authCfg)
+	if !errors.Is(cErr, ErrChromeUnavailable) {
+		t.Fatalf("expected ErrChromeUnavailable, got %v", cErr)
+	}
+	if strings.Contains(cErr.Error(), "/usr/bin/chromium") || strings.Contains(cErr.Error(), "stacktrace") {
+		t.Fatalf("chrome error leaked internal details: %q", cErr.Error())
+	}
+
+	// 3. Auth error wraps ErrAuthRequired without leaking secrets.
+	aErr := formatCaptureError(errors.Join(ErrAuthRequired, errors.New("token zst_top_secret_token rejected")), "zenit-hosting.de/user", authCfg)
+	if !errors.Is(aErr, ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired, got %v", aErr)
+	}
+	if strings.Contains(aErr.Error(), "zst_top_secret_token") {
+		t.Fatalf("auth error leaked secret: %q", aErr.Error())
+	}
+
+	// 4. End-to-end Capture timeout on a hung CDP page returns ErrCaptureTimeout.
+	hungMux := http.NewServeMux()
+	hungMux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"webSocketDebuggerUrl": "ws://127.0.0.1:9999/devtools/browser/hung",
+		})
+	})
+	hungMux.HandleFunc("/devtools/browser/hung", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID        int64  `json:"id"`
+				SessionID string `json:"sessionId"`
+				Method    string `json:"method"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			if req.Method == "Page.navigate" {
+				// Simulate a hung page that never replies to Page.navigate.
+				<-r.Context().Done()
+				return
+			}
+			var result any = map[string]any{}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				result = map[string]any{"browserContextId": "bc-hung"}
+			case "Target.createTarget":
+				result = map[string]any{"targetId": "tgt-hung"}
+			case "Target.attachToTarget":
+				result = map[string]any{"sessionId": "sess-hung"}
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": result})
+			_ = conn.Write(r.Context(), websocket.MessageText, resp)
+		}
+	})
+	hungSrv := httptest.NewServer(hungMux)
+	defer hungSrv.Close()
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := Capture(shortCtx, CaptureRequest{
+		URLs:                 []string{"http://127.0.0.1:18080/slow"},
+		AuthMode:             AuthAnonymous,
+		CDPURL:               hungSrv.URL,
+		WaitAfterLoad:        1,
+		allowLoopbackForTest: true,
+	})
+	if err == nil || !errors.Is(err, ErrCaptureTimeout) {
+		t.Fatalf("expected ErrCaptureTimeout for hung page, got %v", err)
+	}
+}

@@ -25,11 +25,25 @@ const (
 	defaultMaxScrollCSS   = 2000
 	defaultWaitAfterLoad  = 1200 * time.Millisecond
 	defaultCaptureTimeout = 65 * time.Second
+	minPerURLBudget       = 12 * time.Second
+	maxPerURLBudget       = 35 * time.Second
 	maxScreensPerCapture  = 3
-	maxCapturedPNGBytes   = 16 << 20
-	maxCapturedImageDim   = 4096
-	maxCapturedPixels     = 16_000_000
+
+	// MaxCapturedPNGBytes caps the decoded PNG payload size per screenshot.
+	MaxCapturedPNGBytes = 16 << 20
+	// MaxCapturedImageDim caps each image axis (width/height) in pixels.
+	MaxCapturedImageDim = 4096
+	// MaxCapturedPixels caps total width*height pixels per captured screenshot.
+	MaxCapturedPixels = 16_000_000
+
+	maxCapturedPNGBytes = MaxCapturedPNGBytes
+	maxCapturedImageDim = MaxCapturedImageDim
+	maxCapturedPixels   = MaxCapturedPixels
 )
+
+// ErrCaptureTimeout indicates a browser capture or page navigation exceeded
+// its allocated time budget.
+var ErrCaptureTimeout = errors.New("browser: Zeitüberschreitung bei der Seitenaufnahme")
 
 // CaptureRequest describes a live headless-Chrome capture batch (1..3 URLs).
 type CaptureRequest struct {
@@ -120,20 +134,20 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 
 	client, err := connectCDP(capCtx, req.CDPURL, req.ChromeBin)
 	if err != nil {
-		return CaptureResult{}, err
+		return CaptureResult{}, formatCaptureError(err, "", req.Auth)
 	}
 	defer func() { _ = client.Close() }()
 
 	ic, err := client.newIsolatedContext(capCtx)
 	if err != nil {
-		return CaptureResult{}, fmt.Errorf("browser: create isolated context: %w", err)
+		return CaptureResult{}, formatCaptureError(fmt.Errorf("browser: create isolated context: %w", err), "", req.Auth)
 	}
 	defer ic.Close()
 
 	// Enable required CDP domains.
 	for _, domain := range []string{"Network.enable", "Page.enable", "Runtime.enable"} {
 		if err := client.call(capCtx, ic.sessionID, domain, nil, nil); err != nil {
-			return CaptureResult{}, fmt.Errorf("browser: %s: %w", domain, err)
+			return CaptureResult{}, formatCaptureError(fmt.Errorf("browser: %s: %w", domain, err), "", req.Auth)
 		}
 	}
 	if err := client.call(capCtx, ic.sessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
@@ -142,7 +156,7 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 		"deviceScaleFactor": dsf,
 		"mobile":            true,
 	}, nil); err != nil {
-		return CaptureResult{}, fmt.Errorf("browser: set viewport: %w", err)
+		return CaptureResult{}, formatCaptureError(fmt.Errorf("browser: set viewport: %w", err), "", req.Auth)
 	}
 	_ = client.call(capCtx, ic.sessionID, "Emulation.setEmulatedMedia", map[string]any{
 		"features": []map[string]string{
@@ -167,108 +181,67 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 		}
 		authCleanup, err := acquireAuth(capCtx, ic, urls[0], authCfg)
 		if err != nil {
-			return CaptureResult{}, err
+			return CaptureResult{}, formatCaptureError(err, displayPathForURL(urls[0]), req.Auth)
 		}
 		defer authCleanup()
 	}
 
 	screens := make([]CapturedScreen, 0, len(urls))
-	for _, rawURL := range urls {
-		if err := navigateAndSettle(capCtx, ic, rawURL, waitLoad); err != nil {
-			return CaptureResult{}, fmt.Errorf("browser: navigate %s: %w", displayPathForURL(rawURL), err)
-		}
-
-		curURL, _ := ic.evalString(capCtx, "location.href")
-		if curURL == "" {
-			curURL = rawURL
-		}
-		if wantAuth && !looksLikeLoginURL(rawURL) && looksLikeLoginURL(curURL) {
-			return CaptureResult{}, fmt.Errorf("%w: redirected to %s", ErrAuthRequired, displayPathForURL(curURL))
-		}
-
-		// Wait for Angular @defer / lazy chunks and skeleton loaders before cleaning overlays.
-		if waited, _ := ic.evalString(capCtx, waitForContentReadyScript); waited == "ready" || waited == "waited" {
-			select {
-			case <-capCtx.Done():
-				return CaptureResult{}, capCtx.Err()
-			case <-time.After(250 * time.Millisecond):
+	var (
+		lastTimeoutErr    error
+		lastTimeoutTarget string
+	)
+	for idx, rawURL := range urls {
+		targetLabel := displayPathForURL(rawURL)
+		if err := capCtx.Err(); err != nil {
+			if len(screens) > 0 && errors.Is(err, context.DeadlineExceeded) {
+				break
 			}
+			return CaptureResult{}, formatCaptureError(err, targetLabel, req.Auth)
 		}
 
-		// Hide cookie banners/chat widgets, trigger lazy images, wait briefly,
-		// and optionally mask PII inside authenticated views.
-		_, _ = ic.evalString(capCtx, cleanupDOMScript(req.MaskPII && wantAuth))
-		_, _ = ic.evalString(capCtx, scrollLazyLoadScript)
-		select {
-		case <-capCtx.Done():
-			return CaptureResult{}, capCtx.Err()
-		case <-time.After(350 * time.Millisecond):
-		}
-		_, _ = ic.evalString(capCtx, "window.scrollTo(0, 0); 'ok'")
-		// Re-run wait + cleanup after scroll so late-mounted @defer blocks, onboarding dialogs, or fixed bottom bars settle cleanly.
-		_, _ = ic.evalString(capCtx, waitForContentReadyScript)
-		_, _ = ic.evalString(capCtx, cleanupDOMScript(req.MaskPII && wantAuth))
-
-		var dims struct {
-			ScrollHeight float64 `json:"scrollHeight"`
-			Title        string  `json:"title"`
-		}
-		_ = ic.evalJSON(capCtx, `({
-			scrollHeight: Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0),
-			title: document.title || ''
-		})`, &dims)
-
-		clipH := float64(vh)
-		if dims.ScrollHeight > clipH {
-			clipH = dims.ScrollHeight
-		}
-		if clipH > float64(maxScroll) {
-			clipH = float64(maxScroll)
+		urlCtx := capCtx
+		var urlCancel context.CancelFunc
+		if deadline, ok := capCtx.Deadline(); ok {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				if len(screens) > 0 {
+					break
+				}
+				return CaptureResult{}, formatCaptureError(context.DeadlineExceeded, targetLabel, req.Auth)
+			}
+			budget := computePerURLBudget(rem, len(urls)-idx)
+			urlCtx, urlCancel = context.WithTimeout(capCtx, budget)
 		}
 
-		var shotRes struct {
-			Data string `json:"data"`
+		screen, err := captureSingleURL(urlCtx, client, ic, rawURL, vw, vh, dsf, maxScroll, waitLoad, wantAuth, req.MaskPII)
+		if urlCancel != nil {
+			urlCancel()
 		}
-		if err := client.call(capCtx, ic.sessionID, "Page.captureScreenshot", map[string]any{
-			"format":                "png",
-			"fromSurface":           true,
-			"captureBeyondViewport": true,
-			"clip": map[string]any{
-				"x":      0,
-				"y":      0,
-				"width":  float64(vw),
-				"height": clipH,
-				"scale":  1,
-			},
-		}, &shotRes); err != nil {
-			return CaptureResult{}, fmt.Errorf("browser: capture screenshot: %w", err)
-		}
-		if shotRes.Data == "" {
-			return CaptureResult{}, errors.New("browser: empty screenshot payload")
-		}
-		if len(shotRes.Data) > maxCapturedPNGBytes*2 {
-			return CaptureResult{}, errors.New("browser: screenshot payload exceeds limit")
-		}
-		pngBytes, err := base64.StdEncoding.DecodeString(shotRes.Data)
 		if err != nil {
-			return CaptureResult{}, fmt.Errorf("browser: decode screenshot base64: %w", err)
-		}
-		if len(pngBytes) > maxCapturedPNGBytes {
-			return CaptureResult{}, errors.New("browser: screenshot PNG exceeds size limit")
-		}
-		rgba, err := decodeGuardedPNG(pngBytes)
-		if err != nil {
-			return CaptureResult{}, err
+			// If a single URL hit its per-URL budget while the overall capture
+			// still has time left and additional URLs remain, stop loading and
+			// continue so one slow page does not starve subsequent screens.
+			isTimeout := errors.Is(err, ErrCaptureTimeout) || errors.Is(err, context.DeadlineExceeded)
+			if isTimeout && capCtx.Err() == nil && len(urls) > 1 {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = client.call(stopCtx, ic.sessionID, "Page.stopLoading", nil, nil)
+				stopCancel()
+				lastTimeoutErr = err
+				lastTimeoutTarget = targetLabel
+				continue
+			}
+			return CaptureResult{}, formatCaptureError(err, targetLabel, req.Auth)
 		}
 
-		screens = append(screens, CapturedScreen{
-			URL:              curURL,
-			DisplayPath:      displayPathForURL(curURL),
-			Title:            strings.TrimSpace(dims.Title),
-			Authenticated:    wantAuth,
-			Image:            rgba,
-			ViewportHeightPx: int(float64(vh) * dsf),
-		})
+		screens = append(screens, screen)
+	}
+
+	if len(screens) == 0 {
+		if lastTimeoutErr != nil {
+			return CaptureResult{}, formatCaptureError(lastTimeoutErr, lastTimeoutTarget, req.Auth)
+		}
+		return CaptureResult{}, formatCaptureError(ErrCaptureTimeout, "", req.Auth)
 	}
 
 	return CaptureResult{
@@ -278,8 +251,191 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 	}, nil
 }
 
+func captureSingleURL(
+	ctx context.Context,
+	client *cdpClient,
+	ic *isolatedContext,
+	rawURL string,
+	vw, vh int,
+	dsf float64,
+	maxScroll int,
+	waitLoad time.Duration,
+	wantAuth, maskPII bool,
+) (CapturedScreen, error) {
+	if err := navigateAndSettle(ctx, ic, rawURL, waitLoad); err != nil {
+		return CapturedScreen{}, fmt.Errorf("browser: navigate %s: %w", displayPathForURL(rawURL), err)
+	}
+
+	curURL, _ := ic.evalString(ctx, "location.href")
+	if curURL == "" {
+		curURL = rawURL
+	}
+	if wantAuth && !looksLikeLoginURL(rawURL) && looksLikeLoginURL(curURL) {
+		return CapturedScreen{}, fmt.Errorf("%w: Weiterleitung auf %s", ErrAuthRequired, displayPathForURL(curURL))
+	}
+
+	// Wait for Angular @defer / lazy chunks and skeleton loaders before cleaning overlays.
+	if waited, _ := ic.evalString(ctx, waitForContentReadyScript); waited == "ready" || waited == "waited" {
+		if err := waitContext(ctx, 250*time.Millisecond); err != nil {
+			return CapturedScreen{}, err
+		}
+	}
+
+	// Hide cookie banners/chat widgets, trigger lazy images, wait briefly,
+	// and optionally mask PII inside authenticated views.
+	_, _ = ic.evalString(ctx, cleanupDOMScript(maskPII && wantAuth))
+	_, _ = ic.evalString(ctx, scrollLazyLoadScript)
+	if err := waitContext(ctx, 350*time.Millisecond); err != nil {
+		return CapturedScreen{}, err
+	}
+	_, _ = ic.evalString(ctx, "window.scrollTo(0, 0); 'ok'")
+	// Re-run wait + cleanup after scroll so late-mounted @defer blocks, onboarding dialogs, or fixed bottom bars settle cleanly.
+	_, _ = ic.evalString(ctx, waitForContentReadyScript)
+	_, _ = ic.evalString(ctx, cleanupDOMScript(maskPII && wantAuth))
+
+	var dims struct {
+		ScrollHeight float64 `json:"scrollHeight"`
+		Title        string  `json:"title"`
+	}
+	_ = ic.evalJSON(ctx, `({
+		scrollHeight: Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0),
+		title: document.title || ''
+	})`, &dims)
+
+	clipH := float64(vh)
+	if dims.ScrollHeight > clipH {
+		clipH = dims.ScrollHeight
+	}
+	if clipH > float64(maxScroll) {
+		clipH = float64(maxScroll)
+	}
+
+	var shotRes struct {
+		Data string `json:"data"`
+	}
+	if err := client.call(ctx, ic.sessionID, "Page.captureScreenshot", map[string]any{
+		"format":                "png",
+		"fromSurface":           true,
+		"captureBeyondViewport": true,
+		"clip": map[string]any{
+			"x":      0,
+			"y":      0,
+			"width":  float64(vw),
+			"height": clipH,
+			"scale":  1,
+		},
+	}, &shotRes); err != nil {
+		return CapturedScreen{}, fmt.Errorf("browser: capture screenshot: %w", err)
+	}
+	if shotRes.Data == "" {
+		return CapturedScreen{}, errors.New("browser: empty screenshot payload")
+	}
+	if len(shotRes.Data) > base64.StdEncoding.EncodedLen(maxCapturedPNGBytes) {
+		shotRes.Data = ""
+		return CapturedScreen{}, errors.New("browser: screenshot payload exceeds limit")
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(shotRes.Data)
+	shotRes.Data = ""
+	if err != nil {
+		return CapturedScreen{}, fmt.Errorf("browser: decode screenshot base64: %w", err)
+	}
+	if len(pngBytes) > maxCapturedPNGBytes {
+		pngBytes = nil
+		return CapturedScreen{}, errors.New("browser: screenshot PNG exceeds size limit")
+	}
+	rgba, err := decodeGuardedPNG(pngBytes)
+	shotRes.Data = ""
+	pngBytes = nil
+	if err != nil {
+		return CapturedScreen{}, err
+	}
+
+	return CapturedScreen{
+		URL:              curURL,
+		DisplayPath:      displayPathForURL(curURL),
+		Title:            strings.TrimSpace(dims.Title),
+		Authenticated:    wantAuth,
+		Image:            rgba,
+		ViewportHeightPx: int(float64(vh) * dsf),
+	}, nil
+}
+
+// computePerURLBudget divides the remaining capture deadline fairly across
+// remaining URLs, bounded to [12s, 35s] and never exceeding remaining.
+func computePerURLBudget(remaining time.Duration, remainingURLs int) time.Duration {
+	if remaining <= 0 {
+		return 0
+	}
+	if remainingURLs <= 0 {
+		remainingURLs = 1
+	}
+	budget := remaining / time.Duration(remainingURLs)
+	if budget < minPerURLBudget {
+		budget = minPerURLBudget
+	}
+	if budget > maxPerURLBudget {
+		budget = maxPerURLBudget
+	}
+	if budget > remaining {
+		budget = remaining
+	}
+	return budget
+}
+
+func waitContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func formatCaptureError(err error, target string, authCfg *AuthConfig) error {
+	if err == nil {
+		return nil
+	}
+	var secrets []string
+	if authCfg != nil {
+		secrets = append(secrets, authCfg.Password, authCfg.SyntheticToken, authCfg.CookieHeader)
+	}
+
+	switch {
+	case errors.Is(err, ErrCaptureTimeout) || errors.Is(err, context.DeadlineExceeded):
+		if target != "" {
+			return fmt.Errorf("%w: Seite %s hat das Zeitbudget überschritten", ErrCaptureTimeout, target)
+		}
+		return fmt.Errorf("%w: Die Seitenaufnahme hat das Zeitbudget überschritten", ErrCaptureTimeout)
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, ErrAuthRequired):
+		if target != "" && strings.Contains(err.Error(), "Weiterleitung auf ") {
+			return fmt.Errorf("%w: Anmeldung erforderlich (Weiterleitung von %s auf Anmeldeseite)", ErrAuthRequired, target)
+		}
+		return fmt.Errorf("%w: Anmeldung für die geschützte Ansicht fehlgeschlagen – bitte Zugangsdaten oder Session-Konfiguration prüfen", ErrAuthRequired)
+	case errors.Is(err, ErrChromeUnavailable):
+		return fmt.Errorf("%w: Headless-Chrome ist derzeit nicht erreichbar oder konnte nicht gestartet werden", ErrChromeUnavailable)
+	default:
+		msg := redactSecret(err.Error(), secrets...)
+		if nl := strings.IndexByte(msg, '\n'); nl >= 0 {
+			msg = strings.TrimSpace(msg[:nl])
+		}
+		if len(msg) > 240 {
+			msg = msg[:240]
+		}
+		return errors.New(msg)
+	}
+}
+
 func navigateAndSettle(ctx context.Context, ic *isolatedContext, rawURL string, waitAfterLoad time.Duration) error {
-	loaded := ic.client.waitEvent(ic.sessionID, "Page.loadEventFired")
+	loaded, cancelWait := ic.client.waitEvent(ic.sessionID, "Page.loadEventFired")
+	defer cancelWait()
+
 	var navRes struct {
 		ErrorText string `json:"errorText"`
 	}
@@ -312,16 +468,20 @@ func navigateAndSettle(ctx context.Context, ic *isolatedContext, rawURL string, 
 	})()`)
 
 	if waitAfterLoad > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(waitAfterLoad):
+		if err := waitContext(ctx, waitAfterLoad); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func decodeGuardedPNG(data []byte) (*image.RGBA, error) {
+	if len(data) == 0 {
+		return nil, errors.New("browser: empty screenshot payload")
+	}
+	if len(data) > maxCapturedPNGBytes {
+		return nil, errors.New("browser: screenshot PNG exceeds size limit")
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("browser: decode screenshot config: %w", err)
@@ -334,6 +494,12 @@ func decodeGuardedPNG(data []byte) (*image.RGBA, error) {
 		return nil, fmt.Errorf("browser: decode screenshot png: %w", err)
 	}
 	b := img.Bounds()
+	if b.Dx() <= 0 || b.Dy() <= 0 || b.Dx() > maxCapturedImageDim || b.Dy() > maxCapturedImageDim || int64(b.Dx())*int64(b.Dy()) > maxCapturedPixels {
+		return nil, fmt.Errorf("browser: decoded screenshot dimensions %dx%d exceed limits", b.Dx(), b.Dy())
+	}
+	if rgba, ok := img.(*image.RGBA); ok && b.Min == (image.Point{}) {
+		return rgba, nil
+	}
 	rgba := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
 	return rgba, nil
