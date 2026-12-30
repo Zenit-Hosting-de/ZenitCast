@@ -10,6 +10,7 @@ import {
   AuditEntry,
   AutopilotRun,
   AutopilotRunRequest,
+  UpcomingEventsResponse,
   AutopilotStatus,
   BrandStyleImportResponse,
   BrandStylePresetSaveResponse,
@@ -902,6 +903,9 @@ export class Api {
   }
   autopilotRuns(limit = 20, signal?: AbortSignal): Promise<{ items: AutopilotRun[] }> {
     return this.http.get('/autopilot/runs', { query: { limit }, signal });
+  }
+  upcomingEvents(days = 60, signal?: AbortSignal): Promise<UpcomingEventsResponse> {
+    return this.http.get('/events/upcoming', { query: { days }, signal });
   }
 
   // Community & interaction hub

@@ -2145,6 +2145,9 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                           "
                         >
                           <option value="voiceover">Mit deutscher Stimme (Voiceover)</option>
+                          <option value="voiceover_bed">
+                            Voiceover + sanftes Musikbett (Sidechain-Ducking)
+                          </option>
                           <option value="silence">Stumm (ohne Störton)</option>
                           <option value="ambient">Dezenter Hintergrundton</option>
                         </select>

@@ -24,6 +24,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/events"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
@@ -349,6 +350,20 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Accounts: &styleAccountResolver{st: st, vault: vault},
 		Vision:   brandstyle.NewVisionAnalyzer(visionConfigResolver(cfgSvc, vault, googleOAuth)),
 	})
+	eventsSvc := events.New(events.Options{
+		Contexts:  st,
+		Items:     st,
+		Campaigns: communitySvc,
+		Timezone: func() string {
+			return cfgSvc.General().Timezone
+		},
+		Logger: log,
+	})
+	pipe.SetEventContext(func(evCtx context.Context) string {
+		now := time.Now().UTC()
+		tz := cfgSvc.General().Timezone
+		return events.FormatPromptContext(eventsSvc.ActiveNow(evCtx, now), now, tz)
+	})
 	autopilotSvc := autopilot.New(autopilot.Options{
 		Config: func() autopilot.Config {
 			ac := autopilotConfigFromSettings(cfgSvc.Media().Autopilot, cfgSvc.General().Timezone)
@@ -357,9 +372,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		},
 		Store:       st,
 		Insights:    insightsSvc,
-		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc},
-		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc},
-		Media:       &autopilotMedia{st: st, media: mediaSvc, pipe: pipe, cfg: cfgSvc, registry: registry, publicURL: cfg.PublicURL, log: log},
+		LiveContext: &autopilotLiveContext{st: st, community: communitySvc, cfg: cfgSvc, events: eventsSvc},
+		Planner:     &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc, community: communitySvc, events: eventsSvc},
+		Media:       &autopilotMedia{st: st, media: mediaSvc, pipe: pipe, cfg: cfgSvc, registry: registry, events: eventsSvc, publicURL: cfg.PublicURL, log: log},
 		Scheduler:   &autopilotScheduler{st: st, pipe: pipe, rv: rv, sched: sched, mediaPublicURLReady: mediaPublicURLReady},
 		Logger:      log,
 	})
@@ -367,7 +382,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, BrowserCapture: browserAdapter, GoogleFlow: mediaSvc, Insights: insightsSvc, InsightsSyncer: collector, Autopilot: autopilotSvc,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, BrowserCapture: browserAdapter, GoogleFlow: mediaSvc, Insights: insightsSvc, InsightsSyncer: collector, Autopilot: autopilotSvc, Events: eventsSvc,
 		BrandStyle: styleSvc, Community: communitySvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
@@ -612,19 +627,58 @@ type autopilotPlanner struct {
 	pipe      *pipeline.Service
 	cfg       *settings.Service
 	community *community.Service
+	events    *events.Service
 }
 
 func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.PlanRequest) (autopilot.PlanResult, error) {
+	now := time.Now().UTC()
+	tz := events.DefaultTimezone
+	if p.cfg != nil {
+		if t := strings.TrimSpace(p.cfg.General().Timezone); t != "" {
+			tz = t
+		}
+	}
+	var targetedEvent *events.Event
+	if req.EventID != "" && p.events != nil {
+		ev, ok := p.events.FindByID(ctx, now, req.EventID)
+		if !ok {
+			return autopilot.PlanResult{}, fmt.Errorf("autopilot: event %q not found", req.EventID)
+		}
+		targetedEvent = ev
+	}
+
 	title := strings.TrimSpace(req.TopicHint)
+	if title == "" && targetedEvent != nil {
+		title = strings.TrimSpace(targetedEvent.SuggestedTopicHint)
+		if title == "" {
+			title = targetedEvent.Title
+		}
+	}
 	if title == "" {
 		if req.Pillar != nil && strings.TrimSpace(req.Pillar.Name) != "" {
-			title = strings.TrimSpace(req.Pillar.Name) + " " + time.Now().Format("2006-01-02")
+			title = strings.TrimSpace(req.Pillar.Name) + " " + now.In(events.LoadLocation(tz)).Format("2006-01-02")
 		} else {
-			title = "Tagesimpuls " + time.Now().Format("2006-01-02")
+			title = "Tagesimpuls " + now.In(events.LoadLocation(tz)).Format("2006-01-02")
 		}
 	}
 	angle := strings.TrimSpace(strings.Join(req.Insights.Recommendations, " "))
 	notes := "Automatisch erstellt vom Tages-Autopilot."
+	if targetedEvent != nil {
+		notes += " Fokus-Event: " + events.FormatPromptContext([]events.Event{*targetedEvent}, now, tz) + "."
+		if targetedEvent.VoiceoverMood != "" {
+			notes += " Stimmung für Voiceover/Tonality: " + targetedEvent.VoiceoverMood + "."
+		}
+		if len(targetedEvent.SuggestedHashtags) > 0 {
+			notes += " Event-Hashtags: #" + strings.Join(targetedEvent.SuggestedHashtags, " #") + "."
+		}
+		if !targetedEvent.HasPromo {
+			notes += " STRIKT: Keine erfundenen Rabatte, Codes oder Bonusaktionen nennen."
+		}
+	} else if p.events != nil {
+		if evCtx := events.FormatPromptContext(p.events.ActiveNow(ctx, now), now, tz); evCtx != "" {
+			notes += " " + evCtx
+		}
+	}
 	if req.Pillar != nil {
 		notes += " Inhaltssäule: " + strings.TrimSpace(req.Pillar.Name) + "."
 		if d := strings.TrimSpace(req.Pillar.Description); d != "" {
@@ -880,6 +934,7 @@ type autopilotLiveContext struct {
 	st        *store.Store
 	community *community.Service
 	cfg       *settings.Service
+	events    *events.Service
 }
 
 func matchesStructuredContextTag(e domain.ContextEntry, needle string, isPromo bool) bool {
@@ -905,6 +960,11 @@ func (l *autopilotLiveContext) HasLiveContext(ctx context.Context, tag string) (
 		return true, nil
 	}
 	now := time.Now().UTC()
+	if needle == "event" || needle == "events" || needle == "seasonal" || needle == "holiday" {
+		if l.events != nil && l.events.HasActiveEvent(ctx, now) {
+			return true, nil
+		}
+	}
 	isPromo := needle == "promo" || needle == "promotion" || needle == "rabatt" || needle == "discount"
 	if isPromo && l.community != nil {
 		requireBackend := false
@@ -989,6 +1049,7 @@ type autopilotMedia struct {
 	pipe      *pipeline.Service
 	cfg       *settings.Service
 	registry  *publish.Registry
+	events    *events.Service
 	publicURL string
 	log       *slog.Logger
 }
@@ -1003,7 +1064,7 @@ func shouldAttachReelVoiceover(includeAudio bool, reelAudioMode string) bool {
 	switch strings.ToLower(strings.TrimSpace(reelAudioMode)) {
 	case settings.ReelAudioModeSilence, settings.ReelAudioModeAmbient:
 		return false
-	case settings.ReelAudioModeVoiceover:
+	case settings.ReelAudioModeVoiceover, settings.ReelAudioModeVoiceoverBed:
 		return true
 	default:
 		return includeAudio
@@ -1139,6 +1200,24 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	if tpl := strings.TrimSpace(req.PreferredCardTemplate); tpl != "" {
 		params["cardTemplate"] = tpl
 	}
+	if req.EventID != "" && m.events != nil {
+		if ev, ok := m.events.FindByID(ctx, time.Now().UTC(), req.EventID); ok {
+			if ev.HasPromo {
+				params["cardTemplate"] = card.TemplateDiscount
+			} else if _, hasTpl := params["cardTemplate"]; !hasTpl {
+				params["cardTemplate"] = card.TemplateEvent
+			}
+			if ev.Theme != "" {
+				params["seasonalTheme"] = ev.Theme
+			}
+			if ev.DateLabel != "" {
+				params["eventDateLabel"] = ev.DateLabel
+			}
+			if ev.VisualAccent != "" {
+				params["eventAccent"] = ev.VisualAccent
+			}
+		}
+	}
 	reelAudioMode := ""
 	if m.cfg != nil {
 		mc := m.cfg.Media()
@@ -1261,6 +1340,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 	}
 
 	var audioAssetID *uuid.UUID
+	usedInlineVoiceFirst := false
 	if wantVoiceover {
 		var (
 			voScript string
@@ -1273,7 +1353,19 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 			voScript = fallbackVoiceoverText(resolvedCardSpec, draftPrompt, sugg.VoiceoverScript)
 			voAlt = voScript
 		}
-		if strings.TrimSpace(voScript) != "" {
+		effectiveMode := strings.ToLower(strings.TrimSpace(reelAudioMode))
+		if effectiveMode == "" {
+			effectiveMode = settings.ReelAudioModeVoiceoverBed
+		}
+		isSocialVideo := strings.EqualFold(strings.TrimSpace(genIn.Provider), brand.PillarMediaSocialCard) || useSocialCardDirectly
+		if strings.TrimSpace(voScript) != "" && isSocialVideo && m.media.FFmpegAvailable() {
+			// Voice-first path: media.Service synthesizes TTS before rendering,
+			// sizes the Reel to the speaker, burns synced captions, and applies
+			// StudioPolish + optional sidechain-ducked ambient bed.
+			genIn.VoiceoverScript = voScript
+			genIn.ReelAudioMode = effectiveMode
+			usedInlineVoiceFirst = true
+		} else if strings.TrimSpace(voScript) != "" {
 			audioRes, aerr := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
 				Kind:            domain.MediaKindAudio,
 				Prompt:          voScript,
@@ -1312,7 +1404,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				}
 			}
 		}
-		if audioAssetID != nil {
+		if !usedInlineVoiceFirst && audioAssetID != nil {
 			genIn.AttachAudioAssetID = audioAssetID
 			genIn.MuxWithVideo = true
 		}

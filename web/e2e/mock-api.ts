@@ -336,11 +336,19 @@ export interface MockState {
     draftIds?: string[];
     mediaAssetIds?: string[];
     selectedMediaKind?: string;
+    eventId?: string;
     summary?: string;
     error?: string;
     triggeredBy?: string;
     startedAt: string;
     finishedAt?: string;
+  }[];
+  upcomingEvents: MockUpcomingEvent[];
+  voiceoverAudioModes: {
+    assetId: string;
+    audioMode: 'voiceover' | 'voiceover_bed';
+    provider: string;
+    voiceId: string;
   }[];
   brandStyle: {
     profile?: MockBrandStyleProfile;
@@ -366,6 +374,35 @@ export interface MockState {
   communityFaqs: MockCommunityFAQ[];
   communityActivity: MockCommunityInteractionLog[];
   unhandled: string[];
+}
+
+export interface MockUpcomingEvent {
+  id: string;
+  slug: string;
+  title: string;
+  source: 'seasonal' | 'zenit-hosting' | 'merged';
+  kind: 'holiday' | 'promotion' | 'campaign' | 'broadcast' | 'game_release' | 'status';
+  theme: string;
+  status: 'today' | 'active' | 'upcoming';
+  startsAt: string;
+  endsAt: string;
+  daysUntil: number;
+  leadDays: number;
+  priority: number;
+  badge: string;
+  dateLabel: string;
+  visualAccent: string;
+  voiceoverMood: string;
+  summary: string;
+  contentAngle: string;
+  suggestedTopicHint: string;
+  suggestedHashtags: string[];
+  hasPromo: boolean;
+  promoCode?: string;
+  discountLabel?: string;
+  url?: string;
+  campaignSlug?: string;
+  facts?: string[];
 }
 
 export interface MockCommunityVoucher {
@@ -632,7 +669,7 @@ interface MockMediaConfigDoc {
     aspectRatios: Record<string, string>;
     audioEnabledByDefault: boolean;
     autoMuxAudioWithVideo: boolean;
-    reelAudioMode?: '' | 'voiceover' | 'silence' | 'ambient';
+    reelAudioMode?: '' | 'voiceover' | 'voiceover_bed' | 'silence' | 'ambient';
     defaultVoiceId?: string;
     maxImageMB: number;
     maxVideoMB: number;
@@ -1384,6 +1421,8 @@ function initialState(options: MockOptions): MockState {
         finishedAt: '2026-12-07T07:31:05Z',
       },
     ],
+    upcomingEvents: initialUpcomingEvents(),
+    voiceoverAudioModes: [],
     brandStyle: {
       brandVisualStyle: '',
       visionReady: true,
@@ -1417,6 +1456,142 @@ function initialState(options: MockOptions): MockState {
     metaDiscoverPages: initialMetaDiscoverPages(),
     unhandled: [],
   };
+}
+
+function initialUpcomingEvents(): MockUpcomingEvent[] {
+  return [
+    {
+      id: 'merged:ostern-2027',
+      slug: 'ostern',
+      title: 'Zenit-Hosting Oster-Aktion',
+      source: 'merged',
+      kind: 'promotion',
+      theme: 'easter',
+      status: 'active',
+      startsAt: '2026-12-07T00:00:00Z',
+      endsAt: '2026-12-10T22:59:59Z',
+      daysUntil: 0,
+      leadDays: 10,
+      priority: 98,
+      badge: 'Oster-Aktion',
+      dateLabel: '28.–29. März 2027',
+      visualAccent: '#10b981',
+      voiceoverMood: 'event_festive',
+      summary:
+        'Offizielle Zenit-Hosting Oster-Aktion mit 20 % Rabatt auf neue Gameserver- und VPS-Tarife.',
+      contentAngle:
+        'Kombiniere frische Oster-Grüße mit dem verifizierten Rabattcode OSTERN26 für 20 % Rabatt.',
+      suggestedTopicHint: 'Zenit-Hosting Oster-Aktion: 20 % Rabatt mit Code OSTERN26',
+      suggestedHashtags: ['#ZenitHosting', '#Ostern', '#Gameserver', '#Angebot'],
+      hasPromo: true,
+      promoCode: 'OSTERN26',
+      discountLabel: '20 % Rabatt',
+      url: 'https://zenit-hosting.de/ostern',
+      campaignSlug: 'ostern-2026',
+      facts: ['20 % Rabatt mit Code OSTERN26', 'NVMe-Speicher & DDoS-Schutz inklusive'],
+    },
+    {
+      id: 'seasonal:silvester-2026',
+      slug: 'silvester',
+      title: 'Silvester',
+      source: 'seasonal',
+      kind: 'holiday',
+      theme: 'newyear',
+      status: 'upcoming',
+      startsAt: '2026-12-31T00:00:00Z',
+      endsAt: '2026-12-31T22:59:59Z',
+      daysUntil: 1,
+      leadDays: 5,
+      priority: 88,
+      badge: 'Silvester',
+      dateLabel: '31. Dez. 2026',
+      visualAccent: '#f59e0b',
+      voiceoverMood: 'event_festive',
+      summary:
+        'Jahreswechsel mit Rückblick auf Community-Highlights und stabile Server über Silvester.',
+      contentAngle:
+        'Jahresrückblick und Neujahrswünsche aus dem Hosting-Alltag — ohne erfundene Rabatte.',
+      suggestedTopicHint: 'Silvester-Rückblick: Danke an die Zenit-Hosting Community',
+      suggestedHashtags: ['#Silvester', '#ZenitHosting', '#Community'],
+      hasPromo: false,
+    },
+    {
+      id: 'seasonal:neujahr-2027',
+      slug: 'neujahr',
+      title: 'Neujahr',
+      source: 'seasonal',
+      kind: 'holiday',
+      theme: 'newyear',
+      status: 'upcoming',
+      startsAt: '2027-01-01T00:00:00Z',
+      endsAt: '2027-01-01T22:59:59Z',
+      daysUntil: 2,
+      leadDays: 4,
+      priority: 82,
+      badge: 'Neujahr',
+      dateLabel: '1. Jan. 2027',
+      visualAccent: '#38bdf8',
+      voiceoverMood: 'event_festive',
+      summary: 'Start ins neue Jahr mit frischen Projekten, Gameservern und schnellen Deployments.',
+      contentAngle:
+        'Ausblick auf das neue Jahr und schnelle Projektstarts ohne Einrichtungsstress.',
+      suggestedTopicHint: 'Neujahr 2027: Neue Projekte direkt auf NVMe-Servern starten',
+      suggestedHashtags: ['#Neujahr', '#ZenitHosting', '#Hosting'],
+      hasPromo: false,
+    },
+    {
+      id: 'zenit:game-release-mc-122',
+      slug: 'game-release-minecraft-122',
+      title: 'Zenit-Hosting Game-Release: Minecraft 1.22',
+      source: 'zenit-hosting',
+      kind: 'game_release',
+      theme: 'gaming',
+      status: 'upcoming',
+      startsAt: '2026-12-12T10:00:00Z',
+      endsAt: '2026-12-12T22:59:59Z',
+      daysUntil: 5,
+      leadDays: 7,
+      priority: 92,
+      badge: 'Game-Release',
+      dateLabel: '12. Dez. 2026',
+      visualAccent: '#8b5cf6',
+      voiceoverMood: 'reel_energetic',
+      summary:
+        'Sofort startklare Minecraft-1.22-Templates mit 1-Klick-Update im Zenit-Hosting Panel.',
+      contentAngle:
+        'Zeige den schnellen Update-Start für Spielgruppen mit DDoS-Schutz und automatischen Backups.',
+      suggestedTopicHint: 'Minecraft 1.22 Release: Sofort startklar bei Zenit Hosting',
+      suggestedHashtags: ['#Minecraft', '#GameRelease', '#ZenitHosting'],
+      hasPromo: false,
+      url: 'https://zenit-hosting.de/gameserver/minecraft',
+      facts: ['1-Klick-Update im Panel', 'Automatische Backups vor jedem Patch'],
+    },
+    {
+      id: 'seasonal:weihnachten-2026',
+      slug: 'weihnachten',
+      title: 'Weihnachten',
+      source: 'seasonal',
+      kind: 'holiday',
+      theme: 'christmas',
+      status: 'upcoming',
+      startsAt: '2026-12-24T00:00:00Z',
+      endsAt: '2026-12-26T22:59:59Z',
+      daysUntil: 18,
+      leadDays: 10,
+      priority: 90,
+      badge: 'Weihnachten',
+      dateLabel: '24.–26. Dez. 2026',
+      visualAccent: '#ef4444',
+      voiceoverMood: 'event_festive',
+      summary:
+        'Weihnachtsgrüße für die Community und entspannte Gaming-Sessions über die Feiertage.',
+      contentAngle:
+        'Ruhige Feiertagsgrüße mit Fokus auf verlässlichen 24/7-Betrieb und persönlichen Support.',
+      suggestedTopicHint: 'Frohe Weihnachten von Zenit Hosting',
+      suggestedHashtags: ['#Weihnachten', '#ZenitHosting', '#Gaming'],
+      hasPromo: false,
+    },
+  ];
 }
 
 function initialMetaDiscoverPages(): MockMetaDiscoverPageFixture[] {
@@ -4038,6 +4213,24 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         'Schnellere Deployments ohne Stress – mit Zenit Hosting startest du in Sekunden.';
       const voiceId = String(b['voiceId'] ?? state.piperStatus.defaultVoiceId).trim();
       const provider = String(b['provider'] ?? 'piper').trim() || 'piper';
+      const rawAudioMode =
+        typeof b['audioMode'] === 'string' ? b['audioMode'].trim().toLowerCase() : '';
+      if (rawAudioMode !== '' && rawAudioMode !== 'voiceover' && rawAudioMode !== 'voiceover_bed') {
+        return error(
+          route,
+          422,
+          'invalid',
+          'Ungültiger Audiomodus (erlaubt: voiceover, voiceover_bed).',
+        );
+      }
+      const requestedAudioMode: 'voiceover' | 'voiceover_bed' =
+        rawAudioMode === 'voiceover_bed' ? 'voiceover_bed' : 'voiceover';
+      state.voiceoverAudioModes.push({
+        assetId: sourceAsset.id,
+        audioMode: requestedAudioMode,
+        provider,
+        voiceId,
+      });
       const id = nextId('media', 'media');
       sourceAsset.selected = false;
       const voicedAsset = {
@@ -4756,6 +4949,23 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         syncedAt: insightsLastSyncedAt,
       });
     }
+    if (key === 'GET /events/upcoming') {
+      const rawDays = url.searchParams.get('days');
+      const parsedDays = rawDays === null || rawDays === '' ? 60 : Number(rawDays);
+      if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+        return error(route, 422, 'invalid', 'Gib eine ganze Zahl zwischen 1 und 365 an.');
+      }
+      const events = state.upcomingEvents.filter((ev) => ev.daysUntil <= parsedDays);
+      const activeCount = events.filter(
+        (ev) => ev.status === 'active' || ev.status === 'today',
+      ).length;
+      return json(route, {
+        generatedAt: NOW,
+        timezone: 'Europe/Berlin',
+        activeCount,
+        events,
+      });
+    }
     if (key === 'GET /autopilot/status') {
       return json(route, {
         ...state.autopilotStatus,
@@ -4778,6 +4988,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       const mediaKind = String(b['mediaKind'] ?? 'auto');
       const topicHint = typeof b['topicHint'] === 'string' ? b['topicHint'].trim() : '';
+      const eventId = typeof b['eventId'] === 'string' ? b['eventId'].trim() : '';
+      const matchedEvent = eventId
+        ? state.upcomingEvents.find((ev) => ev.id === eventId)
+        : undefined;
       const run = {
         id: nextId('run', 'run'),
         runDate: '2026-12-07',
@@ -4787,9 +5001,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         postId: POST.id,
         draftIds: ['draft-1'],
         selectedMediaKind: mediaKind === 'auto' ? 'image' : mediaKind,
-        summary: topicHint
-          ? `Manueller Lauf zu „${topicHint}“ erfolgreich abgeschlossen.`
-          : 'Manueller Lauf erfolgreich abgeschlossen.',
+        ...(eventId ? { eventId } : {}),
+        summary: matchedEvent
+          ? `Event-Lauf für „${matchedEvent.title}“ erfolgreich abgeschlossen.`
+          : topicHint
+            ? `Manueller Lauf zu „${topicHint}“ erfolgreich abgeschlossen.`
+            : 'Manueller Lauf erfolgreich abgeschlossen.',
         triggeredBy: state.user.username,
         startedAt: NOW,
         finishedAt: NOW,

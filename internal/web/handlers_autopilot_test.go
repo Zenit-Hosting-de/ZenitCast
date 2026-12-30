@@ -403,6 +403,7 @@ func TestAutopilotRunValidationEdgeCases(t *testing.T) {
 
 	tooLongHint := strings.Repeat("a", maxTopicHintRunes+1)
 	tooLongPlatform := strings.Repeat("p", maxPlatformParamLen+1)
+	tooLongEventID := strings.Repeat("e", 129)
 
 	invalidBodies := []struct {
 		name string
@@ -411,6 +412,10 @@ func TestAutopilotRunValidationEdgeCases(t *testing.T) {
 		{name: "invalid_media_kind", body: `{"mediaKind":"carousel"}`},
 		{name: "topic_hint_too_long", body: `{"topicHint":"` + tooLongHint + `"}`},
 		{name: "topic_hint_control_char", body: `{"topicHint":"line1\nline2"}`},
+		{name: "event_id_too_long", body: `{"eventId":"` + tooLongEventID + `"}`},
+		{name: "event_id_control_char_newline", body: `{"eventId":"seasonal:ostern-2026\nnext"}`},
+		{name: "event_id_control_char_tab", body: `{"eventId":"seasonal:\tostern-2026"}`},
+		{name: "event_id_control_char_nul", body: `{"eventId":"seasonal:ostern-2026\u0000"}`},
 		{name: "platform_empty", body: `{"platforms":["   "]}`},
 		{name: "platform_too_long", body: `{"platforms":["` + tooLongPlatform + `"]}`},
 		{name: "platform_control_char", body: `{"platforms":["blue\tskiy"]}`},
@@ -434,6 +439,31 @@ func TestAutopilotRunValidationEdgeCases(t *testing.T) {
 	if ap.lastReq.MediaKind != "none" {
 		t.Fatalf("forwarded mediaKind = %q, want %q", ap.lastReq.MediaKind, "none")
 	}
+
+	// Valid eventId is trimmed and forwarded to the autopilot service.
+	t.Run("valid_event_id_forwarded", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/autopilot/run", strings.NewReader(`{"eventId":"  seasonal:ostern-2026  "}`), domain.RoleEditor))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("eventId request = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if ap.lastReq.EventID != "seasonal:ostern-2026" {
+			t.Fatalf("forwarded eventId = %q, want %q", ap.lastReq.EventID, "seasonal:ostern-2026")
+		}
+	})
+
+	// Boundary: exactly 128-char eventId is accepted.
+	t.Run("valid_event_id_max_len_128", func(t *testing.T) {
+		maxEventID := strings.Repeat("e", 128)
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole(http.MethodPost, "/api/autopilot/run", strings.NewReader(`{"eventId":"`+maxEventID+`"}`), domain.RoleEditor))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("128-char eventId = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if ap.lastReq.EventID != maxEventID {
+			t.Fatalf("forwarded 128-char eventId mismatch: got len=%d", len(ap.lastReq.EventID))
+		}
+	})
 }
 
 func TestAutopilotRunRateLimit(t *testing.T) {

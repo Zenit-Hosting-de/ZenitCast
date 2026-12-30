@@ -20,6 +20,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/card"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -1295,6 +1296,11 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 		if _, hasVOPath := req.Params["voiceoverPath"]; hasVOPath {
 			cleaned := cloneParamsMap(req.Params)
 			delete(cleaned, "voiceoverPath")
+			delete(cleaned, "bedPath")
+			req.Params = cleaned
+		} else if _, hasBedPath := req.Params["bedPath"]; hasBedPath {
+			cleaned := cloneParamsMap(req.Params)
+			delete(cleaned, "bedPath")
 			req.Params = cleaned
 		}
 	}
@@ -1489,30 +1495,72 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 				target = target + "/" + req.Model
 			}
 			asset.ProgressPct = 10
-			s.logStepProgress(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), 10, 0, secretsUsed...)
+			// Voice-first pipeline for social-card Reels: synthesize TTS BEFORE rendering
+			// so Reel duration and lower-third captions match the speaker precisely.
+			var preAudio *provider.Output
+			effectiveMode := effectiveReelAudioMode(req, cfg)
+			wantInlineVO := req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID == nil &&
+				strings.TrimSpace(req.VoiceoverScript) != "" && shouldSynthesizeInlineVoiceover(effectiveMode) && s.FFmpegAvailable()
+			if wantInlineVO && isSocialCardVideoRequest(req, cfg) {
+				s.logStepProgress(asset, "voiceover", "info", "Voiceover wird vor dem Rendering erzeugt (Timing & Untertitel-Sync) …", time.Since(started), 12, 0, secretsUsed...)
+				audioOut, script, aerr := s.synthesizeVoiceoverTrack(ctx, reg, req, cfg)
+				if aerr != nil {
+					s.logStepProgress(asset, "voiceover", "warn", fmt.Sprintf("Vorab-Voiceover übersprungen: %s", redactSecrets(aerr.Error(), secretsUsed...)), time.Since(started), 15, 0, secretsUsed...)
+				} else if audioOut != nil {
+					preAudio = audioOut
+					audioDur := s.muxer.ProbeAudioDurationSecs(ctx, audioOut.Data, audioOut.MIMEType)
+					if audioDur > 0.5 {
+						targetDur := audioDur + 0.35 + 1.60
+						if targetDur < 10.0 {
+							targetDur = 10.0
+						} else if targetDur > 25.0 {
+							targetDur = 25.0
+						}
+						params := cloneParamsMap(req.Params)
+						params["targetDurationSecs"] = targetDur
+						params["voiceoverCaptions"] = script
+						params["voiceoverLeadInSecs"] = 0.35
+						params["voiceoverDurationSecs"] = audioDur
+						req.Params = params
+					}
+				}
+			}
+			s.logStepProgress(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), 15, 0, secretsUsed...)
 			var assetMu sync.Mutex
 			genCtx := s.withAssetProgress(ctx, &asset, &assetMu, started, secretsUsed)
 			out, err = s.invokeRegistry(genCtx, reg, req, cfg)
-		}
-		if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo) {
-			if asset.ProgressPct < 95 {
-				asset.ProgressPct = 95
-			}
-			s.logStepProgress(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
-			if muxed, muxErr := s.tryMuxGeneratedVideo(ctx, out, *req.AttachAudioAssetID, cfg); muxErr != nil {
-				s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
-			} else if muxed != nil {
-				out = *muxed
-			}
-		} else if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID == nil && strings.TrimSpace(req.VoiceoverScript) != "" && shouldSynthesizeInlineVoiceover(req.ReelAudioMode) && s.FFmpegAvailable() {
-			if asset.ProgressPct < 95 {
-				asset.ProgressPct = 95
-			}
-			s.logStepProgress(asset, "muxing", "info", "Voiceover wird erzeugt und mit ffmpeg (-14 LUFS) gemuxt …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
-			if muxed, muxErr := s.trySynthesizeAndMuxVoiceover(ctx, reg, out, req, cfg); muxErr != nil {
-				s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Voiceover übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
-			} else if muxed != nil {
-				out = *muxed
+			if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo) {
+				if asset.ProgressPct < 95 {
+					asset.ProgressPct = 95
+				}
+				s.logStepProgress(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+				if muxed, muxErr := s.tryMuxGeneratedVideo(ctx, out, *req.AttachAudioAssetID, cfg); muxErr != nil {
+					s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+				} else if muxed != nil {
+					out = *muxed
+				}
+			} else if err == nil && wantInlineVO {
+				if asset.ProgressPct < 95 {
+					asset.ProgressPct = 95
+				}
+				useBed := strings.EqualFold(effectiveMode, "voiceover_bed")
+				if useBed {
+					s.logStepProgress(asset, "muxing", "info", "Voiceover + sanftes Musikbett (Sidechain-Ducking, -14 LUFS) …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+				} else {
+					s.logStepProgress(asset, "muxing", "info", "Voiceover wird mit ffmpeg Studio-Polish (-14 LUFS) gemuxt …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+				}
+				var muxed *provider.Output
+				var muxErr error
+				if preAudio != nil {
+					muxed, muxErr = s.muxSynthesizedVoiceover(ctx, out, *preAudio, useBed, cfg)
+				} else {
+					muxed, muxErr = s.trySynthesizeAndMuxVoiceover(ctx, reg, out, req, cfg)
+				}
+				if muxErr != nil {
+					s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Voiceover übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
+				} else if muxed != nil {
+					out = *muxed
+				}
 			}
 		}
 	}
@@ -1710,6 +1758,7 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			params := cloneParamsMap(vr.Params)
 			// Never allow untrusted params to inject a local filesystem path into ffmpeg.
 			delete(params, "voiceoverPath")
+			delete(params, "bedPath")
 			rawMode := strings.TrimSpace(req.ReelAudioMode)
 			if rawMode == "" {
 				if existing, ok := params["reelAudioMode"].(string); ok {
@@ -1902,31 +1951,52 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 	return &out, nil
 }
 
-func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provider.Registry, video provider.Output, req GenerateInput, cfg Config) (*provider.Output, error) {
+func effectiveReelAudioMode(req GenerateInput, cfg Config) string {
+	rawMode := strings.TrimSpace(req.ReelAudioMode)
+	if rawMode == "" && len(req.Params) > 0 {
+		if existing, ok := req.Params["reelAudioMode"].(string); ok {
+			rawMode = strings.TrimSpace(existing)
+		}
+	}
+	if rawMode == "" {
+		rawMode = strings.TrimSpace(cfg.Defaults.ReelAudioMode)
+	}
+	return strings.ToLower(strings.TrimSpace(rawMode))
+}
+
+func (s *Service) synthesizeVoiceoverTrack(ctx context.Context, reg *provider.Registry, req GenerateInput, cfg Config) (*provider.Output, string, error) {
 	if !s.FFmpegAvailable() || reg == nil {
-		return nil, nil
+		return nil, "", nil
 	}
 	script := provider.TrimSpeechToWordBudget(provider.NormalizeGermanSpeechText(req.VoiceoverScript), 45)
 	if script == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	voiceID := strings.TrimSpace(req.VoiceID)
 	if voiceID == "" && strings.EqualFold(strings.TrimSpace(req.VoiceProvider), "piper") {
 		voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
+	}
+	audioParams := map[string]any{"voice_preset": "reel_energetic"}
+	if theme := strings.ToLower(strings.TrimSpace(fmt.Sprint(req.Params["seasonalTheme"]))); theme != "" && theme != "<nil>" {
+		audioParams["voice_preset"] = "event_festive"
 	}
 	audioOut, err := reg.GenerateAudioWithFallback(ctx, strings.TrimSpace(req.VoiceProvider), provider.AudioRequest{
 		Prompt:  script,
 		Text:    script,
 		Mode:    provider.AudioTTS,
 		VoiceID: voiceID,
+		Params:  audioParams,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(audioOut.Data) == 0 {
-		return nil, fmt.Errorf("%w: generated voiceover audio is empty", ErrInvalidMedia)
+		return nil, "", fmt.Errorf("%w: generated voiceover audio is empty", ErrInvalidMedia)
 	}
+	return &audioOut, script, nil
+}
 
+func (s *Service) muxSynthesizedVoiceover(ctx context.Context, video, audioOut provider.Output, withBed bool, cfg Config) (*provider.Output, error) {
 	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
 	if err != nil {
 		s.recordMux("error")
@@ -1955,8 +2025,22 @@ func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provide
 		s.recordMux("error")
 		return nil, fmt.Errorf("media: write temp voiceover audio: %w", err)
 	}
+	muxOpts := defaultVoiceoverMuxOptions()
+	if withBed {
+		bedDur := 25.0
+		if s.muxer.ProbeAvailable() {
+			if vd, verr := s.muxer.ProbeDuration(ctx, videoPath); verr == nil && vd > 0 {
+				bedDur = vd.Seconds() + 0.5
+			}
+		}
+		bedPath := filepath.Join(tmpDir, "ambient-bed.wav")
+		if berr := card.WriteCleanAmbientWAV(bedPath, bedDur); berr == nil {
+			muxOpts.BedPath = bedPath
+			muxOpts.BedGainDB = -25.0
+		}
+	}
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
-	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, muxOpts); err != nil {
 		s.recordMux("error")
 		return nil, err
 	}
@@ -1978,9 +2062,19 @@ func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provide
 	return &out, nil
 }
 
+func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provider.Registry, video provider.Output, req GenerateInput, cfg Config) (*provider.Output, error) {
+	audioOut, _, err := s.synthesizeVoiceoverTrack(ctx, reg, req, cfg)
+	if err != nil || audioOut == nil {
+		return nil, err
+	}
+	useBed := strings.EqualFold(effectiveReelAudioMode(req, cfg), "voiceover_bed")
+	return s.muxSynthesizedVoiceover(ctx, video, *audioOut, useBed, cfg)
+}
+
 func defaultVoiceoverMuxOptions() MuxVoiceoverOptions {
 	return MuxVoiceoverOptions{
 		Loudnorm:          true,
+		StudioPolish:      true,
 		LeadInMS:          350,
 		MaxTempo:          1.15,
 		TargetLUFS:        -14.0,
@@ -2036,7 +2130,7 @@ func normalizeSocialCardReelAudioMode(rawMode string, hasVoiceoverPath bool) str
 	switch strings.ToLower(strings.TrimSpace(rawMode)) {
 	case "ambient":
 		return "ambient"
-	case "voiceover":
+	case "voiceover", "voiceover_bed":
 		if hasVoiceoverPath {
 			return "voiceover"
 		}
@@ -2050,7 +2144,7 @@ func normalizeSocialCardReelAudioMode(rawMode string, hasVoiceoverPath bool) str
 
 func shouldSynthesizeInlineVoiceover(reelAudioMode string) bool {
 	switch strings.ToLower(strings.TrimSpace(reelAudioMode)) {
-	case "", "voiceover":
+	case "", "voiceover", "voiceover_bed":
 		return true
 	default:
 		return false
@@ -2859,8 +2953,22 @@ func (s *Service) AddVoiceoverToAsset(ctx context.Context, assetID uuid.UUID, re
 		return domain.MediaAsset{}, fmt.Errorf("media: write temp voiceover audio: %w", err)
 	}
 
+	muxOpts := defaultVoiceoverMuxOptions()
+	if strings.EqualFold(strings.TrimSpace(req.AudioMode), "voiceover_bed") {
+		bedDur := 25.0
+		if s.muxer.ProbeAvailable() {
+			if vd, verr := s.muxer.ProbeDuration(ctx, videoPath); verr == nil && vd > 0 {
+				bedDur = vd.Seconds() + 0.5
+			}
+		}
+		bedPath := filepath.Join(tmpDir, "ambient-bed.wav")
+		if berr := card.WriteCleanAmbientWAV(bedPath, bedDur); berr == nil {
+			muxOpts.BedPath = bedPath
+			muxOpts.BedGainDB = -25.0
+		}
+	}
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
-	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, defaultVoiceoverMuxOptions()); err != nil {
+	if err := s.muxer.MuxVoiceover(ctx, videoPath, audioPath, outPath, muxOpts); err != nil {
 		s.recordMux("error")
 		s.recordGeneration(domain.MediaKindVideo, domain.MediaSourceMux, "error", time.Since(started))
 		return domain.MediaAsset{}, err

@@ -1,6 +1,8 @@
 import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { ZAlert, ZBadge, ZButton, ZDisclosure, ZField, ZInput, ZSelect } from 'zenit-ui';
 
+export type VoiceoverAudioMode = 'voiceover' | 'voiceover_bed';
+
 export interface VoiceoverVoiceOption {
   id: string;
   name: string;
@@ -17,6 +19,7 @@ export interface VoiceoverSubmitPayload {
   script: string;
   voiceId: string;
   provider?: string;
+  audioMode: VoiceoverAudioMode;
 }
 
 export interface VoiceoverFeedback {
@@ -153,6 +156,24 @@ export function countVoiceoverWords(text: string): number {
             </z-select>
           </z-field>
 
+          <z-field label="Audio-Modus" [for]="audioModeSelectId()" [hint]="audioModeHint()">
+            <z-select>
+              <select
+                [id]="audioModeSelectId()"
+                [disabled]="disabled() || busy()"
+                [value]="selectedAudioMode()"
+                (change)="onAudioModeChange($any($event.target).value)"
+              >
+                <option value="voiceover" [selected]="selectedAudioMode() === 'voiceover'">
+                  Nur Studio-Voiceover (-14 LUFS)
+                </option>
+                <option value="voiceover_bed" [selected]="selectedAudioMode() === 'voiceover_bed'">
+                  Voiceover + sanftes Musikbett (Ducking)
+                </option>
+              </select>
+            </z-select>
+          </z-field>
+
           @if (feedback(); as fb) {
             <z-alert
               [attr.role]="fb.kind === 'error' ? 'alert' : 'status'"
@@ -188,6 +209,7 @@ export class MediaVoiceoverPanel {
   readonly defaultProvider = input<string>('');
   readonly voices = input<readonly VoiceoverVoiceOption[]>([]);
   readonly defaultVoiceId = input<string>(DEFAULT_VOICE_ID);
+  readonly defaultAudioMode = input<VoiceoverAudioMode>('voiceover');
   readonly defaultScript = input<string>('');
   readonly disabled = input<boolean>(false);
   readonly busy = input<boolean>(false);
@@ -201,15 +223,24 @@ export class MediaVoiceoverPanel {
   protected readonly script = signal('');
   protected readonly selectedProvider = signal('');
   protected readonly selectedVoiceId = signal('');
+  protected readonly selectedAudioMode = signal<VoiceoverAudioMode>('voiceover');
 
   private scriptDirty = false;
   private voiceDirty = false;
   private providerDirty = false;
+  private audioModeDirty = false;
   private lastAssetId = '';
 
   protected readonly scriptInputId = computed(() => `mvp-script-${this.assetId()}`);
   protected readonly providerSelectId = computed(() => `mvp-provider-${this.assetId()}`);
   protected readonly voiceSelectId = computed(() => `mvp-voice-${this.assetId()}`);
+  protected readonly audioModeSelectId = computed(() => `mvp-audio-mode-${this.assetId()}`);
+
+  protected readonly audioModeHint = computed(() =>
+    this.selectedAudioMode() === 'voiceover_bed'
+      ? 'Sprecher-synchrones Timing, Studio-Polish (-14 LUFS) und sanft abgeducktes Musikbett (Sidechain-Ducking).'
+      : 'Sprecher-synchrones Timing und Studio-Polish (-14 LUFS) ohne Hintergrundmusik.',
+  );
 
   protected readonly voiceOptions = computed<readonly VoiceoverVoiceOption[]>(() => {
     const incoming = this.voices();
@@ -282,10 +313,11 @@ export class MediaVoiceoverPanel {
 
   protected readonly disclosureSummary = computed(() => {
     const count = this.wordCount();
+    const modeTag = this.selectedAudioMode() === 'voiceover_bed' ? ' · Musikbett' : '';
     if (count > 0) {
-      return `${count} ${count === 1 ? 'Wort' : 'Wörter'}`;
+      return `${count} ${count === 1 ? 'Wort' : 'Wörter'}${modeTag}`;
     }
-    return 'Deutsches Voiceover';
+    return `Deutsches Voiceover${modeTag}`;
   });
 
   protected readonly submitAriaLabel = computed(
@@ -298,14 +330,17 @@ export class MediaVoiceoverPanel {
       const nextScript = this.defaultScript();
       const nextVoice = this.defaultVoiceId();
       const nextProvider = this.defaultProvider();
+      const nextAudioMode = this.defaultAudioMode();
       if (nextId !== this.lastAssetId) {
         this.lastAssetId = nextId;
         this.scriptDirty = false;
         this.voiceDirty = false;
         this.providerDirty = false;
+        this.audioModeDirty = false;
         this.script.set(nextScript);
         this.selectedVoiceId.set(nextVoice);
         this.selectedProvider.set(nextProvider);
+        this.selectedAudioMode.set(nextAudioMode);
         return;
       }
       if (!this.scriptDirty) {
@@ -316,6 +351,9 @@ export class MediaVoiceoverPanel {
       }
       if (!this.providerDirty) {
         this.selectedProvider.set(nextProvider);
+      }
+      if (!this.audioModeDirty) {
+        this.selectedAudioMode.set(nextAudioMode);
       }
     });
   }
@@ -345,6 +383,11 @@ export class MediaVoiceoverPanel {
     this.selectedVoiceId.set(voiceId);
   }
 
+  protected onAudioModeChange(mode: string): void {
+    this.audioModeDirty = true;
+    this.selectedAudioMode.set(mode === 'voiceover_bed' ? 'voiceover_bed' : 'voiceover');
+  }
+
   protected onSubmit(): void {
     if (this.disabled() || this.busy()) {
       return;
@@ -354,6 +397,7 @@ export class MediaVoiceoverPanel {
       assetId: this.assetId(),
       script: this.script().trim(),
       voiceId: this.effectiveVoiceId(),
+      audioMode: this.selectedAudioMode(),
       ...(prov ? { provider: prov } : {}),
     });
   }

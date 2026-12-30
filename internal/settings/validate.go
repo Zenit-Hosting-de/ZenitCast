@@ -477,7 +477,7 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 	checkRoute("audioMusic", c.Routing.AudioMusic)
 
 	switch c.Defaults.ReelAudioMode {
-	case "", ReelAudioModeVoiceover, ReelAudioModeSilence, ReelAudioModeAmbient:
+	case "", ReelAudioModeVoiceover, ReelAudioModeVoiceoverBed, ReelAudioModeSilence, ReelAudioModeAmbient:
 	default:
 		verr.add("defaults.reelAudioMode", fmt.Sprintf("Unbekannter Reel-Audiomodus „%s“.", c.Defaults.ReelAudioMode))
 	}

@@ -101,7 +101,10 @@ type Options struct {
 	// DefaultDiscordOptions (optional) returns default JSON draft options
 	// (e.g. {"discord": {...}}) applied to newly generated Discord drafts.
 	DefaultDiscordOptions func(ctx context.Context) json.RawMessage
-	Logger                *slog.Logger
+	// EventContext (optional) returns current date and active seasonal or
+	// Zenit-Hosting event context injected into voiceover and media prompts.
+	EventContext func(ctx context.Context) string
+	Logger       *slog.Logger
 }
 
 // Service runs the idea and draft flows.
@@ -110,6 +113,16 @@ type Service struct {
 	st               *store.Store
 	log              *slog.Logger
 	onDraftSubmitted func(ctx context.Context, draft *domain.PlatformDraft)
+	eventContextFn   func(ctx context.Context) string
+}
+
+// SetEventContext configures an optional provider returning active seasonal
+// and Zenit-Hosting event context for prompts and voiceover scripts.
+func (s *Service) SetEventContext(fn func(ctx context.Context) string) {
+	if s == nil {
+		return
+	}
+	s.eventContextFn = fn
 }
 
 // New validates the options.
@@ -137,6 +150,7 @@ func New(opts Options) (*Service, error) {
 		st:               opts.Store,
 		log:              opts.Logger.With("component", "pipeline"),
 		onDraftSubmitted: opts.OnDraftSubmitted,
+		eventContextFn:   opts.EventContext,
 	}, nil
 }
 

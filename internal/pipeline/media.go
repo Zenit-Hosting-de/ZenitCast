@@ -810,6 +810,12 @@ func (s *Service) buildVoiceoverCardPromptText(draft domain.PlatformDraft, spec 
 		sb.WriteString(brandHeader)
 		sb.WriteString("\n\n")
 	}
+	if s.eventContextFn != nil {
+		if evCtx := strings.TrimSpace(s.eventContextFn(context.Background())); evCtx != "" {
+			sb.WriteString(evCtx)
+			sb.WriteString("\n\n")
+		}
+	}
 	sb.WriteString(strings.TrimSpace(RenderTemplate(string(rawTmpl), vars)))
 	sb.WriteString("\n\n")
 	block, err := dataBlock(data)

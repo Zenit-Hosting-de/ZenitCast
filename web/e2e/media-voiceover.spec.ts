@@ -147,7 +147,7 @@ test.describe('Deutsches Voiceover & Piper TTS (Desktop 1440px)', () => {
     const voReq = state.requests.find(
       (r) => r.method === 'POST' && r.path === '/media/vid-reel-1/voiceover',
     );
-    expect(voReq?.body).toEqual({
+    expect(voReq?.body).toMatchObject({
       script: SAMPLE_VOICEOVER_SCRIPT,
       voiceId: 'de_DE-thorsten-high',
       provider: 'piper',
@@ -157,6 +157,100 @@ test.describe('Deutsches Voiceover & Piper TTS (Desktop 1440px)', () => {
     await expect(gallery.locator('.ms-card')).toHaveCount(2);
 
     await checkPage(page, 'Medien-Studio nach Neu-Vertonung (Desktop)');
+  });
+
+  test('Musikbett (voiceover_bed): Option in /media-ai und media-voiceover-panel sendet audioMode voiceover_bed (0 axe-Verstöße)', async ({
+    page,
+    api,
+  }) => {
+    const state = await api({ loggedIn: true, role: 'ADMIN' });
+    state.ffmpegAvailable = true;
+    state.media.push({
+      id: 'vid-reel-bed-1',
+      draftId: 'draft-1',
+      kind: 'video',
+      status: 'ready',
+      source: 'ai',
+      provider: 'social-card',
+      model: 'zenit-reel-v1',
+      altText: 'Zenit Event Reel mit Musikbett',
+      aspectRatio: '9:16',
+      mimeType: 'video/mp4',
+      sizeBytes: 8192,
+      width: 1080,
+      height: 1920,
+      durationMs: 12000,
+      selected: true,
+      sortOrder: 0,
+      createdAt: '2026-12-07T09:00:00Z',
+      updatedAt: '2026-12-07T09:00:00Z',
+    });
+
+    // 1. /media-ai offers voiceover_bed ("Musikbett") in the Reel audio mode selector.
+    await page.goto('/media-ai');
+    const mediaAiAudioModeSelect = page
+      .locator('select:has(option[value="voiceover_bed"])')
+      .first();
+    await expect(mediaAiAudioModeSelect).toBeVisible();
+    await expect(mediaAiAudioModeSelect.locator('option[value="voiceover_bed"]')).toContainText(
+      /Musikbett/i,
+    );
+    await mediaAiAudioModeSelect.selectOption('voiceover_bed');
+    await expect(mediaAiAudioModeSelect).toHaveValue('voiceover_bed');
+    await checkPage(page, 'Medien-KI & MCP mit Musikbett-Modus (Desktop)');
+
+    // 2. /review/draft-1 media-voiceover-panel offers voiceover_bed and submits audioMode: 'voiceover_bed'.
+    await page.goto('/review/draft-1');
+    const gallery = page.locator('section', {
+      has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
+    });
+    const reelCard = gallery.getByRole('article', {
+      name: 'Video: Zenit Event Reel mit Musikbett',
+    });
+    await expect(reelCard).toBeVisible();
+
+    const voiceoverPanel = reelCard.locator('app-media-voiceover-panel');
+    await expect(voiceoverPanel).toBeVisible();
+    await voiceoverPanel.locator('summary').click();
+
+    await voiceoverPanel.locator('#mvp-script-vid-reel-bed-1').fill(SAMPLE_VOICEOVER_SCRIPT);
+
+    const panelAudioModeSelect = voiceoverPanel.locator(
+      'select:has(option[value="voiceover_bed"])',
+    );
+    await expect(panelAudioModeSelect).toBeVisible();
+    await expect(panelAudioModeSelect.locator('option[value="voiceover_bed"]')).toContainText(
+      /Musikbett/i,
+    );
+    await panelAudioModeSelect.selectOption('voiceover_bed');
+    await expect(panelAudioModeSelect).toHaveValue('voiceover_bed');
+
+    await checkPage(page, 'Medien-Studio Voiceover-Panel mit Musikbett (Desktop)');
+
+    await voiceoverPanel.getByRole('button', { name: /Stimme hinzufügen/i }).click();
+    await expect
+      .poll(() =>
+        state.requests.some(
+          (r) => r.method === 'POST' && r.path === '/media/vid-reel-bed-1/voiceover',
+        ),
+      )
+      .toBe(true);
+
+    const voReq = state.requests.find(
+      (r) => r.method === 'POST' && r.path === '/media/vid-reel-bed-1/voiceover',
+    );
+    expect(voReq?.body).toMatchObject({
+      script: SAMPLE_VOICEOVER_SCRIPT,
+      audioMode: 'voiceover_bed',
+    });
+    expect(state.voiceoverAudioModes).toContainEqual(
+      expect.objectContaining({
+        assetId: 'vid-reel-bed-1',
+        audioMode: 'voiceover_bed',
+      }),
+    );
+
+    await checkPage(page, 'Medien-Studio nach Musikbett-Vertonung (Desktop)');
   });
 });
 

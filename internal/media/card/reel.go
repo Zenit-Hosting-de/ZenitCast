@@ -97,7 +97,7 @@ func reelLayoutMetrics() layoutMetrics {
 		headerTop:   reelTopY,
 		headerH:     44,
 		bodyTop:     reelTopY + 44 + 62,
-		bodyBottom:  reelFooterLine - 38,
+		bodyBottom:  captionPillTopY - 24, // stays strictly above 1368..1438 Reels caption bar
 		footerY:     reelFooterLine,
 		footerBot:   reelBottomY,
 		scaleFactor: 1.06,
@@ -117,10 +117,7 @@ func RenderReelScenes(spec Spec, theme Theme) ([]*image.RGBA, error) {
 	theme = theme.withDefaults(DefaultZenitTheme())
 	p := resolvePalette(theme)
 
-	accent := p.accentText
-	if spec.Template == TemplateStatus {
-		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
-	}
+	accent := resolveSpecAccent(spec, p)
 	m := reelLayoutMetrics()
 
 	hasScene3 := reelHasDetailsScene(spec)
@@ -320,11 +317,15 @@ func RenderReelWithOptions(ctx context.Context, spec Spec, theme Theme, opts Ree
 
 	theme = theme.withDefaults(DefaultZenitTheme())
 	p := resolvePalette(theme)
-	accent := p.accentText
-	if spec.Template == TemplateStatus {
-		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
-	}
+	accent := resolveSpecAccent(spec, p)
 	m := reelLayoutMetrics()
+
+	var captionFonts fontSet
+	if len(opts.Captions) > 0 {
+		if loaded, ferr := loadFonts(); ferr == nil {
+			captionFonts = loaded
+		}
+	}
 
 	frameBuf := make([]byte, reelWidth*reelHeight*4)
 	defer func() {
@@ -341,6 +342,7 @@ func RenderReelWithOptions(ctx context.Context, spec Spec, theme Theme, opts Ree
 	}
 
 	sceneCount := len(scenes)
+	frameIdx := 0
 	var writeErr error
 	for i := 0; i < len(scenes) && writeErr == nil; i++ {
 		leadFade := 0
@@ -355,9 +357,16 @@ func RenderReelWithOptions(ctx context.Context, spec Spec, theme Theme, opts Ree
 		pix := scenes[i].Pix
 		for f := 0; f < hold && writeErr == nil; f++ {
 			copy(frameBuf, pix)
+			frameRGBA := &image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)}
 			frac := float64(f+1) / float64(hold)
-			drawReelProgressBarSmooth(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)}, m, p, accent, i, len(scenes), frac)
+			drawReelProgressBarSmooth(frameRGBA, m, p, accent, i, len(scenes), frac)
+			if len(opts.Captions) > 0 {
+				if cue := activeCaptionText(opts.Captions, float64(frameIdx)/float64(reelFPS)); cue != "" {
+					drawReelCaptionBar(frameRGBA, m, p, captionFonts, accent, cue)
+				}
+			}
 			writeErr = writeBuf(frameBuf)
+			frameIdx++
 		}
 		if writeErr != nil || i == len(scenes)-1 {
 			scenes[i] = nil
@@ -372,7 +381,13 @@ func RenderReelWithOptions(ctx context.Context, spec Spec, theme Theme, opts Ree
 			} else {
 				slideLeftFrames(frameBuf, pix, next.Pix, reelWidth, reelHeight, t)
 			}
+			if len(opts.Captions) > 0 {
+				if cue := activeCaptionText(opts.Captions, float64(frameIdx)/float64(reelFPS)); cue != "" {
+					drawReelCaptionBar(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)}, m, p, captionFonts, accent, cue)
+				}
+			}
 			writeErr = writeBuf(frameBuf)
+			frameIdx++
 		}
 		// Release finished scene buffer so Go GC can reclaim ~8.3 MB immediately.
 		scenes[i] = nil
@@ -481,6 +496,14 @@ func reelHasDetailsScene(spec Spec) bool {
 		return len(spec.Entries) > 3 || len(spec.Highlights) > 0
 	case TemplatePricing, TemplateDiscount:
 		return len(spec.Specs) > 2 || len(spec.Highlights) > 0
+	case TemplateEvent:
+		if len(spec.Specs) > 0 {
+			return len(spec.Specs) > 2 || len(spec.Highlights) > 0
+		}
+		if spec.MetricValue != "" || spec.Price != "" || spec.PromoCode != "" {
+			return len(spec.Highlights) > 0
+		}
+		return len(spec.Highlights) > 2
 	case TemplateQuote:
 		return len(spec.Highlights) > 0
 	default:
@@ -554,8 +577,9 @@ func drawReelHookScene(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, f
 		subLines = wrapText(subFace, spec.Subline, m.contentW, 3)
 	}
 
+	hasEyebrow := spec.Badge != "" || spec.EventDateLabel != ""
 	totalH := (len(mainLines) + len(accLines)) * lineH
-	if spec.Badge != "" {
+	if hasEyebrow {
 		totalH += int(m.px(36)) + int(m.px(34))
 	}
 	if len(subLines) > 0 {
@@ -565,8 +589,12 @@ func drawReelHookScene(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, f
 	availH := m.bodyBottom - m.bodyTop
 	y := m.bodyTop + max(0, (availH-totalH)/2-24)
 
-	if spec.Badge != "" {
-		y = drawEyebrowTag(dst, m.contentX, y, spec.Badge, p, fs, m, accent)
+	if hasEyebrow {
+		if spec.EventDateLabel != "" {
+			y = drawEventBadgeRow(dst, m.contentX, m.contentW, y, spec.Badge, spec.EventDateLabel, p, fs, m, accent)
+		} else {
+			y = drawEyebrowTag(dst, m.contentX, y, spec.Badge, p, fs, m, accent)
+		}
 		y += int(m.px(34))
 	}
 	asc := faceAscent(headFace)
@@ -664,6 +692,48 @@ func drawReelHeroScene(dst *image.RGBA, m layoutMetrics, y int, spec Spec, p pal
 			y = drawReelChangelogRows(dst, m, y, sub.Entries, p, fs)
 		}
 
+	case TemplateEvent:
+		metricVal := strings.TrimSpace(spec.MetricValue)
+		metricLbl := strings.TrimSpace(spec.MetricLabel)
+		if metricVal == "" && spec.Price != "" {
+			metricVal = strings.TrimSpace(spec.Price)
+			if metricLbl == "" {
+				metricLbl = strings.TrimSpace(spec.PriceNote)
+			}
+		}
+		label := "Highlights"
+		if spec.EventDateLabel != "" {
+			label = spec.EventDateLabel
+		} else if metricVal != "" || spec.PromoCode != "" {
+			label = "Aktion"
+		}
+		y = drawReelSectionLabel(dst, m.contentX, y, label, p, fs, m, accent)
+		if metricVal != "" {
+			boxH := int(m.px(240))
+			drawMetricCalloutBox(dst, image.Rect(m.contentX, y, m.contentX+m.contentW, y+boxH), metricVal, metricLbl, p, fs, m, accent)
+			y += boxH + int(m.px(32))
+		}
+		y = drawPromoCodeAndValidity(dst, m.contentX, m.contentW, y, m.bodyBottom, spec, p, fs, m, accent)
+		if len(spec.Specs) > 0 {
+			end := min(2, len(spec.Specs))
+			y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs[:end], p, fs, m, accent)
+		} else if metricVal == "" && spec.PromoCode == "" && len(spec.Highlights) > 0 {
+			end := min(2, len(spec.Highlights))
+			y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[:end], p, fs, m, accent, true)
+		} else if metricVal == "" && spec.PromoCode == "" && spec.Subline != "" {
+			sf := mustFace(fs.bodyRegular, m.px(28))
+			defer sf.Close()
+			lineH := int(m.px(28) * 1.44)
+			asc := faceAscent(sf)
+			for _, ln := range wrapText(sf, spec.Subline, m.contentW, 4) {
+				if y+lineH > m.bodyBottom {
+					break
+				}
+				drawText(dst, m.contentX, y+asc, ln, sf, p.text)
+				y += lineH
+			}
+		}
+
 	case TemplateQuote:
 		qMarkFace := mustFace(fs.displayBold, m.px(110))
 		defer qMarkFace.Close()
@@ -750,6 +820,35 @@ func drawReelDetailsScene(dst *image.RGBA, m layoutMetrics, y int, spec Spec, p 
 		}
 		if len(spec.Highlights) > 0 {
 			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+		}
+
+	case TemplateEvent:
+		hasHeroMetric := spec.MetricValue != "" || spec.Price != "" || spec.PromoCode != ""
+		switch {
+		case len(spec.Specs) > 2:
+			y = drawReelSectionLabel(dst, m.contentX, y, "Im Detail", p, fs, m, accent)
+			y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs[2:], p, fs, m, accent)
+			if len(spec.Highlights) > 0 {
+				y += int(m.px(36))
+				y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+			}
+		case (len(spec.Specs) > 0 || hasHeroMetric) && len(spec.Highlights) > 0:
+			y = drawReelSectionLabel(dst, m.contentX, y, "Highlights", p, fs, m, accent)
+			allShort := true
+			for _, h := range spec.Highlights {
+				if len([]rune(h)) > 32 {
+					allShort = false
+					break
+				}
+			}
+			if allShort {
+				y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+			} else {
+				y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, false)
+			}
+		case len(spec.Highlights) > 2:
+			y = drawReelSectionLabel(dst, m.contentX, y, "Weitere Highlights", p, fs, m, accent)
+			y = drawNumberedHairlineRowsFrom(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights[2:], p, fs, m, accent, true, 3)
 		}
 
 	case TemplateQuote:
@@ -905,16 +1004,39 @@ func drawReelOutroScene(dst *image.RGBA, m layoutMetrics, spec Spec, theme Theme
 	cx := m.contentX + m.contentW/2
 	cy := (m.bodyTop + m.bodyBottom) / 2
 
+	if spec.Template == TemplateEvent && spec.EventDateLabel != "" && spec.PromoCode == "" {
+		dateFace := mustFace(fs.monoRegular, m.px(16))
+		defer dateFace.Close()
+		dateText := upperDE(spec.EventDateLabel)
+		dateTracking := m.px(2.4)
+		dw := measureTrackedText(dateFace, dateText, dateTracking)
+		if dw <= m.contentW {
+			drawTrackedText(dst, cx-dw/2, cy-174, dateText, dateFace, p.subtle, dateTracking)
+		}
+	}
+
 	brandFace := mustFace(fs.monoSemiBold, m.px(32))
 	defer brandFace.Close()
 	tracking := m.px(4.0)
-	brandRaw := "ZENIT-HOSTING"
+	brandRaw := upperDE(StripEmojis(theme.BrandName))
+	if brandRaw == "" || brandRaw == "ZENIT HOSTING" {
+		brandRaw = "ZENIT-HOSTING"
+	}
+	if measureTrackedText(brandFace, brandRaw, tracking) > m.contentW {
+		brandRaw = fitEllipsis(brandFace, brandRaw, m.contentW)
+	}
 	totalBW := measureTrackedText(brandFace, brandRaw, tracking)
 	bx := cx - totalBW/2
 	by := cy - 120
-	w1 := drawTrackedText(dst, bx, by, "ZENIT", brandFace, p.text, tracking)
-	w2 := drawTrackedText(dst, bx+w1+int(tracking+0.5), by, "-", brandFace, accent, tracking)
-	drawTrackedText(dst, bx+w1+w2+int(tracking*2+0.5), by, "HOSTING", brandFace, p.text, tracking)
+	if idx := strings.IndexByte(brandRaw, '-'); idx > 0 && idx < len(brandRaw)-1 {
+		left := brandRaw[:idx]
+		right := brandRaw[idx+1:]
+		w1 := drawTrackedText(dst, bx, by, left, brandFace, p.text, tracking)
+		w2 := drawTrackedText(dst, bx+w1+int(tracking+0.5), by, "-", brandFace, accent, tracking)
+		drawTrackedText(dst, bx+w1+w2+int(tracking*2+0.5), by, right, brandFace, p.text, tracking)
+	} else {
+		drawTrackedText(dst, bx, by, brandRaw, brandFace, p.text, tracking)
+	}
 
 	fillRect(dst, image.Rect(cx-44, cy-68, cx+44, cy-64), accent)
 
@@ -934,5 +1056,24 @@ func drawReelOutroScene(dst *image.RGBA, m layoutMetrics, spec Spec, theme Theme
 	}
 	ctaFace := mustFace(fs.bodyRegular, m.px(26))
 	defer ctaFace.Close()
+	cta = fitEllipsis(ctaFace, cta, m.contentW)
 	drawTextCentered(dst, cx, cy+84, cta, ctaFace, p.muted)
+
+	if spec.Template == TemplateEvent && spec.PromoCode != "" {
+		codeFace := mustFace(fs.monoSemiBold, m.px(20))
+		defer codeFace.Close()
+		codeText := fitEllipsis(codeFace, "CODE: "+strings.ToUpper(strings.TrimSpace(spec.PromoCode)), m.contentW-48)
+		cw := measureText(codeFace, codeText)
+		pillW := min(m.contentW, cw+44)
+		pillH := int(m.px(48))
+		pillY0 := cy + 126
+		if pillY0+pillH <= m.bodyBottom {
+			pillRect := image.Rect(cx-pillW/2, pillY0, cx+pillW/2, pillY0+pillH)
+			pillFill := mixRGBA(p.surface, accent, 0.12)
+			pillBdr := mixRGBA(p.surface, accent, 0.42)
+			drawPanel(dst, pillRect, 10, pillFill, pillBdr)
+			codeInk := EnsureContrast(accent, pillFill, 4.5)
+			drawTextCentered(dst, cx, centerBaseline(pillRect.Min.Y, pillRect.Max.Y, codeFace), codeText, codeFace, codeInk)
+		}
+	}
 }

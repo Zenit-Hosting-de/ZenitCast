@@ -1145,9 +1145,10 @@ func (s *Server) addMediaVoiceover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Script   string `json:"script"`
-		VoiceID  string `json:"voiceId"`
-		Provider string `json:"provider"`
+		Script    string `json:"script"`
+		VoiceID   string `json:"voiceId"`
+		Provider  string `json:"provider"`
+		AudioMode string `json:"audioMode"`
 	}
 	if err := s.decode(w, r, &in); err != nil {
 		s.fail(w, r, err)
@@ -1168,15 +1169,23 @@ func (s *Server) addMediaVoiceover(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("provider", "Ungültiger Audio-Anbieter."))
 		return
 	}
+	audioMode := strings.ToLower(strings.TrimSpace(in.AudioMode))
+	switch audioMode {
+	case "", "voiceover", "voiceover_bed":
+	default:
+		s.fail(w, r, invalid("audioMode", "Ungültiger Audiomodus (erlaubt: voiceover, voiceover_bed)."))
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), mediaVoiceoverTimeout)
 	defer cancel()
 
 	actor := auth.Actor(r.Context())
 	req := media.VoiceoverRequest{
-		Script:   script,
-		VoiceID:  voiceID,
-		Provider: prov,
+		Script:    script,
+		VoiceID:   voiceID,
+		Provider:  prov,
+		AudioMode: audioMode,
 	}
 	asset, err := svc.AddVoiceoverToAsset(ctx, assetID, req, actor)
 	if err != nil {

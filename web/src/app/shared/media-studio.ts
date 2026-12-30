@@ -36,7 +36,6 @@ import {
   ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { ApiClient } from '../core/api-client';
 import {
   formatDateTime,
   formatDuration,
@@ -56,6 +55,7 @@ import {
   MediaProviderInfo,
   MediaStatus,
   MediaVoice,
+  MediaVoiceoverRequest,
   VisualRealismPreset,
   providerModels,
 } from '../core/models';
@@ -283,16 +283,6 @@ type MediaGenerateRequestWithVoiceover = MediaGenerateRequest & {
 type GoogleFlowRequestWithVoiceover = GoogleFlowRequest & {
   voiceoverScript?: string;
   voiceId?: string;
-};
-
-interface MediaVoiceoverRequestPayload {
-  script?: string;
-  voiceId?: string;
-  provider?: string;
-}
-
-type ApiWithVoiceover = Api & {
-  addMediaVoiceover?: (assetId: string, body: MediaVoiceoverRequestPayload) => Promise<MediaAsset>;
 };
 
 const DEFAULT_PIPER_VOICE_ID = 'de_DE-thorsten-high';
@@ -2053,7 +2043,6 @@ function formatFileSize(bytes: number): string {
 })
 export class MediaStudio {
   private readonly api = inject(Api);
-  private readonly http = inject(ApiClient);
   private readonly dialog = inject(ZDialog);
   private readonly injector = inject(Injector);
   private readonly toast = inject(ZToast);
@@ -3186,10 +3175,11 @@ export class MediaStudio {
     }
     const reqDraftId = this.draftId();
     const prov = payload.provider?.trim() || this.voiceoverProvider().trim();
-    const body: MediaVoiceoverRequestPayload = {
+    const body: MediaVoiceoverRequest = {
       ...(payload.script.trim() ? { script: payload.script.trim() } : {}),
       ...(payload.voiceId ? { voiceId: payload.voiceId } : {}),
       ...(prov ? { provider: prov } : {}),
+      ...(payload.audioMode ? { audioMode: payload.audioMode } : {}),
     };
     this.voiceoveringId.set(payload.assetId);
     this.voiceoverFeedback.update((cur) => {
@@ -3201,15 +3191,7 @@ export class MediaStudio {
       return copy;
     });
     try {
-      const apiWithVoiceover = this.api as ApiWithVoiceover;
-      if (apiWithVoiceover.addMediaVoiceover) {
-        await apiWithVoiceover.addMediaVoiceover(payload.assetId, body);
-      } else {
-        await this.http.post<MediaAsset>(
-          `/media/${encodeURIComponent(payload.assetId)}/voiceover`,
-          body,
-        );
-      }
+      await this.api.addMediaVoiceover(payload.assetId, body);
       if (this.destroyed || this.draftId() !== reqDraftId) {
         return;
       }
@@ -3217,7 +3199,10 @@ export class MediaStudio {
         ...cur,
         [payload.assetId]: {
           kind: 'success',
-          message: 'Deutsches Voiceover wurde erfolgreich erstellt und dem Video hinzugefügt.',
+          message:
+            payload.audioMode === 'voiceover_bed'
+              ? 'Deutsches Voiceover mit sanft abgeducktem Musikbett wurde erfolgreich erstellt und dem Video hinzugefügt.'
+              : 'Deutsches Voiceover wurde erfolgreich erstellt und dem Video hinzugefügt.',
         },
       }));
       this.toast.success('Voiceover wurde zum Video hinzugefügt');

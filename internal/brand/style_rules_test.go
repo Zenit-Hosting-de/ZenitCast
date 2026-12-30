@@ -154,8 +154,8 @@ func TestZenitHostingBrandExampleCompliance(t *testing.T) {
 	if !c.StyleRules.ForbidEmojis || !c.StyleRules.ForbidEmDash || !c.StyleRules.ForbidAllCapsLabels || !c.StyleRules.RequireGermanNumberFormat {
 		t.Fatalf("expected all Zenit styleRules enabled, got %+v", c.StyleRules)
 	}
-	if len(c.ContentPillars) != 5 {
-		t.Fatalf("expected 5 contentPillars, got %d", len(c.ContentPillars))
+	if len(c.ContentPillars) != 6 {
+		t.Fatalf("expected 6 contentPillars, got %d", len(c.ContentPillars))
 	}
 	byID := map[string]ContentPillar{}
 	for _, p := range c.ContentPillars {
@@ -172,6 +172,9 @@ func TestZenitHostingBrandExampleCompliance(t *testing.T) {
 	}
 	if p := byID["hardware"]; p.PreferredMediaProvider != PillarMediaSocialCard || p.PreferredCardTemplate != "hardware" {
 		t.Errorf("unexpected hardware pillar: %+v", p)
+	}
+	if p := byID["events"]; p.PreferredMediaProvider != PillarMediaSocialCard || p.PreferredCardTemplate != "event" || p.RequireLiveContextTag != "event" {
+		t.Errorf("unexpected events pillar: %+v", p)
 	}
 	if p := byID["guides"]; p.PreferredMediaProvider != PillarMediaAI || p.PreferredCardTemplate != "tip" {
 		t.Errorf("unexpected guides pillar: %+v", p)

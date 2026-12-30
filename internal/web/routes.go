@@ -167,6 +167,7 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/mcp/servers/{id}/secret", admin, s.deleteMCPSecret)
 
 	// Insights and autopilot.
+	s.handle("GET /api/events/upcoming", anyUser, s.listUpcomingEvents)
 	s.handle("GET /api/insights/posts", anyUser, s.postInsights)
 	s.handle("GET /api/insights/overview", anyUser, s.insightsOverview)
 	s.handle("GET /api/insights/breakdown", anyUser, s.insightsBreakdown)

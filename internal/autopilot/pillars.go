@@ -31,6 +31,12 @@ type MediaAttachRequest struct {
 	BrowserRoutes         []string // relative paths or absolute URLs for browser-reel capture
 	PillarID              string
 	PillarName            string
+	EventID               string
+	EventTitle            string
+	EventTheme            string
+	EventDateLabel        string
+	EventAccent           string
+	EventHasPromo         bool
 }
 
 // PillarMediaCreator is an optional extension of MediaCreator that receives

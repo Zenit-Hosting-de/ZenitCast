@@ -10,6 +10,7 @@ import {
   MCPServerStatus,
   MediaActivityEntry,
   MediaCapabilities,
+  MediaSettingsResponse,
   PiperStatus,
   StorageStatus,
   User,
@@ -221,6 +222,30 @@ const sampleLogs: MediaActivityEntry[] = [
   },
 ];
 
+const sampleMediaSettings: MediaSettingsResponse = {
+  version: 3,
+  config: {
+    providers: {},
+    mcpServers: [],
+    routing: {},
+    defaults: {
+      audioEnabledByDefault: true,
+      autoMuxAudioWithVideo: true,
+      reelAudioMode: 'voiceover',
+    },
+  },
+  optimalDefaults: {
+    providers: {},
+    mcpServers: [],
+    routing: {},
+    defaults: {
+      audioEnabledByDefault: true,
+      autoMuxAudioWithVideo: true,
+      reelAudioMode: 'voiceover',
+    },
+  },
+};
+
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -235,6 +260,7 @@ async function setup(
     storage?: StorageStatus;
     google?: GoogleOAuthStatus;
     piper?: PiperStatus;
+    mediaSettings?: MediaSettingsResponse;
     servers?: MCPServerStatus[];
     logs?: MediaActivityEntry[];
     routes?: Record<string, Responder>;
@@ -261,6 +287,7 @@ async function setup(
         hasCookieHeader: false,
       }),
     'GET /api/media/tts/piper/status': () => jsonResponse(options.piper ?? samplePiperStatus),
+    'GET /api/media/settings': () => jsonResponse(options.mediaSettings ?? sampleMediaSettings),
     'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
     'GET /api/media/logs': () => jsonResponse({ items: options.logs ?? sampleLogs }),
     ...options.routes,
@@ -1468,5 +1495,75 @@ describe('MediaAiPage', () => {
     expect(revSection.textContent).toContain('Nicht installiert');
     expect(revSection.textContent).not.toContain('Stimme installieren');
     expect(revSection.textContent).not.toContain('Hörprobe');
+  });
+
+  it('renders Reel-Audio & Studio-Polish selector with voiceover_bed option and saves via PUT /api/media/settings', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'PUT /api/media/settings': (req) => {
+          const body = JSON.parse(String(req.body)) as {
+            version: number;
+            config: MediaSettingsResponse['config'];
+          };
+          return jsonResponse({ version: body.version + 1, config: body.config });
+        },
+      },
+    });
+
+    const section = el.querySelector('section[aria-labelledby="reel-audio-heading"]')!;
+    expect(section).not.toBeNull();
+    const text = section.textContent ?? '';
+    expect(text).toContain('Reel-Audio & Studio-Polish');
+    expect(text).toContain('sprecher-synchrones Timing');
+    expect(text).toContain('-14 LUFS');
+    expect(text).toContain('IG-Safe-Zone');
+    expect(text).toContain('sanft abgeducktes Musikbett');
+
+    const select = section.querySelector('#media-ai-reel-audio-mode') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.value).toBe('voiceover');
+    const optionValues = [...select.options].map((o) => o.value);
+    expect(optionValues).toEqual(['voiceover', 'voiceover_bed', 'silence', 'ambient']);
+    const bedOpt = [...select.options].find((o) => o.value === 'voiceover_bed');
+    expect(bedOpt?.textContent?.trim()).toBe('Voiceover + Musikbett (Sidechain-Ducking)');
+
+    select.value = 'voiceover_bed';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(section.textContent).toContain('Sidechain-Ducking aktiv');
+
+    findButton(section as HTMLElement, 'Reel-Audio-Standard speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find((r) => r.method === 'PUT' && r.url === '/api/media/settings');
+    expect(putReq).toBeTruthy();
+    const putBody = JSON.parse(String(putReq?.body)) as {
+      version: number;
+      config: MediaSettingsResponse['config'];
+    };
+    expect(putBody.version).toBe(3);
+    expect(putBody.config.defaults.reelAudioMode).toBe('voiceover_bed');
+    expect(toast.success).toHaveBeenCalledWith('Reel-Audio-Standard gespeichert');
+  });
+
+  it('keeps Reel-Audio-Standard selector read-only for non-ADMIN users', async () => {
+    const { el } = await setup({
+      user: editor,
+      mediaSettings: {
+        ...sampleMediaSettings,
+        config: {
+          ...sampleMediaSettings.config,
+          defaults: {
+            ...sampleMediaSettings.config.defaults,
+            reelAudioMode: 'voiceover_bed',
+          },
+        },
+      },
+    });
+    const section = el.querySelector('section[aria-labelledby="reel-audio-heading"]')!;
+    const select = section.querySelector('#media-ai-reel-audio-mode') as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe('voiceover_bed');
+    expect(section.textContent).not.toContain('Reel-Audio-Standard speichern');
   });
 });

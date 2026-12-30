@@ -130,10 +130,7 @@ func Render(spec Spec, theme Theme) (Result, error) {
 	w, h := DimensionsForAspectRatio(spec.AspectRatio)
 	m := computeLayout(w, h, spec.AspectRatio)
 
-	accent := p.accentText
-	if spec.Template == TemplateStatus {
-		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
-	}
+	accent := resolveSpecAccent(spec, p)
 
 	// Full-bleed seamless canvas matching @zenit.hosting (no outer box, no grid,
 	// no top stripe). Dark themes get the signature top-right radial crimson glow.
@@ -314,8 +311,39 @@ func dispatchTemplate(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs
 		return renderStatus(dst, m, spec, p, fs, accent)
 	case TemplateQuote:
 		return renderQuote(dst, m, spec, p, fs, accent)
+	case TemplateEvent:
+		return renderEvent(dst, m, spec, p, fs, accent)
 	default:
 		return renderSpotlight(dst, m, spec, p, fs, accent)
+	}
+}
+
+// resolveSpecAccent selects a contrast-safe accent color respecting status
+// colors, explicit EventAccent overrides, and curated seasonal themes.
+func resolveSpecAccent(spec Spec, p palette) color.RGBA {
+	if spec.Template == TemplateStatus {
+		return EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
+	}
+	if isHexColor(spec.EventAccent) {
+		return EnsureContrast(parseHex(spec.EventAccent, p.accentText), p.surface, 4.5)
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.SeasonalTheme)) {
+	case "easter", "ostern":
+		return EnsureContrast(color.RGBA{R: 0x34, G: 0xd3, B: 0x99, A: 255}, p.surface, 4.5)
+	case "christmas", "weihnachten":
+		return EnsureContrast(color.RGBA{R: 0xe1, G: 0x1d, B: 0x48, A: 255}, p.surface, 4.5)
+	case "newyear", "silvester", "neujahr":
+		return EnsureContrast(color.RGBA{R: 0xf5, G: 0xb8, B: 0x2e, A: 255}, p.surface, 4.5)
+	case "halloween":
+		return EnsureContrast(color.RGBA{R: 0xfb, G: 0x92, B: 0x3c, A: 255}, p.surface, 4.5)
+	case "blackfriday", "black-friday", "black_friday":
+		return EnsureContrast(color.RGBA{R: 0xff, G: 0x29, B: 0x52, A: 255}, p.surface, 4.5)
+	case "summer", "sommer":
+		return EnsureContrast(color.RGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 255}, p.surface, 4.5)
+	case "gaming":
+		return EnsureContrast(color.RGBA{R: 0xa8, G: 0x55, B: 0xf7, A: 255}, p.surface, 4.5)
+	default:
+		return EnsureContrast(p.accentText, p.surface, 4.5)
 	}
 }
 

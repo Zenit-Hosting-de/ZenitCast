@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -45,6 +46,9 @@ const (
 	voiceoverMinAvailSec       = 1.0
 	voiceoverMinTempo          = 1.01
 	voiceoverFadeOutSec        = 0.35
+	defaultVoiceoverBedGainDB  = -25.0
+	minVoiceoverBedGainDB      = -36.0
+	maxVoiceoverBedGainDB      = -16.0
 )
 
 // MuxerOption configures a Muxer.
@@ -81,10 +85,13 @@ func WithMuxTimeout(d time.Duration) MuxerOption {
 // a video stream with an external speech track.
 type MuxVoiceoverOptions struct {
 	Loudnorm          bool
+	StudioPolish      bool
 	LeadInMS          int
 	MaxTempo          float64
 	TargetLUFS        float64
 	KeepVideoDuration bool
+	BedPath           string
+	BedGainDB         float64
 }
 
 // Muxer wraps the optional host ffmpeg/ffprobe binaries to combine a video
@@ -320,6 +327,15 @@ func (m *Muxer) MuxVoiceover(ctx context.Context, videoPath, audioPath, outPath 
 	}
 
 	opts = normalizeVoiceoverOptions(opts)
+	if strings.TrimSpace(opts.BedPath) != "" {
+		if err := validateAbsoluteMediaPath(opts.BedPath); err != nil {
+			return fmt.Errorf("%w: bed path must be absolute and valid", ErrInvalidMedia)
+		}
+		info, statErr := os.Stat(opts.BedPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("%w: bed path must be a non-empty regular file", ErrInvalidMedia)
+		}
+	}
 
 	var videoDur, audioDur time.Duration
 	if opts.KeepVideoDuration && m.ProbeAvailable() {
@@ -450,6 +466,16 @@ func normalizeVoiceoverOptions(opts MuxVoiceoverOptions) MuxVoiceoverOptions {
 		opts.LeadInMS = maxVoiceoverLeadInMS
 	}
 
+	if strings.TrimSpace(opts.BedPath) != "" || opts.BedGainDB != 0 {
+		if math.IsNaN(opts.BedGainDB) || math.IsInf(opts.BedGainDB, 0) || opts.BedGainDB == 0 {
+			opts.BedGainDB = defaultVoiceoverBedGainDB
+		} else if opts.BedGainDB < minVoiceoverBedGainDB {
+			opts.BedGainDB = minVoiceoverBedGainDB
+		} else if opts.BedGainDB > maxVoiceoverBedGainDB {
+			opts.BedGainDB = maxVoiceoverBedGainDB
+		}
+	}
+
 	return opts
 }
 
@@ -491,7 +517,12 @@ func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time
 		filters = append(filters, fmt.Sprintf("adelay=%d|%d", opts.LeadInMS, opts.LeadInMS))
 	}
 
-	if opts.Loudnorm {
+	if opts.StudioPolish {
+		filters = append(filters, "highpass=f=80,lowpass=f=15000,acompressor=threshold=-18dB:ratio=2.2:attack=12:release=140:makeup=1.5")
+		if opts.Loudnorm {
+			filters = append(filters, fmt.Sprintf("loudnorm=I=%.1f:TP=-1.5:LRA=9", opts.TargetLUFS))
+		}
+	} else if opts.Loudnorm {
 		filters = append(filters, fmt.Sprintf("highpass=f=80,loudnorm=I=%.1f:TP=-1.5:LRA=11", opts.TargetLUFS))
 	}
 
@@ -508,6 +539,46 @@ func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time
 
 func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceoverOptions, videoDur, audioDur time.Duration) []string {
 	opts = normalizeVoiceoverOptions(opts)
+
+	if bedPath := strings.TrimSpace(opts.BedPath); bedPath != "" {
+		voChain := buildVoiceoverAudioFilter(opts, videoDur, audioDur)
+		if voChain == "" {
+			voChain = "anull"
+		}
+		bedFadeOut := ""
+		if videoDur > 0 {
+			fs := max(0.0, videoDur.Seconds()-1.2)
+			bedFadeOut = fmt.Sprintf(",afade=t=out:st=%.3f:d=1.2", fs)
+		}
+		bedChain := fmt.Sprintf("[2:a]volume=%.1fdB,afade=t=in:st=0:d=0.6%s[bed]", opts.BedGainDB, bedFadeOut)
+		fc := fmt.Sprintf(
+			"[1:a]%s,asplit=2[vo][vosc];%s;[bed][vosc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bedduck];[vo][bedduck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]",
+			voChain, bedChain,
+		)
+		args := []string{
+			"-y",
+			"-i", videoPath,
+			"-i", audioPath,
+			"-i", bedPath,
+			"-filter_complex", fc,
+			"-map", "0:v:0",
+			"-map", "[aout]",
+			"-c:v", "copy",
+			"-c:a", "aac",
+			"-profile:a", "aac_low",
+			"-b:a", "128k",
+			"-ar", "48000",
+			"-ac", "2",
+			"-movflags", "+faststart",
+		}
+		if opts.KeepVideoDuration && videoDur > 0 {
+			args = append(args, "-t", fmt.Sprintf("%.3f", videoDur.Seconds()))
+		} else {
+			args = append(args, "-shortest")
+		}
+		args = append(args, outPath)
+		return args
+	}
 
 	args := []string{
 		"-y",
@@ -535,6 +606,67 @@ func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceo
 	}
 	args = append(args, outPath)
 	return args
+}
+
+// ProbeAudioDurationSecs determines the duration of in-memory audio bytes in
+// seconds using ffprobe when available, falling back to a pure-Go PCM WAV
+// header parse. Returns 0 if the duration cannot be determined safely.
+func (m *Muxer) ProbeAudioDurationSecs(ctx context.Context, data []byte, mime string) float64 {
+	if len(data) == 0 {
+		return 0
+	}
+	if m != nil && m.ProbeAvailable() {
+		ext := ExtensionForMIME(mime)
+		if ext == "" {
+			ext = ".wav"
+		}
+		tmpDir, err := os.MkdirTemp("", "zenitcast-aprobe-*")
+		if err == nil {
+			defer os.RemoveAll(tmpDir)
+			p := filepath.Join(tmpDir, "audio"+ext)
+			if werr := os.WriteFile(p, data, 0o600); werr == nil {
+				if d, perr := m.ProbeDuration(ctx, p); perr == nil && d > 0 {
+					return d.Seconds()
+				}
+			}
+		}
+	}
+	return parsePCMWAVDurationSecs(data)
+}
+
+func parsePCMWAVDurationSecs(data []byte) float64 {
+	if len(data) < 44 {
+		return 0
+	}
+	if string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate uint32
+	var dataSize uint32
+	off := 12
+	for off+8 <= len(data) {
+		chunkID := string(data[off : off+4])
+		chunkSize := binary.LittleEndian.Uint32(data[off+4 : off+8])
+		off += 8
+		if chunkID == "fmt " && chunkSize >= 16 && off+16 <= len(data) {
+			byteRate = binary.LittleEndian.Uint32(data[off+8 : off+12])
+		} else if chunkID == "data" {
+			dataSize = chunkSize
+			break
+		}
+		step := int(chunkSize)
+		if step%2 == 1 {
+			step++
+		}
+		if step < 0 || off+step > len(data) {
+			break
+		}
+		off += step
+	}
+	if byteRate == 0 || dataSize == 0 {
+		return 0
+	}
+	return float64(dataSize) / float64(byteRate)
 }
 
 // muxFFmpegArgs constructs the fixed ffmpeg argv list for muxing a video stream

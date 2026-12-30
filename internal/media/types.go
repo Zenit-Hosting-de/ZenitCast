@@ -119,9 +119,10 @@ type GenerateRequest struct {
 
 // VoiceoverRequest carries the parameters for synthesizing a voiceover audio track.
 type VoiceoverRequest struct {
-	Script   string `json:"script"`
-	VoiceID  string `json:"voiceId,omitempty"`
-	Provider string `json:"provider,omitempty"`
+	Script    string `json:"script"`
+	VoiceID   string `json:"voiceId,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	AudioMode string `json:"audioMode,omitempty"` // "" | "voiceover" | "voiceover_bed"
 }
 
 // GenerateResponse carries the output bytes and metadata from a provider.

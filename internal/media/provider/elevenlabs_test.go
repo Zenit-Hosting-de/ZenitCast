@@ -149,3 +149,264 @@ func TestElevenLabsTTS_SFX_Voices_AndErrors(t *testing.T) {
 		t.Fatalf("expected ErrInvalidResponse for HTML audio, got %v", err)
 	}
 }
+
+func TestElevenLabsVoicePresetsAndAutoLanguageCode(t *testing.T) {
+	const apiKey = "xi-secret-preset-test"
+	var mu sync.Mutex
+	var lastPath string
+	var lastBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("xi-api-key") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/voices":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"voices": []map[string]any{
+					{"voice_id": "voice-en", "name": "Rachel", "labels": map[string]string{"language": "en"}},
+					{"voice_id": "voice-de", "name": "Lukas", "labels": map[string]string{"language": "de"}},
+				},
+			})
+		default:
+			if strings.HasPrefix(r.URL.Path, "/v1/text-to-speech/") {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				lastPath = r.URL.Path
+				lastBody = body
+				mu.Unlock()
+				w.Header().Set("Content-Type", "audio/mpeg")
+				_, _ = w.Write(testMP3)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := NewElevenLabs(ProviderConfig{BaseURL: srv.URL + "/v1", APIKey: apiKey, DefaultVoiceID: "voice-en"},
+		WithHTTPClient(srv.Client()))
+
+	t.Run("voice_preset mappings and explicit overrides", func(t *testing.T) {
+		cases := []struct {
+			name            string
+			params          map[string]any
+			wantStability   float64
+			wantSimilarity  float64
+			wantStyle       float64
+			wantHasStyle    bool
+			wantSpeakerBost bool
+		}{
+			{
+				name:            "reel_energetic",
+				params:          map[string]any{"voice_preset": "reel_energetic"},
+				wantStability:   0.42,
+				wantSimilarity:  0.80,
+				wantStyle:       0.28,
+				wantHasStyle:    true,
+				wantSpeakerBost: true,
+			},
+			{
+				name:            "broadcast_calm",
+				params:          map[string]any{"voice_preset": "broadcast_calm"},
+				wantStability:   0.68,
+				wantSimilarity:  0.78,
+				wantStyle:       0.08,
+				wantHasStyle:    true,
+				wantSpeakerBost: true,
+			},
+			{
+				name:            "event_festive",
+				params:          map[string]any{"voice_preset": "event_festive"},
+				wantStability:   0.45,
+				wantSimilarity:  0.82,
+				wantStyle:       0.32,
+				wantHasStyle:    true,
+				wantSpeakerBost: true,
+			},
+			{
+				name:            "preset with explicit override",
+				params:          map[string]any{"voice_preset": "event_festive", "stability": 0.60, "use_speaker_boost": false},
+				wantStability:   0.60,
+				wantSimilarity:  0.82,
+				wantStyle:       0.32,
+				wantHasStyle:    true,
+				wantSpeakerBost: false,
+			},
+			{
+				name:            "no preset uses defaults without style",
+				params:          nil,
+				wantStability:   0.50,
+				wantSimilarity:  0.75,
+				wantHasStyle:    false,
+				wantSpeakerBost: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := p.GenerateAudio(context.Background(), AudioRequest{
+					Text:   "Hallo Welt",
+					Mode:   AudioTTS,
+					Model:  "eleven_v3",
+					Params: tc.params,
+				})
+				if err != nil {
+					t.Fatalf("GenerateAudio: %v", err)
+				}
+				mu.Lock()
+				vs, _ := lastBody["voice_settings"].(map[string]any)
+				mu.Unlock()
+				if vs["stability"] != tc.wantStability {
+					t.Errorf("stability = %v, want %v", vs["stability"], tc.wantStability)
+				}
+				if vs["similarity_boost"] != tc.wantSimilarity {
+					t.Errorf("similarity_boost = %v, want %v", vs["similarity_boost"], tc.wantSimilarity)
+				}
+				if vs["use_speaker_boost"] != tc.wantSpeakerBost {
+					t.Errorf("use_speaker_boost = %v, want %v", vs["use_speaker_boost"], tc.wantSpeakerBost)
+				}
+				gotStyle, hasStyle := vs["style"]
+				if hasStyle != tc.wantHasStyle {
+					t.Errorf("has style = %v (val=%v), want %v", hasStyle, gotStyle, tc.wantHasStyle)
+				} else if tc.wantHasStyle && gotStyle != tc.wantStyle {
+					t.Errorf("style = %v, want %v", gotStyle, tc.wantStyle)
+				}
+			})
+		}
+	})
+
+	t.Run("auto language_code de only on turbo_v2_5 and flash_v2_5 with German text", func(t *testing.T) {
+		germanText := "Frohe Ostern! Starte jetzt deinen Server mit voller Leistung."
+		germanNoUmlaut := "Starte jetzt dein Server bei Zenit Hosting und spiele mit Freunden."
+		englishText := "Launch your game server today with instant setup."
+
+		cases := []struct {
+			name     string
+			model    string
+			text     string
+			params   map[string]any
+			wantLang string
+			wantSet  bool
+		}{
+			{
+				name:     "eleven_turbo_v2_5 German umlaut injects de",
+				model:    "eleven_turbo_v2_5",
+				text:     germanText,
+				wantLang: "de",
+				wantSet:  true,
+			},
+			{
+				name:     "eleven_flash_v2_5 German umlaut injects de",
+				model:    "eleven_flash_v2_5",
+				text:     germanText,
+				wantLang: "de",
+				wantSet:  true,
+			},
+			{
+				name:     "eleven_turbo_v2_5 German tokens without umlaut injects de",
+				model:    "eleven_turbo_v2_5",
+				text:     germanNoUmlaut,
+				wantLang: "de",
+				wantSet:  true,
+			},
+			{
+				name:    "eleven_turbo_v2_5 English does not inject language_code",
+				model:   "eleven_turbo_v2_5",
+				text:    englishText,
+				wantSet: false,
+			},
+			{
+				name:    "eleven_flash_v2_5 English does not inject language_code",
+				model:   "eleven_flash_v2_5",
+				text:    englishText,
+				wantSet: false,
+			},
+			{
+				name:    "eleven_multilingual_v2 German does NOT inject language_code",
+				model:   "eleven_multilingual_v2",
+				text:    germanText,
+				wantSet: false,
+			},
+			{
+				name:    "eleven_v3 German does NOT inject language_code",
+				model:   "eleven_v3",
+				text:    germanText,
+				wantSet: false,
+			},
+			{
+				name:     "explicit language_code param respected on eleven_v3",
+				model:    "eleven_v3",
+				text:     englishText,
+				params:   map[string]any{"language_code": "en"},
+				wantLang: "en",
+				wantSet:  true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := p.GenerateAudio(context.Background(), AudioRequest{
+					Text:   tc.text,
+					Mode:   AudioTTS,
+					Model:  tc.model,
+					Params: tc.params,
+				})
+				if err != nil {
+					t.Fatalf("GenerateAudio: %v", err)
+				}
+				mu.Lock()
+				gotLang, hasLang := lastBody["language_code"]
+				mu.Unlock()
+				if hasLang != tc.wantSet {
+					t.Fatalf("language_code present=%v (val=%v), want present=%v", hasLang, gotLang, tc.wantSet)
+				}
+				if tc.wantSet && gotLang != tc.wantLang {
+					t.Fatalf("language_code = %v, want %q", gotLang, tc.wantLang)
+				}
+			})
+		}
+	})
+
+	t.Run("Piper voice ID guard rejects de_DE-thorsten-high in request and config", func(t *testing.T) {
+		// Guard on req.VoiceID falls back to configured ElevenLabs DefaultVoiceID.
+		_, err := p.GenerateAudio(context.Background(), AudioRequest{
+			Text:    "Hallo",
+			Mode:    AudioTTS,
+			VoiceID: "de_DE-thorsten-high",
+		})
+		if err != nil {
+			t.Fatalf("GenerateAudio with Piper req.VoiceID: %v", err)
+		}
+		mu.Lock()
+		gotPath := lastPath
+		mu.Unlock()
+		if gotPath != "/v1/text-to-speech/voice-en" {
+			t.Fatalf("request path = %q, want /v1/text-to-speech/voice-en (never de_DE-thorsten-high)", gotPath)
+		}
+
+		// Guard on both req.VoiceID and cfg.DefaultVoiceID falls back to /v1/voices German voice.
+		pPiperDefault := NewElevenLabs(ProviderConfig{
+			BaseURL:        srv.URL + "/v1",
+			APIKey:         apiKey,
+			DefaultVoiceID: "de_DE-thorsten-high",
+		}, WithHTTPClient(srv.Client()))
+
+		_, err = pPiperDefault.GenerateAudio(context.Background(), AudioRequest{
+			Text:    "Frohe Weihnachten!",
+			Mode:    AudioTTS,
+			VoiceID: "de_DE-thorsten-high",
+		})
+		if err != nil {
+			t.Fatalf("GenerateAudio with Piper DefaultVoiceID: %v", err)
+		}
+		mu.Lock()
+		gotPath = lastPath
+		mu.Unlock()
+		if gotPath != "/v1/text-to-speech/voice-de" {
+			t.Fatalf("request path = %q, want /v1/text-to-speech/voice-de (auto-resolved German voice)", gotPath)
+		}
+	})
+}

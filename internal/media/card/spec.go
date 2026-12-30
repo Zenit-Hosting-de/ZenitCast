@@ -17,9 +17,10 @@ const (
 	TemplateStatus    = "status"
 	TemplateSpotlight = "spotlight"
 	TemplateQuote     = "quote"
+	TemplateEvent     = "event"
 )
 
-// AllTemplates lists the 8 canonical template IDs in display order.
+// AllTemplates lists the 9 canonical template IDs in display order.
 var AllTemplates = []string{
 	TemplateChangelog,
 	TemplateHardware,
@@ -29,6 +30,7 @@ var AllTemplates = []string{
 	TemplateStatus,
 	TemplateSpotlight,
 	TemplateQuote,
+	TemplateEvent,
 }
 
 // ChangelogEntry represents a categorized release note row.
@@ -89,6 +91,11 @@ type Spec struct {
 	QuoteAuthor string `json:"quoteAuthor,omitempty"`
 	QuoteRole   string `json:"quoteRole,omitempty"`
 
+	// Seasonal / Zenit-Hosting Event fields
+	EventDateLabel string `json:"eventDateLabel,omitempty"`
+	SeasonalTheme  string `json:"seasonalTheme,omitempty"` // easter, christmas, newyear, halloween, blackfriday, summer, gaming
+	EventAccent    string `json:"eventAccent,omitempty"`   // optional #RRGGBB override (contrast-guarded)
+
 	// Hybrid background image (not JSON-serialized).
 	BackgroundImage image.Image `json:"-"`
 }
@@ -113,6 +120,8 @@ func NormalizeTemplate(raw string) string {
 		return TemplateSpotlight
 	case TemplateQuote:
 		return TemplateQuote
+	case TemplateEvent, "seasonal", "holiday", "feiertag":
+		return TemplateEvent
 	default:
 		return ""
 	}
@@ -330,6 +339,8 @@ func defaultHeadline(tpl string) string {
 		return "Systemstatus"
 	case TemplateQuote:
 		return "Stimme aus der Community"
+	case TemplateEvent:
+		return "Besonderer Anlass"
 	default:
 		return "Neuigkeiten"
 	}
@@ -351,6 +362,8 @@ func defaultBadge(tpl, statusKind string) string {
 		return statusLabel(statusKind)
 	case TemplateQuote:
 		return "Community"
+	case TemplateEvent:
+		return "Event"
 	default:
 		return "Neuigkeiten"
 	}
@@ -372,6 +385,8 @@ func defaultCategory(tpl, statusKind string) string {
 		return strings.ToUpper(statusLabel(statusKind))
 	case TemplateQuote:
 		return "COMMUNITY"
+	case TemplateEvent:
+		return "EVENT"
 	default:
 		return "UPDATE"
 	}
@@ -856,6 +871,11 @@ func detectTemplateFromPrompt(prompt string) string {
 		return TemplateStatus
 	case strings.Contains(lower, "tipp") || strings.Contains(lower, "anleitung") || strings.Contains(lower, "guide"):
 		return TemplateTip
+	case strings.Contains(lower, "ostern") || strings.Contains(lower, "weihnacht") || strings.Contains(lower, "silvester") ||
+		strings.Contains(lower, "sylvester") || strings.Contains(lower, "neujahr") || strings.Contains(lower, "halloween") ||
+		strings.Contains(lower, "black friday") || strings.Contains(lower, "black-friday") || strings.Contains(lower, "gamescom") ||
+		strings.Contains(lower, "pfingsten") || strings.Contains(lower, "advent") || strings.Contains(lower, "special"):
+		return TemplateEvent
 	case strings.Contains(lower, "zitat"):
 		return TemplateQuote
 	default:

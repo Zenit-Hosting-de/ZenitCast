@@ -11,11 +11,20 @@ interface ExtraRoutes {
   discordBot?: Responder;
   storage?: Responder;
   insightsOverview?: Responder;
+  upcomingEvents?: Responder;
 }
+
+const EMPTY_EVENTS_RESPONSE = {
+  generatedAt: '2026-12-30T10:00:00Z',
+  timezone: 'Europe/Berlin',
+  activeCount: 0,
+  events: [],
+};
 
 async function setup(dashboard: Responder, role?: Role, extra: ExtraRoutes = {}) {
   const routes: Record<string, Responder> = {
     'GET /api/dashboard': dashboard,
+    'GET /api/events/upcoming': extra.upcomingEvents ?? (() => jsonResponse(EMPTY_EVENTS_RESPONSE)),
   };
   if (extra.discordBot) {
     routes['GET /api/discord/bot/status'] = extra.discordBot;
@@ -382,6 +391,7 @@ describe('OverviewPage', () => {
     let botCalls = 0;
     let storageCalls = 0;
     let insightsCalls = 0;
+    let eventsCalls = 0;
     const fake = fakeFetch({
       'GET /api/dashboard': () => {
         calls++;
@@ -389,6 +399,10 @@ describe('OverviewPage', () => {
           return jsonResponse({ ...fresh, pendingReview: 0 });
         }
         return new Promise<Response>((r) => (finishSecond = r));
+      },
+      'GET /api/events/upcoming': () => {
+        eventsCalls++;
+        return jsonResponse(EMPTY_EVENTS_RESPONSE);
       },
       'GET /api/discord/bot/status': () => {
         botCalls++;
@@ -458,6 +472,7 @@ describe('OverviewPage', () => {
     expect(botCalls).toBe(2);
     expect(storageCalls).toBe(2);
     expect(insightsCalls).toBe(2);
+    expect(eventsCalls).toBe(2);
     expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
     expect(el.querySelector('[role="status"]')?.textContent).toContain(
       'Übersicht wird aktualisiert',
@@ -621,9 +636,7 @@ describe('OverviewPage', () => {
       storage: () => jsonResponse({ error: { code: 'internal', message: 'boom' } }, 500),
     });
     const errBar = errEl.querySelector('section[aria-label="Systemstatus"]');
-    expect(errBar?.querySelector('a[href="/accounts"]')?.textContent).toContain(
-      'Nicht verfügbar',
-    );
+    expect(errBar?.querySelector('a[href="/accounts"]')?.textContent).toContain('Nicht verfügbar');
     expect(errBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain('Nicht verfügbar');
     expect(errEl.textContent).toContain('Kennzahlen');
   });
@@ -890,5 +903,46 @@ describe('OverviewPage', () => {
     expect(el.textContent).not.toContain('NaN');
     expect(el.textContent).not.toContain('Infinity');
     expect(el.textContent).not.toContain('∞');
+  });
+
+  it('mounts the Event-Radar widget with upcoming events', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      upcomingEvents: () =>
+        jsonResponse({
+          generatedAt: '2026-12-30T10:00:00Z',
+          timezone: 'Europe/Berlin',
+          activeCount: 1,
+          events: [
+            {
+              id: 'ev-silvester',
+              slug: 'silvester-2026',
+              title: 'Silvester 2026',
+              source: 'seasonal',
+              kind: 'holiday',
+              theme: 'newyear',
+              status: 'upcoming',
+              startsAt: '2026-12-31T00:00:00Z',
+              endsAt: '2026-12-31T23:59:59Z',
+              daysUntil: 1,
+              leadDays: 7,
+              priority: 90,
+              badge: 'Saison',
+              dateLabel: '31. Dezember 2026',
+              visualAccent: 'gold',
+              voiceoverMood: 'festive',
+              summary: 'Jahreswechsel-Gruss für die Community.',
+              contentAngle: 'DDoS-Schutz rund um die Uhr.',
+              suggestedTopicHint: 'Silvester 2026 Reel',
+              suggestedHashtags: ['#Silvester'],
+              hasPromo: false,
+            },
+          ],
+        }),
+    });
+    const radar = el.querySelector('zc-event-radar');
+    expect(radar).toBeTruthy();
+    expect(radar?.textContent).toContain('Event-Radar');
+    expect(radar?.textContent).toContain('Silvester 2026');
+    expect(radar?.textContent).toContain('Morgen');
   });
 });

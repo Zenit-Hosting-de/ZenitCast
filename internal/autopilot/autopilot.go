@@ -85,6 +85,7 @@ type RunRequest struct {
 	IncludeAudio    *bool    `json:"includeAudio,omitempty"`
 	TopicHint       string   `json:"topicHint,omitempty"`
 	PillarID        string   `json:"pillarId,omitempty"`
+	EventID         string   `json:"eventId,omitempty"`
 }
 
 // InsightsReader reads a post popularity insights report.
@@ -99,6 +100,7 @@ type PlanRequest struct {
 	Insights  domain.PostInsightsReport
 	Actor     string
 	Pillar    *brand.ContentPillar
+	EventID   string
 }
 
 // PlanResult captures the entities created by ContentPlanner.
@@ -609,6 +611,7 @@ func (s *Service) executeLocked(
 		Insights:  report,
 		Actor:     actor,
 		Pillar:    pillar,
+		EventID:   strings.TrimSpace(req.EventID),
 	})
 	if err != nil {
 		summary := "Planung fehlgeschlagen"
@@ -678,6 +681,7 @@ func (s *Service) executeLocked(
 						VideoModel:      strings.TrimSpace(req.VideoModel),
 						BrowserAuthMode: strings.ToLower(strings.TrimSpace(req.BrowserAuthMode)),
 						BrowserRoutes:   append([]string(nil), req.BrowserRoutes...),
+						EventID:         strings.TrimSpace(req.EventID),
 					}
 					if pillar != nil {
 						attachReq.PreferredProvider = strings.ToLower(strings.TrimSpace(pillar.PreferredMediaProvider))

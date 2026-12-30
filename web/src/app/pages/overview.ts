@@ -1,4 +1,4 @@
-import { Component, computed, inject, resource } from '@angular/core';
+import { Component, computed, inject, resource, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -39,6 +39,7 @@ import {
 } from '../core/models';
 import { formatRelative } from '../core/relative-time';
 import { Session } from '../core/session';
+import { EventRadar } from '../shared/event-radar';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { excerpt } from '../shared/report';
@@ -166,6 +167,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
 @Component({
   selector: 'app-overview-page',
   imports: [
+    EventRadar,
     LoadError,
     Loading,
     RouterLink,
@@ -578,6 +580,8 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           </z-panel>
         }
 
+        <zc-event-radar />
+
         <z-panel title="Schnellzugriff" headingLevel="2">
           <nav class="overview-quick-actions" aria-label="Schnellzugriff">
             @for (action of quickActions(); track action.link) {
@@ -763,6 +767,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
 export class OverviewPage {
   private readonly api = inject(Api);
   private readonly session = inject(Session);
+  private readonly eventRadar = viewChild(EventRadar);
 
   protected readonly data = resource({
     loader: ({ abortSignal }) => this.api.dashboard(abortSignal),
@@ -1015,6 +1020,7 @@ export class OverviewPage {
     this.discordBotRes.reload();
     this.storageRes.reload();
     this.insightsRes.reload();
+    this.eventRadar()?.refresh();
   }
   protected draftStatus(s: string) {
     return statusOf(DRAFT_STATUS, s);

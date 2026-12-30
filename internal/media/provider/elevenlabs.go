@@ -224,6 +224,24 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 	stability := 0.5
 	similarityBoost := 0.75
 	useSpeakerBoost := true
+	styleVal := -1.0
+	switch strings.ToLower(paramString(req.Params, "voice_preset")) {
+	case "reel_energetic":
+		stability = 0.42
+		similarityBoost = 0.80
+		styleVal = 0.28
+		useSpeakerBoost = true
+	case "broadcast_calm":
+		stability = 0.68
+		similarityBoost = 0.78
+		styleVal = 0.08
+		useSpeakerBoost = true
+	case "event_festive":
+		stability = 0.45
+		similarityBoost = 0.82
+		styleVal = 0.32
+		useSpeakerBoost = true
+	}
 	if v, ok := req.Params["stability"].(float64); ok && v >= 0 && v <= 1 {
 		stability = v
 	}
@@ -239,7 +257,10 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 		"use_speaker_boost": useSpeakerBoost,
 	}
 	if v, ok := req.Params["style"].(float64); ok && v >= 0 && v <= 1 {
-		voiceSettings["style"] = v
+		styleVal = v
+	}
+	if styleVal >= 0 && styleVal <= 1 {
+		voiceSettings["style"] = styleVal
 	}
 	payload := map[string]any{
 		"text":           text,
@@ -251,6 +272,8 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 		if elevenLabsLangCodeRe.MatchString(lang) {
 			payload["language_code"] = lang
 		}
+	} else if (model == "eleven_turbo_v2_5" || model == "eleven_flash_v2_5") && looksLikeGermanSpeech(text) {
+		payload["language_code"] = "de"
 	}
 
 	secrets := p.secrets()
@@ -358,4 +381,21 @@ func (p *ElevenLabs) ListVoices(ctx context.Context) ([]Voice, error) {
 		})
 	}
 	return out, nil
+}
+
+func looksLikeGermanSpeech(s string) bool {
+	low := " " + strings.ToLower(s) + " "
+	if strings.ContainsAny(low, "äöüß") {
+		return true
+	}
+	hits := 0
+	for _, tok := range []string{" der ", " die ", " das ", " und ", " mit ", " für ", " ist ", " auf ", " dein ", " deine ", " jetzt ", " server ", " bei ", " von ", " zu "} {
+		if strings.Contains(low, tok) {
+			hits++
+			if hits >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }

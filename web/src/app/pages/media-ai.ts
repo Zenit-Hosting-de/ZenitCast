@@ -48,6 +48,7 @@ import {
   MediaVoice,
   PiperStatus,
   PiperVoiceInfo,
+  ReelAudioMode,
   StorageBackend,
   StorageCredentialsRequest,
   StorageProbeResult,
@@ -1231,9 +1232,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
     <section class="app-content" aria-labelledby="piper-tts-heading">
       <div class="app-row mcp-section-header">
-        <h2 id="piper-tts-heading" class="app-subheading">
-          Lokale deutsche KI-Stimme (Piper TTS)
-        </h2>
+        <h2 id="piper-tts-heading" class="app-subheading">Lokale deutsche KI-Stimme (Piper TTS)</h2>
         <div class="z-cluster">
           <button
             zBtn="ghost"
@@ -1286,7 +1285,12 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
             }
 
             @if (piperInstallError()) {
-              <z-alert role="alert" status="danger" icon="error" title="Installation fehlgeschlagen">
+              <z-alert
+                role="alert"
+                status="danger"
+                icon="error"
+                title="Installation fehlgeschlagen"
+              >
                 {{ piperInstallError() }}
               </z-alert>
             }
@@ -1396,7 +1400,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
     <section class="app-content" aria-labelledby="elevenlabs-tts-heading">
       <div class="app-row mcp-section-header">
-        <h2 id="elevenlabs-tts-heading" class="app-subheading">ElevenLabs (Premium-Audio &amp; Stimmen)</h2>
+        <h2 id="elevenlabs-tts-heading" class="app-subheading">
+          ElevenLabs (Premium-Audio &amp; Stimmen)
+        </h2>
         <div class="z-cluster">
           @if (elevenLabsStatusBadge(); as elBadge) {
             <z-badge [status]="elBadge.status" [dot]="true">{{ elBadge.label }}</z-badge>
@@ -1422,8 +1428,8 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
           @if (!elevenLabsConfigured()) {
             <z-alert status="info" icon="info" title="API-Schlüssel erforderlich">
               Hinterlege deinen ElevenLabs-API-Schlüssel (<code>xi-api-key</code>) oben bei den
-              Direkt-Providern unter <strong>ElevenLabs</strong>, um Stimmen zu laden und
-              ElevenLabs als Standard-Voiceover zu nutzen.
+              Direkt-Providern unter <strong>ElevenLabs</strong>, um Stimmen zu laden und ElevenLabs
+              als Standard-Voiceover zu nutzen.
             </z-alert>
           }
 
@@ -1493,6 +1499,108 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
           }
         </div>
       </z-panel>
+    </section>
+
+    <section class="app-content" aria-labelledby="reel-audio-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="reel-audio-heading" class="app-subheading">Reel-Audio &amp; Studio-Polish</h2>
+        <div class="z-cluster">
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="mediaSettingsRes.isLoading()"
+            [disabled]="savingReelAudioMode()"
+            (click)="mediaSettingsRes.reload()"
+          >
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (mediaSettingsRes.error()) {
+        <app-load-error
+          [error]="mediaSettingsRes.error()"
+          title="Reel-Audio-Einstellungen konnten nicht geladen werden"
+          (retry)="mediaSettingsRes.reload()"
+        />
+      } @else if (mediaSettingsRes.isLoading() && !mediaSettingsRes.hasValue()) {
+        <app-loading label="Reel-Audio-Einstellungen werden geladen" />
+      } @else {
+        <z-panel title="Reel-Audio-Standard" headingLevel="3">
+          <div class="app-form">
+            <div class="z-cluster">
+              <z-badge status="info">Studio-Polish (-14 LUFS)</z-badge>
+              <z-badge status="neutral">IG-Safe-Zone Untertitel</z-badge>
+              @if (selectedReelAudioMode() === 'voiceover_bed') {
+                <z-badge status="success" dot>Sidechain-Ducking aktiv</z-badge>
+              }
+            </div>
+
+            <p class="app-text z-subtle">
+              Reels nutzen sprecher-synchrones Timing, automatisches Studio-Polish (<code
+                >-14 LUFS</code
+              >) und Untertitel in der IG-Safe-Zone. Im Modus
+              <strong>Voiceover + Musikbett (Sidechain-Ducking)</strong> wird ein sanft abgeducktes
+              Musikbett unter die deutsche Stimme gemischt.
+            </p>
+
+            @if (reelAudioModeError()) {
+              <z-alert role="alert" status="danger" icon="error" title="Speichern fehlgeschlagen">
+                {{ reelAudioModeError() }}
+              </z-alert>
+            }
+
+            <div class="app-row app-row--top">
+              <z-field
+                label="Reel-Audio-Standard"
+                for="media-ai-reel-audio-mode"
+                hint="Standard-Audiomodus für neue Reels und den Autopilot."
+              >
+                <z-select>
+                  <select
+                    id="media-ai-reel-audio-mode"
+                    [value]="selectedReelAudioMode()"
+                    [disabled]="!isAdmin() || savingReelAudioMode()"
+                    (change)="onReelAudioModeChange($any($event.target).value)"
+                  >
+                    <option value="voiceover" [selected]="selectedReelAudioMode() === 'voiceover'">
+                      Mit deutscher Stimme (Voiceover)
+                    </option>
+                    <option
+                      value="voiceover_bed"
+                      [selected]="selectedReelAudioMode() === 'voiceover_bed'"
+                    >
+                      Voiceover + Musikbett (Sidechain-Ducking)
+                    </option>
+                    <option value="silence" [selected]="selectedReelAudioMode() === 'silence'">
+                      Stumm (ohne Störton)
+                    </option>
+                    <option value="ambient" [selected]="selectedReelAudioMode() === 'ambient'">
+                      Dezenter Hintergrundton
+                    </option>
+                  </select>
+                </z-select>
+              </z-field>
+            </div>
+
+            @if (isAdmin()) {
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="savingReelAudioMode()"
+                  [disabled]="savingReelAudioMode()"
+                  (click)="saveReelAudioMode()"
+                >
+                  Reel-Audio-Standard speichern
+                </button>
+              </div>
+            }
+          </div>
+        </z-panel>
+      }
     </section>
 
     <section class="app-content" aria-labelledby="mcp-servers-heading">
@@ -1973,6 +2081,19 @@ export class MediaAiPage implements OnInit {
   protected readonly browserLoginPw = signal('');
   protected readonly piperRes = resource({
     loader: ({ abortSignal }) => this.api.mediaPiperStatus(abortSignal),
+  });
+  protected readonly mediaSettingsRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaSettings(abortSignal),
+  });
+  protected readonly reelAudioModeSelection = signal<ReelAudioMode | null>(null);
+  protected readonly savingReelAudioMode = signal(false);
+  protected readonly reelAudioModeError = signal('');
+  protected readonly selectedReelAudioMode = computed<ReelAudioMode>(() => {
+    const picked = this.reelAudioModeSelection();
+    if (picked !== null) {
+      return picked;
+    }
+    return resourceValue(this.mediaSettingsRes)?.config?.defaults?.reelAudioMode || 'voiceover';
   });
   protected readonly piperStatus = computed<PiperStatus | null>(
     () => resourceValue(this.piperRes) ?? null,
@@ -3397,6 +3518,46 @@ export class MediaAiPage implements OnInit {
       this.toast.error(`Secret nicht gespeichert: ${msg}`);
     } finally {
       this.savingSecretId.set(null);
+    }
+  }
+
+  protected onReelAudioModeChange(value: string): void {
+    const mode = value as ReelAudioMode;
+    this.reelAudioModeSelection.set(mode);
+    this.reelAudioModeError.set('');
+  }
+
+  protected async saveReelAudioMode(): Promise<void> {
+    if (!this.isAdmin() || this.savingReelAudioMode()) {
+      return;
+    }
+    this.savingReelAudioMode.set(true);
+    this.reelAudioModeError.set('');
+    try {
+      const settings = await this.api.mediaSettings();
+      const next = structuredClone(settings.config);
+      next.defaults = next.defaults ?? {
+        audioEnabledByDefault: true,
+        autoMuxAudioWithVideo: true,
+      };
+      next.defaults.reelAudioMode = this.selectedReelAudioMode() || 'voiceover';
+      const saved = await this.api.saveMediaSettings({
+        version: settings.version,
+        config: next,
+      });
+      this.mediaSettingsRes.set({
+        ...settings,
+        version: saved.version,
+        config: saved.config,
+      });
+      this.reelAudioModeSelection.set(null);
+      this.toast.success('Reel-Audio-Standard gespeichert');
+    } catch (e) {
+      const msg = actionErrorMessage(e);
+      this.reelAudioModeError.set(msg);
+      this.toast.error(`Reel-Audio-Standard nicht gespeichert: ${msg}`);
+    } finally {
+      this.savingReelAudioMode.set(false);
     }
   }
 

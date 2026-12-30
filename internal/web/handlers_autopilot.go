@@ -67,6 +67,11 @@ func (s *Server) runAutopilot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("topicHint", "Der Themenhinweis ist ungültig oder zu lang."))
 		return
 	}
+	req.EventID = strings.TrimSpace(req.EventID)
+	if req.EventID != "" && (len(req.EventID) > 128 || hasControlChar(req.EventID)) {
+		s.fail(w, r, invalid("eventId", "Ungültige Event-ID."))
+		return
+	}
 	if len(req.Platforms) > 0 {
 		cleaned := make([]string, 0, len(req.Platforms))
 		for _, p := range req.Platforms {

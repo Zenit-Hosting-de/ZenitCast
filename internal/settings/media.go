@@ -46,9 +46,10 @@ const (
 
 // Reel audio modes for generated vertical reels.
 const (
-	ReelAudioModeVoiceover = "voiceover"
-	ReelAudioModeSilence   = "silence"
-	ReelAudioModeAmbient   = "ambient"
+	ReelAudioModeVoiceover    = "voiceover"
+	ReelAudioModeVoiceoverBed = "voiceover_bed"
+	ReelAudioModeSilence      = "silence"
+	ReelAudioModeAmbient      = "ambient"
 )
 
 // Defaults applied by the typed accessor when a field is missing or zero.

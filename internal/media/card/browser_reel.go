@@ -159,10 +159,7 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 
 	theme = theme.withDefaults(DefaultZenitTheme())
 	p := resolvePalette(theme)
-	accent := p.accentText
-	if spec.Template == TemplateStatus {
-		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
-	}
+	accent := resolveSpecAccent(spec, p)
 	m := reelLayoutMetrics()
 
 	totalScenes := len(validScreens) + 2 // Hook + N browser walkthroughs + Outro
@@ -180,8 +177,14 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	drawReelProgressBar(outroCanvas, m, p, accent, totalScenes-1, totalScenes)
 	drawReelOutroScene(outroCanvas, m, spec, theme, p, fs, accent)
 
-	// Prepare browser walkthrough geometry.
-	frameRect := image.Rect(m.contentX, browserFrameTopY, m.contentX+m.contentW, browserFrameBotY)
+	// Prepare browser walkthrough geometry. When lower-third voiceover captions
+	// are active, lift the bottom edge cleanly above the 1368..1438 caption bar
+	// so the browser frame and captions never overlap.
+	frameBotY := browserFrameBotY
+	if len(opts.Captions) > 0 {
+		frameBotY = captionPillTopY - 16
+	}
+	frameRect := image.Rect(m.contentX, browserFrameTopY, m.contentX+m.contentW, frameBotY)
 	vpRect := image.Rect(frameRect.Min.X+1, frameRect.Min.Y+browserTitleBarH, frameRect.Max.X-1, frameRect.Max.Y-1)
 	vpW := vpRect.Dx()
 	vpH := vpRect.Dy()
@@ -267,7 +270,9 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 		base := newReelCanvas(p, accent, spec.BackgroundImage)
 		drawReelChrome(base, m, spec, theme, p, fs, accent, idx+1, totalScenes)
 		drawBrowserFrameChrome(base, frameRect, sc, p, fs, m, accent)
-		drawBrowserCaption(base, m, frameRect, sc, p, fs)
+		if len(opts.Captions) == 0 {
+			drawBrowserCaption(base, m, frameRect, sc, p, fs)
+		}
 
 		scaled := scaleWidthRGBA(sc.Image, vpW)
 		maxOffY := max(0, scaled.Bounds().Dy()-vpH)
@@ -309,16 +314,28 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	}
 
 	// 1. Hook hold (with smooth 30fps top progress bar) + slideLeft into Screen 1
+	frameIdx := 0
+	drawCap := func(dst *image.RGBA) {
+		if len(opts.Captions) > 0 {
+			if cue := activeCaptionText(opts.Captions, float64(frameIdx)/float64(reelFPS)); cue != "" {
+				drawReelCaptionBar(dst, m, p, fs, accent, cue)
+			}
+		}
+	}
 	hookHold := max(1, hookFrames-fadeFrames)
 	for f := 0; f < hookHold && writeErr == nil; f++ {
 		copy(renderBuf.Pix, hookCanvas.Pix)
 		drawReelProgressBarSmooth(renderBuf, m, p, accent, 0, totalScenes, float64(f+1)/float64(hookHold))
+		drawCap(renderBuf)
 		writeErr = writeBuf(renderBuf.Pix)
+		frameIdx++
 	}
 	for f := 0; f < fadeFrames && writeErr == nil; f++ {
 		t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
 		slideLeftFrames(frameBuf, hookCanvas.Pix, prevScreen.firstPix.Pix, reelWidth, reelHeight, t)
+		drawCap(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)})
 		writeErr = writeBuf(frameBuf)
+		frameIdx++
 	}
 	hookCanvas = nil
 
@@ -357,7 +374,9 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
 			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, 0, accent)
 			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
+			drawCap(renderBuf)
 			writeErr = writeBuf(renderBuf.Pix)
+			frameIdx++
 		}
 		// Smooth cubic-eased scroll.
 		for f := 0; f < scrollFrames && writeErr == nil; f++ {
@@ -373,7 +392,9 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
 			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, eased, accent)
 			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
+			drawCap(renderBuf)
 			writeErr = writeBuf(renderBuf.Pix)
+			frameIdx++
 		}
 		// Hold at bottom.
 		for f := 0; f < holdBot && writeErr == nil; f++ {
@@ -382,7 +403,9 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
 			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, 1.0, accent)
 			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
+			drawCap(renderBuf)
 			writeErr = writeBuf(renderBuf.Pix)
+			frameIdx++
 		}
 
 		// Release intermediate buffers before transition; only lastPix is needed now.
@@ -395,13 +418,17 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 			for f := 0; f < fadeFrames && writeErr == nil; f++ {
 				t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
 				slideLeftFrames(frameBuf, ps.lastPix.Pix, nextPS.firstPix.Pix, reelWidth, reelHeight, t)
+				drawCap(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)})
 				writeErr = writeBuf(frameBuf)
+				frameIdx++
 			}
 		} else {
 			for f := 0; f < fadeFrames && writeErr == nil; f++ {
 				t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
 				blendFrames(frameBuf, ps.lastPix.Pix, outroCanvas.Pix, t)
+				drawCap(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)})
 				writeErr = writeBuf(frameBuf)
+				frameIdx++
 			}
 		}
 		releasePrepared(ps)
@@ -415,7 +442,9 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	for f := 0; f < outroHold && writeErr == nil; f++ {
 		copy(renderBuf.Pix, outroCanvas.Pix)
 		drawReelProgressBarSmooth(renderBuf, m, p, accent, totalScenes-1, totalScenes, float64(f+1)/float64(outroHold))
+		drawCap(renderBuf)
 		writeErr = writeBuf(renderBuf.Pix)
+		frameIdx++
 	}
 
 	// Free all large frame buffers before waiting/reading the encoded MP4.

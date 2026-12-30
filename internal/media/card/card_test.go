@@ -231,6 +231,20 @@ func TestRenderAllTemplatesAndAspectRatios(t *testing.T) {
 			QuoteRole:   "Admin · Nordlicht SMP (120 aktive Spieler)",
 			CTA:         "Erfahrungen lesen",
 		},
+		TemplateEvent: {
+			Template:       TemplateEvent,
+			Badge:          "Oster-Wochenende",
+			EventDateLabel: "3.–6. Apr. 2026",
+			SeasonalTheme:  "easter",
+			Headline:       "Vier Tage volle Power",
+			HeadlineAccent: "für deinen Gameserver",
+			Subline:        "Starte mit Freunden in neue Welten – mit Flex-Tarifen und Backups.",
+			MetricValue:    "20 %",
+			MetricLabel:    "Rabatt auf Flex",
+			PromoCode:      "OSTERN26",
+			Highlights:     []string{"NVMe-Speicher", "DDoS-Schutz", "Sofort startklar"},
+			CTA:            "Jetzt starten",
+		},
 	}
 
 	ratios := []string{"4:5", "1:1", "9:16", "16:9"}

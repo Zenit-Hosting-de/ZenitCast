@@ -39,7 +39,7 @@
         },
         "audioEnabledByDefault": { "type": "boolean", "default": false },
         "autoMuxAudioWithVideo": { "type": "boolean", "default": false },
-        "reelAudioMode": { "type": "string", "enum": ["", "voiceover", "silence", "ambient"] },
+        "reelAudioMode": { "type": "string", "enum": ["", "voiceover", "voiceover_bed", "silence", "ambient"] },
         "defaultVoiceId": { "type": "string", "maxLength": 120 },
         "maxImageMB": { "type": "integer", "minimum": 1, "maximum": 256, "default": 16 },
         "maxVideoMB": { "type": "integer", "minimum": 1, "maximum": 2048, "default": 200 },

@@ -1372,6 +1372,7 @@ describe('StudioPage', () => {
     expect(select.value).toBe('ambient');
     expect([...select.options].map((o) => [o.value, o.textContent?.trim()])).toEqual([
       ['voiceover', 'Mit deutscher Stimme (Voiceover)'],
+      ['voiceover_bed', 'Voiceover + sanftes Musikbett (Sidechain-Ducking)'],
       ['silence', 'Stumm (ohne Störton)'],
       ['ambient', 'Dezenter Hintergrundton'],
     ]);

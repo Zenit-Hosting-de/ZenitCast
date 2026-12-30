@@ -31,6 +31,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/discordbot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/events"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
@@ -179,6 +180,7 @@ type Options struct {
 	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)
 	InsightsSyncer     InsightsSyncer    // on-demand analytics metrics sync endpoint (optional; 503 when nil)
 	Autopilot          AutopilotService  // daily autopilot endpoints (optional; 503 when nil)
+	Events             *events.Service   // seasonal & Zenit-Hosting events calendar (optional; defaults to seasonal-only)
 	BrandStyle         BrandStyleService // account brand style importer (optional; import returns 503 when nil)
 	Community          CommunityService  // community hub endpoints (optional; 503 when nil)
 	DataDir            string            // optional data directory path shown in setup guide

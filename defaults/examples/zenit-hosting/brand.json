@@ -137,6 +137,16 @@
       "preferredMediaProvider": "social-card",
       "preferredCardTemplate": "spotlight",
       "enabled": true
+    },
+    {
+      "id": "events",
+      "name": "Saison- und Zenit-Hosting-Events",
+      "description": "Aktuelle Anlässe wie Ostern, Weihnachten, Silvester, Black Friday, Gamescom sowie Live-Events und Releases von Zenit Hosting.",
+      "cadenceWeight": 2,
+      "preferredMediaProvider": "social-card",
+      "preferredCardTemplate": "event",
+      "requireLiveContextTag": "event",
+      "enabled": true
     }
   ],
   "styleRules": {

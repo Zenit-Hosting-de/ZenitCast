@@ -25,6 +25,9 @@ const (
 	// ReelAudioVoiceover muxes a caller-supplied voiceover audio file, padded
 	// with trailing silence so the video Outro is never clipped by -shortest.
 	ReelAudioVoiceover ReelAudioMode = "voiceover"
+	// ReelAudioVoiceoverBed muxes voiceover together with a sidechain-ducked
+	// clean harmonic ambient bed (performed by media.Muxer after render).
+	ReelAudioVoiceoverBed ReelAudioMode = "voiceover_bed"
 )
 
 // ReelAudioOptions configures the audio track for rendered Reels.
@@ -33,11 +36,12 @@ type ReelAudioOptions struct {
 	VoiceoverPath string
 }
 
-// ReelOptions configures optional duration scaling and audio generation for
-// storyboard and browser-walkthrough Reels.
+// ReelOptions configures optional duration scaling, audio generation, and
+// synced lower-third captions for storyboard and browser-walkthrough Reels.
 type ReelOptions struct {
 	TargetDurationSecs float64
 	Audio              ReelAudioOptions
+	Captions           []CaptionCue
 }
 
 const (
@@ -56,7 +60,11 @@ func normalizeReelAudioOptions(opts ReelAudioOptions) (ReelAudioOptions, error) 
 		opts.Mode = ReelAudioSilent
 	}
 	switch opts.Mode {
-	case ReelAudioSilent, ReelAudioAmbient:
+	case ReelAudioSilent, ReelAudioAmbient, ReelAudioVoiceoverBed:
+		if opts.Mode == ReelAudioVoiceoverBed {
+			// Bed ducking runs via media.Muxer after rendering; keep base render clean.
+			opts.Mode = ReelAudioSilent
+		}
 		return opts, nil
 	case ReelAudioVoiceover:
 		voPath, err := validateVoiceoverPath(opts.VoiceoverPath)
@@ -171,10 +179,106 @@ func writeSilenceWAV(path string, durationSecs float64) error {
 	return f.Close()
 }
 
-// writeCleanAmbientWAV writes a subtle, warm, strictly musical 48 kHz stereo
+// WriteCleanAmbientWAV writes a subtle, warm, strictly musical 48 kHz stereo
 // 16-bit PCM WAV chord pad (fundamental >= 220 Hz, slow <= 0.15 Hz LFO, zero
 // modular discontinuities, raised-cosine fades, peak <= 0.028 ~ -31 dBFS).
+func WriteCleanAmbientWAV(path string, durationSecs float64) error {
+	return writeCleanAmbientWAVWithMood(path, durationSecs, "")
+}
+
+// WriteCleanAmbientWAVWithMood writes a subtle, warm, strictly musical 48 kHz
+// stereo 16-bit PCM WAV chord pad voiced for a seasonal mood:
+//   - "easter": bright G major
+//   - "christmas": warm F major
+//   - "newyear": uplifting open A major
+//   - "halloween": subtle D minor / sus2
+//   - default / "": warm A major
+//
+// All partials are strictly >= 220 Hz (zero low-end hum), modulated by a slow
+// continuous LFO (<= 0.15 Hz), shaped with raised-cosine fades, and capped well
+// below -30 dBFS (peak <= 0.024 ~ -32.4 dBFS) with zero clicks.
+func WriteCleanAmbientWAVWithMood(path string, durationSecs float64, mood string) error {
+	return writeCleanAmbientWAVWithMood(path, durationSecs, mood)
+}
+
+// writeCleanAmbientWAV writes the default A-major clean harmonic chord pad.
 func writeCleanAmbientWAV(path string, durationSecs float64) error {
+	return writeCleanAmbientWAVWithMood(path, durationSecs, "")
+}
+
+type ambientPartial struct {
+	freq float64
+	amp  float64
+}
+
+type ambientVoicing struct {
+	partials []ambientPartial
+	lfoFreq  float64
+}
+
+func ambientVoicingForMood(mood string) ambientVoicing {
+	switch strings.ToLower(strings.TrimSpace(mood)) {
+	case "easter":
+		// Bright G major (B3, D4, G4, B4) — all partials >= 220 Hz, sum = 0.024 (~ -32.4 dBFS).
+		return ambientVoicing{
+			partials: []ambientPartial{
+				{freq: 246.94165062806206, amp: 0.006}, // B3
+				{freq: 293.6647679174076, amp: 0.006},  // D4
+				{freq: 391.99543598174927, amp: 0.008}, // G4
+				{freq: 493.8833012561241, amp: 0.004},  // B4
+			},
+			lfoFreq: 0.13,
+		}
+	case "christmas":
+		// Warm F major (A3, C4, F4, A4) — all partials >= 220 Hz, sum = 0.024 (~ -32.4 dBFS).
+		return ambientVoicing{
+			partials: []ambientPartial{
+				{freq: 220.0, amp: 0.006},             // A3
+				{freq: 261.6255653005986, amp: 0.007}, // C4
+				{freq: 349.2282314330039, amp: 0.008}, // F4
+				{freq: 440.0, amp: 0.003},             // A4
+			},
+			lfoFreq: 0.10,
+		}
+	case "newyear":
+		// Uplifting open A major (A3, C#4, E4, A4, C#5) — all partials >= 220 Hz, sum = 0.024 (~ -32.4 dBFS).
+		return ambientVoicing{
+			partials: []ambientPartial{
+				{freq: 220.0, amp: 0.008},             // A3
+				{freq: 277.1826309768721, amp: 0.005}, // C#4
+				{freq: 329.6275569128699, amp: 0.006}, // E4
+				{freq: 440.0, amp: 0.003},             // A4
+				{freq: 554.3652619537442, amp: 0.002}, // C#5
+			},
+			lfoFreq: 0.14,
+		}
+	case "halloween":
+		// Subtle D minor / sus2 color (A3, D4, F4, E5) — all partials >= 220 Hz, sum = 0.022 (~ -33.2 dBFS).
+		return ambientVoicing{
+			partials: []ambientPartial{
+				{freq: 220.0, amp: 0.008},             // A3
+				{freq: 293.6647679174076, amp: 0.007}, // D4
+				{freq: 349.2282314330039, amp: 0.005}, // F4
+				{freq: 659.2551138257398, amp: 0.002}, // E5 (sus2/add9 shimmer)
+			},
+			lfoFreq: 0.09,
+		}
+	default:
+		// Pure harmonic A-major chord pad (A3=220, C#4=277.18, E4=329.63, A4=440).
+		// Amplitude sum = 0.024 (~ -32.4 dBFS <= -30 dBFS), continuous LFO in [0.70, 1.00].
+		return ambientVoicing{
+			partials: []ambientPartial{
+				{freq: 220.0, amp: 0.009},             // A3
+				{freq: 277.1826309768721, amp: 0.006}, // C#4
+				{freq: 329.6275569128699, amp: 0.006}, // E4
+				{freq: 440.0, amp: 0.003},             // A4
+			},
+			lfoFreq: 0.12,
+		}
+	}
+}
+
+func writeCleanAmbientWAVWithMood(path string, durationSecs float64, mood string) error {
 	numSamples := wavSampleCount(durationSecs)
 	hdr, err := buildPCM16WAVHeader(numSamples)
 	if err != nil {
@@ -193,16 +297,8 @@ func writeCleanAmbientWAV(path string, durationSecs float64) error {
 	fadeIn := min(1.0, totalDur/2)
 	fadeOut := min(1.2, totalDur/2)
 
-	// Pure harmonic A-major chord pad (A3=220, C#4=277.18, E4=329.63, A4=440).
-	// Amplitude sum = 0.024 (~ -32.4 dBFS <= 0.028), with continuous LFO in [0.70, 1.00].
-	const (
-		twoPi   = 2 * math.Pi
-		freqA3  = 220.0
-		freqCs4 = 277.1826309768721
-		freqE4  = 329.6275569128699
-		freqA4  = 440.0
-		lfoFreq = 0.12
-	)
+	voicing := ambientVoicingForMood(mood)
+	const twoPi = 2 * math.Pi
 
 	chunk := make([]byte, reelAudioChunkFrames*reelAudioBytesPerFrame)
 	sampleIdx := 0
@@ -224,12 +320,12 @@ func writeCleanAmbientWAV(path string, durationSecs float64) error {
 				}
 			}
 
-			pad := 0.009*math.Sin(twoPi*freqA3*t) +
-				0.006*math.Sin(twoPi*freqCs4*t) +
-				0.006*math.Sin(twoPi*freqE4*t) +
-				0.003*math.Sin(twoPi*freqA4*t)
+			pad := 0.0
+			for _, p := range voicing.partials {
+				pad += p.amp * math.Sin(twoPi*p.freq*t)
+			}
 
-			lfoPhase := twoPi * lfoFreq * t
+			lfoPhase := twoPi * voicing.lfoFreq * t
 			lfoL := 0.85 + 0.15*math.Sin(lfoPhase)
 			lfoR := 0.85 + 0.15*math.Cos(lfoPhase)
 

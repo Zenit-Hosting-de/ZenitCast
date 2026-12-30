@@ -138,6 +138,22 @@ func (s *SocialCard) buildSpecAndTheme(prompt, aspectRatio string, params map[st
 		spec = card.SpecFromPrompt(prompt, aspectRatio, templateHint)
 	}
 
+	if spec.EventDateLabel == "" {
+		if dl := paramString(params, "eventDateLabel"); dl != "" {
+			spec.EventDateLabel = dl
+		}
+	}
+	if spec.SeasonalTheme == "" {
+		if st := paramString(params, "seasonalTheme"); st != "" {
+			spec.SeasonalTheme = st
+		}
+	}
+	if spec.EventAccent == "" {
+		if ea := paramString(params, "eventAccent"); ea != "" {
+			spec.EventAccent = ea
+		}
+	}
+
 	if aspectRatio != "" && spec.AspectRatio == "" {
 		spec.AspectRatio = aspectRatio
 	}
@@ -299,17 +315,27 @@ func reelOptionsFromParams(params map[string]any) card.ReelOptions {
 	switch rawMode {
 	case string(card.ReelAudioAmbient):
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioAmbient}
-	case string(card.ReelAudioVoiceover), "", string(card.ReelAudioSilent), "silence":
-		// Inline voiceover muxing runs via Service's MuxVoiceover after video render;
-		// untrusted params["voiceoverPath"] is intentionally ignored to prevent local file inclusion.
+	case string(card.ReelAudioVoiceover), string(card.ReelAudioVoiceoverBed), "", string(card.ReelAudioSilent), "silence":
+		// Inline voiceover (+ optional ducked bed) muxing runs via Service's MuxVoiceover after video render;
+		// untrusted params["voiceoverPath"] / params["bedPath"] are intentionally ignored to prevent local file inclusion.
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
 	default:
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
 	}
 
+	var captions []card.CaptionCue
+	if script := paramString(params, "voiceoverCaptions"); script != "" {
+		leadIn := paramFloat64(params, "voiceoverLeadInSecs")
+		audioDur := paramFloat64(params, "voiceoverDurationSecs")
+		if audioDur > 0 {
+			captions = card.BuildCaptionCues(script, leadIn, audioDur)
+		}
+	}
+
 	return card.ReelOptions{
 		TargetDurationSecs: paramFloat64(params, "targetDurationSecs"),
 		Audio:              audioOpts,
+		Captions:           captions,
 	}
 }
 

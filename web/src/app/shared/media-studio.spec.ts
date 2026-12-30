@@ -1960,6 +1960,10 @@ describe('MediaStudio', () => {
     const voiceSelect = panel.querySelector('#mvp-voice-vid-reel-1') as HTMLSelectElement;
     expect(voiceSelect.value).toBe('de_DE-thorsten-high');
 
+    const audioModeSelect = panel.querySelector('#mvp-audio-mode-vid-reel-1') as HTMLSelectElement;
+    expect(audioModeSelect).not.toBeNull();
+    expect(audioModeSelect.value).toBe('voiceover');
+
     const submitBtn = [...panel.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Stimme hinzufügen / Neu vertonen'),
     ) as HTMLButtonElement;
@@ -1974,11 +1978,83 @@ describe('MediaStudio', () => {
       script: optimalScript,
       voiceId: 'de_DE-thorsten-high',
       provider: 'piper',
+      audioMode: 'voiceover',
     });
     expect(panel.textContent).toContain('Voiceover hinzugefügt');
     expect(toast.success).toHaveBeenCalledWith('Voiceover wurde zum Video hinzugefügt');
     expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
     expect(el.querySelectorAll('.ms-card').length).toBe(2);
+  });
+
+  it('wires voiceover_bed audio mode from voiceover panel through to POST /api/media/:id/voiceover', async () => {
+    const items: MediaAsset[] = [
+      readyImage({
+        id: 'vid-bed-1',
+        kind: 'video',
+        altText: 'Event-Reel mit Musikbett',
+        mimeType: 'video/mp4',
+        width: 1080,
+        height: 1920,
+        durationMs: 12000,
+      }),
+    ];
+    const { fixture, el, requests } = await setup({
+      caps: { ...baseCaps, ffmpegAvailable: true },
+      items,
+      routes: {
+        'GET /api/drafts/d1/media': () => jsonResponse({ items }),
+        'POST /api/media/vid-bed-1/voiceover': () =>
+          jsonResponse(
+            readyImage({
+              id: 'vid-bed-voiced',
+              kind: 'video',
+              source: 'mux',
+              altText: 'Event-Reel mit Musikbett',
+              voiceId: 'de_DE-thorsten-high',
+              sortOrder: 1,
+            }),
+            201,
+          ),
+      },
+    });
+
+    const panel = el.querySelector('app-media-voiceover-panel') as HTMLElement;
+    const details = panel.querySelector('details') as HTMLDetailsElement;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await settle(fixture);
+
+    const audioModeSelect = panel.querySelector('#mvp-audio-mode-vid-bed-1') as HTMLSelectElement;
+    expect(audioModeSelect).not.toBeNull();
+    expect(
+      [...audioModeSelect.options].map((o) => ({ v: o.value, t: o.textContent?.trim() })),
+    ).toEqual([
+      { v: 'voiceover', t: 'Nur Studio-Voiceover (-14 LUFS)' },
+      { v: 'voiceover_bed', t: 'Voiceover + sanftes Musikbett (Ducking)' },
+    ]);
+
+    audioModeSelect.value = 'voiceover_bed';
+    audioModeSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    expect(panel.textContent).toContain('Musikbett');
+    expect(panel.textContent).toContain('Sidechain-Ducking');
+
+    const submitBtn = [...panel.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Stimme hinzufügen / Neu vertonen'),
+    ) as HTMLButtonElement;
+    submitBtn.click();
+    await settle(fixture);
+
+    const voReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/media/vid-bed-1/voiceover',
+    );
+    expect(voReq).toBeTruthy();
+    expect(JSON.parse(String(voReq?.body))).toEqual({
+      voiceId: 'alloy',
+      audioMode: 'voiceover_bed',
+    });
+    expect(panel.textContent).toContain('sanft abgeducktem Musikbett');
   });
 
   it('hides voiceover re-dub panel for REVIEWER and when ffmpeg is unavailable', async () => {

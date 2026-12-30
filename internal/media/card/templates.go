@@ -151,7 +151,7 @@ func drawHairlineSpecRows(dst *image.RGBA, x, maxW, y, maxY int, items []SpecIte
 		}
 		valInk := p.text
 		if it.Featured {
-			valInk = accent
+			valInk = EnsureContrast(accent, p.surface, 4.5)
 		}
 		maxValW := int(float64(maxW) * 0.56)
 		valStr := fitEllipsis(valFace, it.Value, maxValW)
@@ -246,7 +246,8 @@ func drawNumberedHairlineRowsFrom(dst *image.RGBA, x, maxW, y, maxY int, items [
 			drawHairline(dst, x, x+maxW, y, p.hairline)
 		}
 		if numbered {
-			drawText(dst, x, y+rowPadY+faceAscent(txtFace), fmt.Sprintf("%02d", startNum+i), numFace, accent)
+			numInk := EnsureContrast(accent, p.surface, 4.5)
+			drawText(dst, x, y+rowPadY+faceAscent(txtFace), fmt.Sprintf("%02d", startNum+i), numFace, numInk)
 		} else {
 			dotR := max(3.5, m.px(4.0))
 			fillCircle(dst, float64(x)+dotR, float64(y+rowPadY)+float64(lineH)*0.48, dotR, accent)
@@ -584,7 +585,16 @@ func renderDiscount(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs f
 }
 
 func drawMetricCalloutBox(dst *image.RGBA, r image.Rectangle, value, label string, p palette, fs fontSet, m layoutMetrics, accent color.RGBA) {
-	drawPanel(dst, r, 16, p.featuredFill, p.featuredBdr)
+	var boxFill, boxBdr color.RGBA
+	if p.isLight {
+		boxFill = mixRGBA(p.surface, accent, 0.08)
+		boxBdr = mixRGBA(p.surface, accent, 0.40)
+	} else {
+		boxFill = mixRGBA(p.surface, accent, 0.09)
+		boxBdr = mixRGBA(p.surface, accent, 0.36)
+	}
+	drawPanel(dst, r, 16, boxFill, boxBdr)
+	valInk := EnsureContrast(accent, boxFill, 4.5)
 	pad := int(m.px(28))
 	valFace := fitFace(func(sz float64) font.Face {
 		return mustFace(fs.displayBold, sz)
@@ -593,21 +603,22 @@ func drawMetricCalloutBox(dst *image.RGBA, r image.Rectangle, value, label strin
 
 	cx := (r.Min.X + r.Max.X) / 2
 	if label == "" {
-		drawTextCentered(dst, cx, centerBaseline(r.Min.Y, r.Max.Y, valFace), value, valFace, accent)
+		drawTextCentered(dst, cx, centerBaseline(r.Min.Y, r.Max.Y, valFace), value, valFace, valInk)
 		return
 	}
 	lblFace := mustFace(fs.bodyRegular, m.px(22))
 	defer lblFace.Close()
+	lblInk := EnsureContrast(p.muted, boxFill, 4.5)
 	lblLines := wrapText(lblFace, label, r.Dx()-2*pad, 2)
 	valH := faceAscent(valFace)
 	lblH := len(lblLines) * int(m.px(28))
 	totalH := valH + int(m.px(18)) + lblH
 	startY := r.Min.Y + (r.Dy()-totalH)/2
-	drawTextCentered(dst, cx, startY+valH, value, valFace, accent)
+	drawTextCentered(dst, cx, startY+valH, value, valFace, valInk)
 	ly := startY + valH + int(m.px(18))
 	asc := faceAscent(lblFace)
 	for _, ln := range lblLines {
-		drawTextCentered(dst, cx, ly+asc, ln, lblFace, p.muted)
+		drawTextCentered(dst, cx, ly+asc, ln, lblFace, lblInk)
 		ly += int(m.px(28))
 	}
 }
@@ -762,6 +773,199 @@ func renderQuote(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs font
 	if len(spec.Highlights) > 0 && y+int(m.px(24))+int(m.px(42)) <= m.bodyBottom {
 		y += int(m.px(24))
 		y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+	}
+	return y
+}
+
+// drawEventBadgeRow renders a refined editorial eyebrow row combining the
+// primary event badge pill with an optional hairline-bordered event date chip
+// (or gracefully merging into a single pill when width is tight).
+func drawEventBadgeRow(dst *image.RGBA, x, maxW, y int, badge, dateLabel string, p palette, fs fontSet, m layoutMetrics, accent color.RGBA) int {
+	bTrim := strings.TrimSpace(badge)
+	dTrim := strings.TrimSpace(dateLabel)
+	if bTrim == "" && dTrim == "" {
+		return y
+	}
+	if dTrim == "" {
+		return drawEyebrowTag(dst, x, y, bTrim, p, fs, m, accent)
+	}
+	if bTrim == "" || strings.Contains(strings.ToLower(bTrim), strings.ToLower(dTrim)) {
+		lbl := bTrim
+		if lbl == "" {
+			lbl = dTrim
+		}
+		return drawEyebrowTag(dst, x, y, lbl, p, fs, m, accent)
+	}
+
+	tagFace := mustFace(fs.monoSemiBold, m.px(16))
+	defer tagFace.Close()
+	dateFace := mustFace(fs.monoRegular, m.px(15))
+	defer dateFace.Close()
+
+	tracking := m.px(2.0)
+	dateTracking := m.px(1.6)
+	padX := int(m.px(16))
+	tagH := int(m.px(36))
+	gap := int(m.px(12))
+	dotSize := 6
+	dotGap := int(m.px(10))
+
+	bText := upperDE(bTrim)
+	dText := upperDE(dTrim)
+	bW := measureTrackedText(tagFace, bText, tracking) + 2*padX
+	dW := measureTrackedText(dateFace, dText, dateTracking) + 2*padX + dotSize + dotGap
+
+	if bW+gap+dW > maxW {
+		return drawEyebrowTag(dst, x, y, bTrim+" · "+dTrim, p, fs, m, accent)
+	}
+
+	// Left primary accent-tinted eyebrow tag.
+	bRect := image.Rect(x, y, x+bW, y+tagH)
+	var bFill color.RGBA
+	if p.isLight {
+		bFill = mixRGBA(p.surface, accent, 0.12)
+	} else {
+		bFill = mixRGBA(p.surface, accent, 0.15)
+	}
+	bInk := EnsureContrast(accent, bFill, 4.5)
+	fillRoundedRect(dst, bRect, 7, bFill, 1.0)
+	drawTrackedText(dst, bRect.Min.X+padX, centerBaseline(bRect.Min.Y, bRect.Max.Y, tagFace), bText, tagFace, bInk, tracking)
+
+	// Right hairline-bordered event date chip with subtle accent dot.
+	dRect := image.Rect(bRect.Max.X+gap, y, bRect.Max.X+gap+dW, y+tagH)
+	dFill := p.surfaceRaised
+	dBdr := mixRGBA(p.pillBorder, accent, 0.28)
+	drawPanel(dst, dRect, 7, dFill, dBdr)
+	dotCX := float64(dRect.Min.X+padX) + float64(dotSize)/2.0
+	dotCY := float64(dRect.Min.Y+dRect.Max.Y) / 2.0
+	fillCircle(dst, dotCX, dotCY, float64(dotSize)/2.0, EnsureContrast(accent, dFill, 3.0))
+	dInk := EnsureContrast(p.muted, dFill, 4.5)
+	drawTrackedText(dst, dRect.Min.X+padX+dotSize+dotGap, centerBaseline(dRect.Min.Y, dRect.Max.Y, dateFace), dText, dateFace, dInk, dateTracking)
+
+	return bRect.Max.Y
+}
+
+// renderEvent renders a clean @zenit.hosting pitch-black editorial luxury card
+// for seasonal and live Zenit-Hosting events (Ostern, Weihnachten, Silvester,
+// Halloween, Black Friday, game releases, community specials).
+func renderEvent(dst *image.RGBA, m layoutMetrics, spec Spec, p palette, fs fontSet, accent color.RGBA) int {
+	metricVal := strings.TrimSpace(spec.MetricValue)
+	metricLbl := strings.TrimSpace(spec.MetricLabel)
+	if metricVal == "" && spec.Price != "" {
+		metricVal = strings.TrimSpace(spec.Price)
+		if metricLbl == "" {
+			metricLbl = strings.TrimSpace(spec.PriceNote)
+		}
+	}
+
+	specNoBadge := spec
+	specNoBadge.Badge = ""
+
+	if m.isLandscape && metricVal != "" {
+		boxW := max(290, min(400, int(float64(m.contentW)*0.36)))
+		leftW := m.contentW - boxW - int(m.px(40))
+		y := m.bodyTop
+		if spec.Badge != "" || spec.EventDateLabel != "" {
+			y = drawEventBadgeRow(dst, m.contentX, leftW, y, spec.Badge, spec.EventDateLabel, p, fs, m, accent)
+			y += int(m.px(24))
+		}
+		y = drawPosterHeadline(dst, m.contentX, leftW, y, m.bodyBottom, specNoBadge, p, fs, m, accent, 46, 3, 2)
+		if spec.PromoCode != "" || spec.ValidUntil != "" {
+			y += int(m.px(22))
+			y = drawPromoCodeAndValidity(dst, m.contentX, leftW, y, m.bodyBottom, spec, p, fs, m, accent)
+		}
+		boxH := min(m.bodyBottom-m.bodyTop, int(m.px(260)))
+		boxRect := image.Rect(m.contentX+m.contentW-boxW, m.bodyTop, m.contentX+m.contentW, m.bodyTop+boxH)
+		drawMetricCalloutBox(dst, boxRect, metricVal, metricLbl, p, fs, m, accent)
+		return max(y, boxRect.Max.Y)
+	}
+
+	headBase := 62.0
+	headMaxLines := 3
+	subMaxLines := 2
+	if m.isLandscape {
+		headBase = 46.0
+		headMaxLines = 2
+		subMaxLines = 1
+	} else if metricVal != "" && (len(spec.Specs) > 0 || len(spec.Highlights) > 0) {
+		headBase = 58.0
+	}
+
+	y := m.bodyTop
+	if spec.Badge != "" || spec.EventDateLabel != "" {
+		y = drawEventBadgeRow(dst, m.contentX, m.contentW, y, spec.Badge, spec.EventDateLabel, p, fs, m, accent)
+		y += int(m.px(28))
+	}
+	y = drawPosterHeadline(dst, m.contentX, m.contentW, y, m.bodyBottom, specNoBadge, p, fs, m, accent, headBase, headMaxLines, subMaxLines)
+
+	hasDetails := false
+	if metricVal != "" {
+		boxH := int(m.px(204))
+		if len(spec.Specs) > 0 || len(spec.Highlights) > 0 || spec.PromoCode != "" {
+			boxH = int(m.px(184))
+		}
+		if y+int(m.px(30))+boxH <= m.bodyBottom {
+			y += int(m.px(30))
+			drawMetricCalloutBox(dst, image.Rect(m.contentX, y, m.contentX+m.contentW, y+boxH), metricVal, metricLbl, p, fs, m, accent)
+			y += boxH
+			hasDetails = true
+		}
+	}
+
+	if spec.PromoCode != "" || spec.ValidUntil != "" {
+		gap := int(m.px(30))
+		if hasDetails {
+			gap = int(m.px(24))
+		}
+		if y+gap+int(m.px(28)) <= m.bodyBottom {
+			y += gap
+			nextY := drawPromoCodeAndValidity(dst, m.contentX, m.contentW, y, m.bodyBottom, spec, p, fs, m, accent)
+			if nextY > y {
+				y = nextY
+				hasDetails = true
+			}
+		}
+	}
+
+	if len(spec.Specs) > 0 {
+		gap := int(m.px(30))
+		if hasDetails {
+			gap = int(m.px(16))
+		}
+		if y+gap+int(m.px(58)) <= m.bodyBottom {
+			y += gap
+			y = drawHairlineSpecRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Specs, p, fs, m, accent)
+			hasDetails = true
+		}
+		if len(spec.Highlights) > 0 && y+int(m.px(24))+int(m.px(42)) <= m.bodyBottom {
+			y += int(m.px(24))
+			y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+		}
+	} else if len(spec.Highlights) > 0 {
+		if metricVal != "" || spec.PromoCode != "" {
+			gap := int(m.px(22))
+			if y+gap+int(m.px(42)) <= m.bodyBottom {
+				y += gap
+				y = drawOutlinePills(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m)
+				hasDetails = true
+			}
+		} else {
+			gap := int(m.px(34))
+			if hasDetails {
+				gap = int(m.px(20))
+			}
+			if y+gap+int(m.px(56)) <= m.bodyBottom {
+				y += gap
+				y = drawNumberedHairlineRows(dst, m.contentX, m.contentW, y, m.bodyBottom, spec.Highlights, p, fs, m, accent, false)
+				hasDetails = true
+			}
+		}
+	}
+
+	if !hasDetails && y+int(m.px(36)) <= m.bodyBottom {
+		y += int(m.px(32))
+		fillRect(dst, image.Rect(m.contentX, y, m.contentX+int(m.px(56)), y+3), accent)
+		y += 3
 	}
 	return y
 }

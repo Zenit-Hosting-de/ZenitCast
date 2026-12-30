@@ -571,7 +571,7 @@ export type MediaKind = 'image' | 'video' | 'audio';
 export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
 export type MediaSource = 'ai' | 'mcp' | 'upload' | 'mux';
 export type MediaAudioMode = 'none' | 'tts' | 'sfx' | 'music';
-export type ReelAudioMode = '' | 'voiceover' | 'silence' | 'ambient';
+export type ReelAudioMode = '' | 'voiceover' | 'voiceover_bed' | 'silence' | 'ambient';
 
 export interface PiperVoiceInfo {
   id: string;
@@ -607,6 +607,7 @@ export interface MediaVoiceoverRequest {
   script?: string;
   voiceId?: string;
   provider?: string;
+  audioMode?: 'voiceover' | 'voiceover_bed';
 }
 
 /** Generated, uploaded or muxed media asset attached to a draft. */
@@ -1259,6 +1260,47 @@ export interface AutopilotRunRequest {
   includeAudio?: boolean;
   topicHint?: string;
   pillarId?: string;
+  eventId?: string;
+}
+
+export type UpcomingEventSource = 'seasonal' | 'zenit-hosting' | 'merged';
+export type UpcomingEventKind = 'holiday' | 'promotion' | 'campaign' | 'broadcast' | 'game_release' | 'status';
+export type UpcomingEventStatus = 'today' | 'active' | 'upcoming';
+
+export interface UpcomingEvent {
+  id: string;
+  slug: string;
+  title: string;
+  source: UpcomingEventSource;
+  kind: UpcomingEventKind;
+  theme: string;
+  status: UpcomingEventStatus;
+  startsAt: string;
+  endsAt: string;
+  daysUntil: number;
+  leadDays: number;
+  priority: number;
+  badge: string;
+  dateLabel: string;
+  visualAccent: string;
+  voiceoverMood: string;
+  summary: string;
+  contentAngle: string;
+  suggestedTopicHint: string;
+  suggestedHashtags: string[];
+  hasPromo: boolean;
+  promoCode?: string;
+  discountLabel?: string;
+  url?: string;
+  campaignSlug?: string;
+  facts?: string[];
+}
+
+export interface UpcomingEventsResponse {
+  generatedAt: string;
+  timezone: string;
+  activeCount: number;
+  events: UpcomingEvent[];
 }
 
 export type GoogleAuthMode = 'oauth' | 'api-key' | 'none';
