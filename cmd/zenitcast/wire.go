@@ -366,7 +366,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, BrowserCapture: browserAdapter, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, BrowserCapture: browserAdapter, GoogleFlow: mediaSvc, Insights: insightsSvc, InsightsSyncer: collector, Autopilot: autopilotSvc,
 		BrandStyle: styleSvc, Community: communitySvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
