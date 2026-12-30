@@ -3,9 +3,11 @@ package autopilot
 import (
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -360,5 +362,272 @@ func TestSelectNextPillar_BackwardCompatibleDelegation(t *testing.T) {
 	gotNeutral := SelectNextPillarWithFeedback(pillars, runs, isLive, FeedbackDecision{})
 	if gotLegacy == nil || gotNeutral == nil || gotLegacy.ID != gotNeutral.ID {
 		t.Fatalf("SelectNextPillar=%+v must match neutral SelectNextPillarWithFeedback=%+v", gotLegacy, gotNeutral)
+	}
+}
+
+func TestNormalizeFeedbackMediaKind_AndBuckets(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"video", "video"},
+		{"mux", "video"},
+		{"browser_reel", "video"},
+		{"BROWSER_REEL", "video"},
+		{"motion_reel", "video"},
+		{"image", "image"},
+		{"feed_post", "image"},
+		{"FEED_POST", "image"},
+		{"audio", "audio"},
+		{"text-only", "text-only"},
+		{"text_only", "text-only"},
+		{"none", "text-only"},
+		{"carousel", ""},
+		{"unknown", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeFeedbackMediaKind(tc.raw); got != tc.want {
+			t.Fatalf("normalizeFeedbackMediaKind(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	buckets := buildMediaKindBuckets([]domain.MediaKindPerformance{
+		{MediaKind: "browser_reel", Posts: 3, AvgScore: 90},
+		{MediaKind: "motion_reel", Posts: 2, AvgScore: 60},
+		{MediaKind: "feed_post", Posts: 4, AvgScore: 50},
+		{MediaKind: "text_only", Posts: 3, AvgScore: 20},
+		{MediaKind: "carousel", Posts: 10, AvgScore: 999}, // unknown: MUST NOT fall into text-only
+	})
+	if b := buckets["video"]; b == nil || b.posts != 5 {
+		t.Fatalf("expected video bucket with 5 posts (browser_reel+motion_reel), got %+v", b)
+	}
+	if b := buckets["image"]; b == nil || b.posts != 4 {
+		t.Fatalf("expected image bucket with 4 posts (feed_post), got %+v", b)
+	}
+	if b := buckets["text-only"]; b == nil || b.posts != 3 {
+		t.Fatalf("expected text-only bucket with ONLY 3 posts (unknown must not pollute), got %+v", b)
+	}
+
+	// End-to-end ComputeFeedbackSignals with browser_reel/motion_reel/feed_post.
+	pillars := []brand.ContentPillar{
+		{ID: "vid", Name: "Video", CadenceWeight: 2, PreferredMediaKind: "browser_reel", Enabled: boolPtr(true)},
+		{ID: "img", Name: "Image", CadenceWeight: 2, PreferredMediaKind: "feed_post", Enabled: boolPtr(true)},
+	}
+	report := domain.PostInsightsReport{
+		TotalPosts: 10,
+		AvgScore:   50,
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "browser_reel", Posts: 3, AvgScore: 80},
+			{MediaKind: "motion_reel", Posts: 2, AvgScore: 70},
+			{MediaKind: "feed_post", Posts: 5, AvgScore: 30},
+		},
+	}
+	dec := ComputeFeedbackSignals(report, pillars, nil)
+	if !dec.Active {
+		t.Fatalf("expected Active=true, got false (%q)", dec.Reason)
+	}
+	if dec.PillarMultipliers["vid"] != 1.35 {
+		t.Fatalf("expected vid multiplier 1.35, got %v", dec.PillarMultipliers["vid"])
+	}
+	if dec.PillarMultipliers["img"] != 0.75 {
+		t.Fatalf("expected img multiplier 0.75, got %v", dec.PillarMultipliers["img"])
+	}
+}
+
+func TestClampFeedbackMultiplier_ZeroInfNaNAndRoundFloat(t *testing.T) {
+	if got := clampFeedbackMultiplier(0.0); got != 0.75 {
+		t.Fatalf("clampFeedbackMultiplier(0.0) = %v, want 0.75", got)
+	}
+	if got := clampFeedbackMultiplier(math.Inf(1)); got != 1.35 {
+		t.Fatalf("clampFeedbackMultiplier(+Inf) = %v, want 1.35", got)
+	}
+	if got := clampFeedbackMultiplier(math.Inf(-1)); got != 1.0 {
+		t.Fatalf("clampFeedbackMultiplier(-Inf) = %v, want 1.0", got)
+	}
+	if got := clampFeedbackMultiplier(math.NaN()); got != 1.0 {
+		t.Fatalf("clampFeedbackMultiplier(NaN) = %v, want 1.0", got)
+	}
+	if got := clampFeedbackMultiplier(-0.5); got != 1.0 {
+		t.Fatalf("clampFeedbackMultiplier(-0.5) = %v, want 1.0", got)
+	}
+
+	if got := roundFeedbackFloat(math.NaN()); got != 0 || math.IsNaN(got) {
+		t.Fatalf("roundFeedbackFloat(NaN) = %v, want 0", got)
+	}
+	if got := roundFeedbackFloat(math.Inf(1)); got != 0 || math.IsInf(got, 0) {
+		t.Fatalf("roundFeedbackFloat(+Inf) = %v, want 0", got)
+	}
+	if got := roundFeedbackFloat(math.Inf(-1)); got != 0 || math.IsInf(got, 0) {
+		t.Fatalf("roundFeedbackFloat(-Inf) = %v, want 0", got)
+	}
+	if got := roundFeedbackFloat(math.MaxFloat64); math.IsInf(got, 0) || math.IsNaN(got) {
+		t.Fatalf("roundFeedbackFloat(MaxFloat64) must stay finite, got %v", got)
+	}
+
+	// End-to-end: genuine 0.0 AvgScore in a posts>=3 bucket MUST penalize to 0.75,
+	// and +Inf ratio overflow MUST clamp to 1.35.
+	pillars := []brand.ContentPillar{
+		{ID: "zero_p", Name: "Zero Performer", CadenceWeight: 2, PreferredMediaKind: "image", Enabled: boolPtr(true)},
+		{ID: "inf_p", Name: "Extreme Performer", CadenceWeight: 2, PreferredMediaKind: "video", Enabled: boolPtr(true)},
+	}
+	zeroReport := domain.PostInsightsReport{
+		TotalPosts: 10,
+		AvgScore:   50,
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "image", Posts: 5, AvgScore: 0.0},
+			{MediaKind: "video", Posts: 5, AvgScore: 100.0},
+		},
+	}
+	decZero := ComputeFeedbackSignals(zeroReport, pillars, nil)
+	if !decZero.Active {
+		t.Fatalf("expected Active=true, got false (%q)", decZero.Reason)
+	}
+	if decZero.PillarMultipliers["zero_p"] != 0.75 {
+		t.Fatalf("expected 0.0 AvgScore bucket (>=3 posts) to penalize to 0.75, got %v", decZero.PillarMultipliers["zero_p"])
+	}
+
+	infReport := domain.PostInsightsReport{
+		TotalPosts: 10,
+		AvgScore:   1e-308,
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "video", Posts: 5, AvgScore: 1e300}, // avg/baseline -> +Inf -> must clamp to 1.35
+			{MediaKind: "image", Posts: 5, AvgScore: 0.0},   // 0.0 -> must clamp to 0.75
+		},
+	}
+	decInf := ComputeFeedbackSignals(infReport, pillars, nil)
+	if !decInf.Active {
+		t.Fatalf("expected Active=true for infReport, got false (%q)", decInf.Reason)
+	}
+	if decInf.PillarMultipliers["inf_p"] != 1.35 {
+		t.Fatalf("expected +Inf ratio to clamp to 1.35, got %v", decInf.PillarMultipliers["inf_p"])
+	}
+	if decInf.PillarMultipliers["zero_p"] != 0.75 {
+		t.Fatalf("expected 0.0 ratio to clamp to 0.75, got %v", decInf.PillarMultipliers["zero_p"])
+	}
+}
+
+func TestEvaluateFormatMix_IgnoresNonVisualAndSortsByStartedAtDesc(t *testing.T) {
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// 1. Non-visual runs ("", "none", "text-only", "audio") must NOT dilute the 70% cap.
+	mixed := []domain.AutopilotRun{
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "none", StartedAt: base.Add(15 * time.Hour)},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "", StartedAt: base.Add(14 * time.Hour)},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "audio", StartedAt: base.Add(13 * time.Hour)},
+		{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "text_only", StartedAt: base.Add(12 * time.Hour)},
+	}
+	for i := 0; i < 8; i++ {
+		mixed = append(mixed, domain.AutopilotRun{
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "browser_reel",
+			StartedAt:         base.Add(time.Duration(11-i) * time.Hour),
+		})
+	}
+	for i := 0; i < 2; i++ {
+		mixed = append(mixed, domain.AutopilotRun{
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "feed_post",
+			StartedAt:         base.Add(time.Duration(3-i) * time.Hour),
+		})
+	}
+	shares, capped, override := evaluateFormatMix(mixed)
+	if !capped || override != "image" {
+		t.Fatalf("expected 8 video / 2 image (ignoring non-visual) to cap -> image, got capped=%v override=%q shares=%v", capped, override, shares)
+	}
+	if shares["video"] != 0.8 || shares["image"] != 0.2 {
+		t.Fatalf("unexpected shares ignoring non-visual runs: %v", shares)
+	}
+
+	// 2. Ascending (oldest-first) input must be evaluated newest-first without mutating input.
+	ascRuns := make([]domain.AutopilotRun, 0, 20)
+	// Oldest 10: all image
+	for i := 0; i < 10; i++ {
+		ascRuns = append(ascRuns, domain.AutopilotRun{
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "image",
+			StartedAt:         base.Add(time.Duration(i) * time.Hour),
+		})
+	}
+	// Newest 10: 9 video + 1 image -> must cap video -> image!
+	for i := 0; i < 9; i++ {
+		ascRuns = append(ascRuns, domain.AutopilotRun{
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "video",
+			StartedAt:         base.Add(time.Duration(10+i) * time.Hour),
+		})
+	}
+	ascRuns = append(ascRuns, domain.AutopilotRun{
+		Status:            domain.AutopilotRunCompleted,
+		SelectedMediaKind: "image",
+		StartedAt:         base.Add(19 * time.Hour),
+	})
+	origFirst := ascRuns[0]
+	shares2, capped2, override2 := evaluateFormatMix(ascRuns)
+	if !capped2 || override2 != "image" {
+		t.Fatalf("expected ASC-ordered runs to be sorted DESC and cap video -> image, got capped=%v override=%q shares=%v", capped2, override2, shares2)
+	}
+	if !reflect.DeepEqual(ascRuns[0], origFirst) {
+		t.Fatal("evaluateFormatMix mutated caller's recentRuns slice")
+	}
+}
+
+func TestComputeFeedbackSignalsWithLive_ExcludesInactiveLiveContextPillars(t *testing.T) {
+	pillars := []brand.ContentPillar{
+		{ID: "top", Name: "Top Pillar", CadenceWeight: 2, PreferredMediaKind: "video", Enabled: boolPtr(true)},
+		{ID: "regular", Name: "Regular Pillar", CadenceWeight: 2, PreferredMediaKind: "image", Enabled: boolPtr(true)},
+		{ID: "promo", Name: "Promo Pillar", CadenceWeight: 1, PreferredMediaKind: "image", RequireLiveContextTag: "promo", Enabled: boolPtr(true)},
+	}
+	report := domain.PostInsightsReport{
+		TotalPosts: 12,
+		AvgScore:   50,
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "video", Posts: 6, AvgScore: 80},
+			{MediaKind: "image", Posts: 6, AvgScore: 20},
+		},
+	}
+
+	// 4 completed runs of "top":
+	// Without live promo: eligible pillars = 2 (top, regular) -> threshold = 2*2 = 4.
+	// "regular" MUST be starved (4 >= 4), and "promo" MUST NOT be in StarvedPillars!
+	runs := make([]domain.AutopilotRun, 0, 4)
+	for i := 0; i < 4; i++ {
+		runs = append(runs, domain.AutopilotRun{
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "video",
+			Summary:           formatPillarSummary(&pillars[0], "Run"),
+		})
+	}
+
+	decNoLive := ComputeFeedbackSignalsWithLive(report, pillars, runs, func(string) bool { return false })
+	if !decNoLive.Active {
+		t.Fatalf("expected Active=true, got false")
+	}
+	if !slices.Equal(decNoLive.StarvedPillars, []string{"regular"}) {
+		t.Fatalf("expected StarvedPillars=[regular] (excluding inactive promo & threshold=4), got %v", decNoLive.StarvedPillars)
+	}
+	if decNoLive.PillarMultipliers["regular"] < 1.25 {
+		t.Fatalf("expected starvation boost for regular, got %v", decNoLive.PillarMultipliers["regular"])
+	}
+	if decNoLive.PillarMultipliers["promo"] >= 1.25 {
+		t.Fatalf("inactive promo must NOT receive starvation boost, got %v", decNoLive.PillarMultipliers["promo"])
+	}
+
+	// Backward-compatible wrapper ComputeFeedbackSignals (nil isLive) behaves identically for RequireLiveContextTag.
+	decCompat := ComputeFeedbackSignals(report, pillars, runs)
+	if !slices.Equal(decCompat.StarvedPillars, []string{"regular"}) {
+		t.Fatalf("expected ComputeFeedbackSignals StarvedPillars=[regular], got %v", decCompat.StarvedPillars)
+	}
+
+	// With live promo active: eligible pillars = 3 -> threshold = 2*3 = 6 -> 4 runs is NOT starved yet.
+	decWithLive4 := ComputeFeedbackSignalsWithLive(report, pillars, runs, func(tag string) bool { return tag == "promo" })
+	if len(decWithLive4.StarvedPillars) != 0 {
+		t.Fatalf("expected no starved pillars at 4 runs when 3 pillars are live-eligible (threshold=6), got %v", decWithLive4.StarvedPillars)
+	}
+	// At 6 runs with live promo active: both regular and promo are starved.
+	runs6 := append(slices.Clone(runs), runs[0], runs[1])
+	decWithLive6 := ComputeFeedbackSignalsWithLive(report, pillars, runs6, func(tag string) bool { return tag == "promo" })
+	if !slices.Equal(decWithLive6.StarvedPillars, []string{"regular", "promo"}) {
+		t.Fatalf("expected StarvedPillars=[regular promo] at 6 runs with live promo, got %v", decWithLive6.StarvedPillars)
 	}
 }

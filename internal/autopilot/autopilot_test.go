@@ -1588,3 +1588,183 @@ func TestAutopilotFeedbackLoopFormatMixCapAndSummary(t *testing.T) {
 		t.Fatalf("expected feedback evaluated log line, got %q", logBuf.String())
 	}
 }
+
+func TestSelectBestMediaKind_NormalizedFormats(t *testing.T) {
+	report := domain.PostInsightsReport{
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "browser_reel", Posts: 3, AvgScore: 92},
+			{MediaKind: "feed_post", Posts: 3, AvgScore: 45},
+			{MediaKind: "text_only", Posts: 3, AvgScore: 10},
+		},
+	}
+	if got := SelectBestMediaKind(report, "auto"); got != "video" {
+		t.Fatalf("expected browser_reel to win as video, got %q", got)
+	}
+
+	reportImg := domain.PostInsightsReport{
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "motion_reel", Posts: 3, AvgScore: 30},
+			{MediaKind: "feed_post", Posts: 3, AvgScore: 85},
+		},
+	}
+	if got := SelectBestMediaKind(reportImg, "auto"); got != "image" {
+		t.Fatalf("expected feed_post to win as image, got %q", got)
+	}
+}
+
+func TestTickOnce_ReadsNowPerLoopIteration(t *testing.T) {
+	base := mustBerlin(t, 2026, time.December, 30, 10, 0)
+	var mu sync.Mutex
+	calls := 0
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return base.Add(time.Duration(calls) * time.Second)
+	}
+
+	st := &memRunStore{}
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+	media := &fakeMedia{assets: []uuid.UUID{uuid.New()}}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				DailyTime:          "09:00",
+				Timezone:           "Europe/Berlin",
+				MaxPostsPerDay:     2,
+				PreferredMediaKind: "auto",
+			}
+		},
+		Store:   st,
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+		Now:     clock,
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce failed: %v", err)
+	}
+	runs, _ := st.ListAutopilotRuns(context.Background(), 10)
+	if len(runs) != 2 {
+		t.Fatalf("expected 2 runs, got %d", len(runs))
+	}
+	if runs[0].StartedAt.Equal(runs[1].StartedAt) {
+		t.Fatalf("expected distinct StartedAt timestamps across tickOnce loop iterations, both got %v", runs[0].StartedAt)
+	}
+}
+
+func TestAutopilotFormatMixCappedRespectedWithMaxPostsPerDay2(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 30, 10, 0)
+	st := &memRunStore{}
+	// Seed 9 video + 1 image completed runs (90% video > 70% cap).
+	for i := 0; i < 9; i++ {
+		st.runs = append(st.runs, domain.AutopilotRun{
+			ID:                uuid.New(),
+			RunDate:           "2026-12-25",
+			Trigger:           domain.AutopilotTriggerSchedule,
+			Status:            domain.AutopilotRunCompleted,
+			SelectedMediaKind: "video",
+			Summary:           "Säule: Reels. Reel [pillar:reels]",
+			StartedAt:         now.Add(-time.Duration(20-i) * time.Hour),
+		})
+	}
+	st.runs = append(st.runs, domain.AutopilotRun{
+		ID:                uuid.New(),
+		RunDate:           "2026-12-26",
+		Trigger:           domain.AutopilotTriggerSchedule,
+		Status:            domain.AutopilotRunCompleted,
+		SelectedMediaKind: "image",
+		Summary:           "Säule: Cards. Card [pillar:cards]",
+		StartedAt:         now.Add(-5 * time.Hour),
+	})
+
+	step := 0
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+	media := &fakeMedia{assets: []uuid.UUID{uuid.New()}}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				DailyTime:          "09:00",
+				Timezone:           "Europe/Berlin",
+				MaxPostsPerDay:     2,
+				PreferredMediaKind: "auto",
+				Pillars: []brand.ContentPillar{
+					{ID: "reels", Name: "Reels", PreferredMediaKind: "video", CadenceWeight: 2, Enabled: boolPtr(true)},
+					{ID: "cards", Name: "Cards", PreferredMediaKind: "image", CadenceWeight: 2, Enabled: boolPtr(true)},
+				},
+			}
+		},
+		Store:   st,
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+		Now: func() time.Time {
+			step++
+			return now.Add(time.Duration(step) * time.Minute)
+		},
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce failed: %v", err)
+	}
+	runs, _ := st.ListAutopilotRuns(context.Background(), 20)
+	var today []domain.AutopilotRun
+	for _, r := range runs {
+		if r.RunDate == "2026-12-30" {
+			today = append(today, r)
+		}
+	}
+	if len(today) != 2 {
+		t.Fatalf("expected 2 runs today, got %d", len(today))
+	}
+	// Run 1 (9/10 = 90% video -> capped -> image) AND Run 2 (8/10 = 80% video -> still capped -> image)!
+	for i, r := range today {
+		if r.SelectedMediaKind != "image" {
+			t.Fatalf("today run %d: expected FormatMixCapped to override video -> image even with MaxPostsPerDay=2, got %q", i, r.SelectedMediaKind)
+		}
+	}
+}
+
+func TestAutopilotZeroMediaAssetsNotCountedAsVisualRun(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 30, 11, 0)
+	st := &memRunStore{}
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+	media := &fakeMedia{err: errors.New("gemini unavailable")}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				PreferredMediaKind: "image",
+				MaxPostsPerDay:     2,
+			}
+		},
+		Store:   st,
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "tester")
+	if err != nil {
+		t.Fatalf("RunNow failed: %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected completed run, got %q", run.Status)
+	}
+	if len(run.MediaAssetIDs) != 0 {
+		t.Fatalf("expected 0 media assets, got %v", run.MediaAssetIDs)
+	}
+	if run.SelectedMediaKind == "image" || run.SelectedMediaKind == "video" {
+		t.Fatalf("run with 0 media assets must not keep visual SelectedMediaKind, got %q", run.SelectedMediaKind)
+	}
+	if run.SelectedMediaKind != "none" {
+		t.Fatalf("expected SelectedMediaKind=none on 0 media assets, got %q", run.SelectedMediaKind)
+	}
+}

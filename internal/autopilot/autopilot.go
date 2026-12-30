@@ -323,7 +323,8 @@ func (s *Service) tickOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		res, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, now, runDate)
+		iterNow := s.now()
+		res, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, iterNow, runDate)
 		if err != nil {
 			return err
 		}
@@ -503,7 +504,21 @@ func (s *Service) executeLocked(
 		}
 	}
 
-	feedback := ComputeFeedbackSignals(report, cfg.Pillars, recentRuns)
+	liveCache := make(map[string]bool)
+	isLive := func(tag string) bool {
+		norm := strings.ToLower(strings.TrimSpace(tag))
+		if norm == "" {
+			return true
+		}
+		if ok, seen := liveCache[norm]; seen {
+			return ok
+		}
+		ok := s.checkLiveContext(ctx, norm)
+		liveCache[norm] = ok
+		return ok
+	}
+
+	feedback := ComputeFeedbackSignalsWithLive(report, cfg.Pillars, recentRuns, isLive)
 	s.logger.Info("autopilot: feedback evaluated",
 		"run_id", run.ID,
 		"active", feedback.Active,
@@ -514,17 +529,22 @@ func (s *Service) executeLocked(
 		"starved_pillars", feedback.StarvedPillars,
 	)
 
+	formatCapActive := strings.TrimSpace(req.MediaKind) == "" &&
+		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
+		feedback.FormatMixCapped && feedback.PreferredFormatOverride != ""
+
 	// Daily Reel + Post pairing when maxPostsPerDay >= 2 and no explicit
 	// mediaKind was forced: guarantee one 10-15s video Reel and one 4:5 image
-	// Post each day.
+	// Post each day — unless FormatMixCapped requires rotating away from an
+	// over-represented format (>70%).
 	forcedDailyKind := ""
-	if cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && recentLoaded {
+	if !formatCapActive && cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && recentLoaded {
 		todayVideo, todayImage := 0, 0
 		for _, r := range recentRuns {
 			if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
 				continue
 			}
-			switch strings.ToLower(strings.TrimSpace(r.SelectedMediaKind)) {
+			switch normalizeFeedbackMediaKind(r.SelectedMediaKind) {
 			case "video":
 				todayVideo++
 			case "image":
@@ -539,25 +559,21 @@ func (s *Service) executeLocked(
 	}
 
 	pillarPreferredKind := forcedDailyKind
-	if pillarPreferredKind == "" && strings.TrimSpace(req.MediaKind) == "" &&
-		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
-		feedback.FormatMixCapped && feedback.PreferredFormatOverride != "" {
+	if formatCapActive {
 		pillarPreferredKind = feedback.PreferredFormatOverride
 	}
 
-	pillar, perr := s.choosePillarForKind(ctx, cfg, req.PillarID, pillarPreferredKind, recentRuns, feedback)
+	pillar, perr := s.choosePillarForKind(ctx, cfg, req.PillarID, pillarPreferredKind, recentRuns, feedback, isLive)
 	if perr != nil {
 		finish(domain.AutopilotRunFailed, "Säulenauswahl fehlgeschlagen", perr.Error())
 		return run, perr
 	}
 
 	preferred := cfg.PreferredMediaKind
-	if forcedDailyKind != "" {
-		preferred = forcedDailyKind
-	} else if strings.TrimSpace(req.MediaKind) == "" &&
-		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
-		feedback.FormatMixCapped && feedback.PreferredFormatOverride != "" {
+	if formatCapActive {
 		preferred = feedback.PreferredFormatOverride
+	} else if forcedDailyKind != "" {
+		preferred = forcedDailyKind
 	} else if pillar != nil && strings.TrimSpace(req.MediaKind) == "" {
 		if pmk := strings.ToLower(strings.TrimSpace(pillar.PreferredMediaKind)); pmk == "image" || pmk == "video" {
 			preferred = pmk
@@ -696,6 +712,9 @@ func (s *Service) executeLocked(
 			}
 		}
 	}
+	if run.SelectedMediaKind != "" && run.SelectedMediaKind != "none" && len(run.MediaAssetIDs) == 0 {
+		run.SelectedMediaKind = "none"
+	}
 
 	// Safe review-first default: do not invoke Scheduler unless AutoApprove or AutoSchedule is enabled.
 	scheduleAttempted, scheduleSucceeded := 0, 0
@@ -725,7 +744,7 @@ func (s *Service) executeLocked(
 
 	summary := formatPillarSummary(pillar, strings.TrimSpace(plan.Summary))
 	if strings.TrimSpace(plan.Summary) == "" {
-		summary = formatPillarSummary(pillar, fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), selectedMedia))
+		summary = formatPillarSummary(pillar, fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), run.SelectedMediaKind))
 	}
 	if len(run.MediaAssetIDs) > 0 {
 		summary = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", summary, len(run.MediaAssetIDs))
@@ -842,15 +861,15 @@ func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) str
 		if math.IsNaN(weighted) || math.IsInf(weighted, 0) {
 			continue
 		}
-		kind := strings.ToLower(strings.TrimSpace(item.MediaKind))
-		switch kind {
-		case "":
+		rawKind := strings.TrimSpace(item.MediaKind)
+		var kind string
+		if rawKind == "" {
 			kind = "text-only"
-		case "mux":
-			kind = "video"
-		case "image", "video", "audio", "text-only":
-		default:
-			continue
+		} else {
+			kind = normalizeFeedbackMediaKind(rawKind)
+			if kind == "" {
+				continue
+			}
 		}
 		a, ok := buckets[kind]
 		if !ok {
