@@ -196,6 +196,8 @@ func Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error) {
 		case <-time.After(350 * time.Millisecond):
 		}
 		_, _ = ic.evalString(capCtx, "window.scrollTo(0, 0); 'ok'")
+		// Re-run cleanup after hydration/scroll so late-mounted onboarding dialogs or fixed bottom bars are hidden.
+		_, _ = ic.evalString(capCtx, cleanupDOMScript(req.MaskPII && wantAuth))
 
 		var dims struct {
 			ScrollHeight float64 `json:"scrollHeight"`
@@ -440,18 +442,45 @@ func cleanupDOMScript(maskPII bool) string {
 	}
 	return fmt.Sprintf(`(() => {
 		try {
-			const style = document.createElement('style');
-			style.textContent = [
-				'app-cookie-banner, [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i],',
-				'[aria-label*="cookie" i], [aria-label*="consent" i], [aria-label*="einwilligung" i],',
-				'.cdk-overlay-container [class*="cookie" i], .crisp-client, #hubspot-messages-iframe-container,',
-				'#intercom-container, [id*="tawk" i], [class*="chat-widget" i], .z-toast-container {',
-				'  display: none !important; visibility: hidden !important; opacity: 0 !important;',
-				'}',
-				'html, body { scrollbar-width: none !important; }',
-				'::-webkit-scrollbar { display: none !important; }'
-			].join('\n');
-			(document.head || document.documentElement).appendChild(style);
+			if (!document.getElementById('zenitcast-capture-cleanup-style')) {
+				const style = document.createElement('style');
+				style.id = 'zenitcast-capture-cleanup-style';
+				style.textContent = [
+					'app-cookie-banner, [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i],',
+					'[aria-label*="cookie" i], [aria-label*="consent" i], [aria-label*="einwilligung" i],',
+					'.cdk-overlay-container [class*="cookie" i], .crisp-client, #hubspot-messages-iframe-container,',
+					'#intercom-container, [id*="tawk" i], [class*="chat-widget" i], .z-toast-container,',
+					'app-tutorial-overlay, [class*="tutorial-overlay" i], [class*="onboarding" i], [data-placement="bottom-sheet"],',
+					'z-bottom-nav, [class*="bottom-nav" i], [class*="tab-bar" i] {',
+					'  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+					'}',
+					'html, body { scrollbar-width: none !important; }',
+					'::-webkit-scrollbar { display: none !important; }'
+				].join('\n');
+				(document.head || document.documentElement).appendChild(style);
+			}
+		} catch (_) {}
+		try {
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+			document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]').forEach((el) => {
+				if (typeof el.close === 'function') {
+					try { el.close(); } catch (_) {}
+				}
+				el.style.setProperty('display', 'none', 'important');
+				el.style.setProperty('visibility', 'hidden', 'important');
+			});
+			const vh = window.innerHeight || 0;
+			if (vh > 0) {
+				document.querySelectorAll('nav, [role="navigation"], div, footer, section, aside, z-bottom-nav').forEach((el) => {
+					const cs = getComputedStyle(el);
+					if (cs.position !== 'fixed') return;
+					const rect = el.getBoundingClientRect();
+					if (rect.height > 0 && rect.height <= 120 && rect.bottom >= vh - 24 && rect.top >= vh - 150) {
+						el.style.setProperty('display', 'none', 'important');
+						el.style.setProperty('visibility', 'hidden', 'important');
+					}
+				});
+			}
 		} catch (_) {}
 		%s
 		return 'ok';

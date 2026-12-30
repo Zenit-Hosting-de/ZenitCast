@@ -355,6 +355,27 @@ func TestCaptureDetectsLoginRedirect(t *testing.T) {
 	}
 }
 
+func TestCleanupDOMScriptHidesOnboardingAndFixedBottomBars(t *testing.T) {
+	script := cleanupDOMScript(true)
+	for _, want := range []string{
+		"zenitcast-capture-cleanup-style",
+		"app-tutorial-overlay",
+		`[data-placement="bottom-sheet"]`,
+		"z-bottom-nav",
+		`[class*="bottom-nav" i]`,
+		`[class*="tab-bar" i]`,
+		`[role="dialog"][aria-modal="true"]`,
+		"key: 'Escape'",
+		"cs.position !== 'fixed'",
+		"rect.height <= 120",
+		"demo@zenit-hosting.de",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("cleanupDOMScript missing %q", want)
+		}
+	}
+}
+
 func TestValidateTargetURLBlocksSSRF(t *testing.T) {
 	ctx := context.Background()
 	for _, bad := range []string{
