@@ -68,8 +68,8 @@ func TestRenderBrowserReelTwoModes(t *testing.T) {
 	if res.SceneCount != 4 {
 		t.Fatalf("expected 4 scenes (hook + 2 chrome + outro), got %d", res.SceneCount)
 	}
-	if res.DurationMS < 9000 || res.DurationMS > 14000 {
-		t.Fatalf("unexpected duration %dms", res.DurationMS)
+	if res.DurationMS < 10000 || res.DurationMS > 15000 {
+		t.Fatalf("unexpected duration %dms (want 10000..15000)", res.DurationMS)
 	}
 	if len(res.Data) < 10_000 || !bytes.Contains(res.Data[:32], []byte("ftyp")) {
 		t.Fatalf("invalid mp4 output (%d bytes)", len(res.Data))

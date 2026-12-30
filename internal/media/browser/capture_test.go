@@ -61,6 +61,10 @@ func newMockCDPServer(t *testing.T, pageTitle string) *mockCDPServer {
 		})
 	})
 	mux.HandleFunc("/devtools/browser/mock", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "localhost") {
+			http.Error(w, "bad ws host header", http.StatusInternalServerError)
+			return
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return

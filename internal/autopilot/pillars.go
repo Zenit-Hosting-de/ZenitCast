@@ -180,6 +180,10 @@ func (s *Service) checkLiveContext(ctx context.Context, tag string) bool {
 }
 
 func (s *Service) choosePillar(ctx context.Context, cfg Config, requestedID string) (*brand.ContentPillar, error) {
+	return s.choosePillarForKind(ctx, cfg, requestedID, "")
+}
+
+func (s *Service) choosePillarForKind(ctx context.Context, cfg Config, requestedID, preferredKind string) (*brand.ContentPillar, error) {
 	if len(cfg.Pillars) == 0 {
 		if strings.TrimSpace(requestedID) != "" {
 			return nil, errPillarUnavailable(requestedID)
@@ -210,9 +214,24 @@ func (s *Service) choosePillar(ctx context.Context, cfg Config, requestedID stri
 		}
 	}
 
-	return SelectNextPillar(cfg.Pillars, recent, func(tag string) bool {
+	isLive := func(tag string) bool {
 		return s.checkLiveContext(ctx, tag)
-	}), nil
+	}
+	if pk := strings.ToLower(strings.TrimSpace(preferredKind)); pk == "video" || pk == "image" {
+		var matching []brand.ContentPillar
+		for _, p := range cfg.Pillars {
+			if strings.EqualFold(strings.TrimSpace(p.PreferredMediaKind), pk) {
+				matching = append(matching, p)
+			}
+		}
+		if len(matching) > 0 {
+			if picked := SelectNextPillar(matching, recent, isLive); picked != nil {
+				return picked, nil
+			}
+		}
+	}
+
+	return SelectNextPillar(cfg.Pillars, recent, isLive), nil
 }
 
 func errPillarUnavailable(id string) error {

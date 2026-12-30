@@ -95,13 +95,23 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	totalScenes := len(validScreens) + 2 // Hook + N browser walkthroughs + Outro
 	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
 
-	// Durations: Hook 2.2s, each Chrome screen 3.6s (or 3.8s when single screen), Outro 2.2s
-	hookFrames := int(math.Round(2.2 * reelFPS))
-	screenFrames := int(math.Round(3.6 * reelFPS))
-	if len(validScreens) == 1 {
-		screenFrames = int(math.Round(4.2 * reelFPS))
+	// Durations guaranteed strictly within 10-15s for Instagram Reels:
+	//   1 screen:  2.6 + 7.8 + 2.5 - 0.90 = 12.00s
+	//   2 screens: 2.5 + 4.8 + 4.8 + 2.4 - 1.35 = 13.15s
+	//   3 screens: 2.3 + 3*3.8 + 2.3 - 1.80 = 14.20s
+	hookFrames := int(math.Round(2.5 * reelFPS))
+	screenFrames := int(math.Round(4.8 * reelFPS))
+	outroFrames := int(math.Round(2.4 * reelFPS))
+	switch len(validScreens) {
+	case 1:
+		hookFrames = int(math.Round(2.6 * reelFPS))
+		screenFrames = int(math.Round(7.8 * reelFPS))
+		outroFrames = int(math.Round(2.5 * reelFPS))
+	case 3:
+		hookFrames = int(math.Round(2.3 * reelFPS))
+		screenFrames = int(math.Round(3.8 * reelFPS))
+		outroFrames = int(math.Round(2.3 * reelFPS))
 	}
-	outroFrames := int(math.Round(2.2 * reelFPS))
 
 	totalFrames := hookFrames + outroFrames + len(validScreens)*screenFrames - (totalScenes-1)*fadeFrames
 	totalDur := float64(totalFrames) / float64(reelFPS)
@@ -225,10 +235,12 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	var writeErr error
 	prevScreen := prepare(0, validScreens[0])
 
-	// 1. Hook hold + slideLeft into Screen 1
+	// 1. Hook hold (with smooth 30fps top progress bar) + slideLeft into Screen 1
 	hookHold := max(1, hookFrames-fadeFrames)
 	for f := 0; f < hookHold && writeErr == nil; f++ {
-		writeErr = writeBuf(hookCanvas.Pix)
+		copy(renderBuf.Pix, hookCanvas.Pix)
+		drawReelProgressBarSmooth(renderBuf, m, p, accent, 0, totalScenes, float64(f+1)/float64(hookHold))
+		writeErr = writeBuf(renderBuf.Pix)
 	}
 	for f := 0; f < fadeFrames && writeErr == nil; f++ {
 		t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
@@ -237,7 +249,8 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 	}
 	hookCanvas = nil
 
-	// 2. Live Chrome walkthrough screens with smooth vertical scrolling.
+	// 2. Live Chrome walkthrough screens with smooth scrolling, subtle edge
+	// vignette, animated scroll pill, and continuous progress bar.
 	for i := 0; i < len(validScreens) && writeErr == nil; i++ {
 		ps := prevScreen
 		var nextPS *preparedScreen
@@ -245,36 +258,51 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 			nextPS = prepare(i+1, validScreens[i+1])
 		}
 
-		// Inner duration excludes leading/trailing transition overlap.
 		innerFrames := max(1, screenFrames-2*fadeFrames)
-		holdTop := max(1, int(math.Round(0.40*reelFPS)))
-		holdBot := max(1, int(math.Round(0.45*reelFPS)))
+		holdTop := max(1, int(math.Round(0.45*reelFPS)))
+		holdBot := max(1, int(math.Round(0.55*reelFPS)))
 		scrollFrames := max(1, innerFrames-holdTop-holdBot)
 		if innerFrames <= holdTop+holdBot {
 			holdTop = innerFrames / 3
 			holdBot = innerFrames / 3
 			scrollFrames = max(1, innerFrames-holdTop-holdBot)
 		}
+		totalInner := max(1, holdTop+scrollFrames+holdBot)
+		stepIdx := 0
 
 		// Hold at top.
 		for f := 0; f < holdTop && writeErr == nil; f++ {
-			writeErr = writeBuf(ps.firstPix.Pix)
+			stepIdx++
+			copy(renderBuf.Pix, ps.firstPix.Pix)
+			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
+			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, 0, accent)
+			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
+			writeErr = writeBuf(renderBuf.Pix)
 		}
 		// Smooth cubic-eased scroll.
 		for f := 0; f < scrollFrames && writeErr == nil; f++ {
+			stepIdx++
+			eased := easeInOutCubic(float64(f+1) / float64(scrollFrames))
 			if ps.maxOffY == 0 {
-				writeErr = writeBuf(ps.firstPix.Pix)
-				continue
+				copy(renderBuf.Pix, ps.firstPix.Pix)
+			} else {
+				offY := int(math.Round(eased * float64(ps.maxOffY)))
+				copy(renderBuf.Pix, ps.base.Pix)
+				blitViewport(renderBuf, vpRect, ps.scaled, offY, vpCornerMask, p.surface)
 			}
-			progress := float64(f+1) / float64(scrollFrames)
-			offY := int(math.Round(easeInOutCubic(progress) * float64(ps.maxOffY)))
-			copy(renderBuf.Pix, ps.base.Pix)
-			blitViewport(renderBuf, vpRect, ps.scaled, offY, vpCornerMask, p.surface)
+			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
+			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, eased, accent)
+			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
 			writeErr = writeBuf(renderBuf.Pix)
 		}
 		// Hold at bottom.
 		for f := 0; f < holdBot && writeErr == nil; f++ {
-			writeErr = writeBuf(ps.lastPix.Pix)
+			stepIdx++
+			copy(renderBuf.Pix, ps.lastPix.Pix)
+			drawBrowserViewportVignette(renderBuf, vpRect, p.surface)
+			drawBrowserScrollIndicator(renderBuf, vpRect, ps.maxOffY, 1.0, accent)
+			drawReelProgressBarSmooth(renderBuf, m, p, accent, i+1, totalScenes, float64(stepIdx)/float64(totalInner))
+			writeErr = writeBuf(renderBuf.Pix)
 		}
 
 		// Transition to next screen or Outro.
@@ -294,10 +322,12 @@ func RenderBrowserReel(ctx context.Context, spec Spec, theme Theme, screens []Br
 		prevScreen = nextPS
 	}
 
-	// 3. Outro hold.
+	// 3. Outro hold (with smooth 30fps top progress bar).
 	outroHold := max(1, outroFrames-fadeFrames)
 	for f := 0; f < outroHold && writeErr == nil; f++ {
-		writeErr = writeBuf(outroCanvas.Pix)
+		copy(renderBuf.Pix, outroCanvas.Pix)
+		drawReelProgressBarSmooth(renderBuf, m, p, accent, totalScenes-1, totalScenes, float64(f+1)/float64(outroHold))
+		writeErr = writeBuf(renderBuf.Pix)
 	}
 	_ = stdin.Close()
 
@@ -452,6 +482,46 @@ func buildViewportCornerMask(w, h int, radius float64) []uint8 {
 		}
 	}
 	return mask
+}
+
+// drawBrowserViewportVignette adds subtle 20px top/bottom gradient fade bands
+// inside the viewport so scrolled content enters and exits smoothly.
+func drawBrowserViewportVignette(dst *image.RGBA, vpRect image.Rectangle, bg color.RGBA) {
+	const bandH = 20
+	for i := 0; i < bandH && i < vpRect.Dy(); i++ {
+		t := 1.0 - float64(i)/float64(bandH)
+		alpha := t * t * 0.42
+		if alpha <= 0.01 {
+			continue
+		}
+		fillRectAlpha(dst, image.Rect(vpRect.Min.X, vpRect.Min.Y+i, vpRect.Max.X, vpRect.Min.Y+i+1), bg, alpha)
+	}
+}
+
+// drawBrowserScrollIndicator renders a sleek 3px crimson pill tracking scroll
+// progress along the right inner edge of the viewport when the page overflows.
+func drawBrowserScrollIndicator(dst *image.RGBA, vpRect image.Rectangle, maxOffY int, progress float64, accent color.RGBA) {
+	if maxOffY <= 0 {
+		return
+	}
+	if progress < 0 {
+		progress = 0
+	} else if progress > 1 {
+		progress = 1
+	}
+	trackTop := vpRect.Min.Y + 24
+	trackBot := vpRect.Max.Y - 28
+	trackH := trackBot - trackTop
+	if trackH < 60 {
+		return
+	}
+	thumbH := max(36, min(140, trackH/4))
+	travel := trackH - thumbH
+	y0 := trackTop + int(math.Round(progress*float64(travel)))
+	x1 := vpRect.Max.X - 6
+	x0 := x1 - 4
+	fillRoundedRect(dst, image.Rect(x0, trackTop, x1, trackBot), 2, color.RGBA{R: 255, G: 255, B: 255, A: 255}, 0.14)
+	fillRoundedRect(dst, image.Rect(x0, y0, x1, y0+thumbH), 2, accent, 0.92)
 }
 
 func blitViewport(dst *image.RGBA, vpRect image.Rectangle, src *image.RGBA, offsetY int, mask []uint8, bg color.RGBA) {

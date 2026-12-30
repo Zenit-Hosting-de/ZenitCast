@@ -49,7 +49,7 @@ const (
 	scheduledRetryCooldown = 15 * time.Minute
 	maxScheduledFailures   = 3
 	stuckRunMaxAge         = 20 * time.Minute
-	defaultMaxQueuedBuffer = 12
+	defaultMaxQueuedBuffer = 28
 	defaultSchedActor      = "autopilot"
 	defaultManualActor     = "manual"
 	minPostsForBestKind    = 2
@@ -281,12 +281,22 @@ func (s *Service) tickOnce(ctx context.Context) error {
 	runDate := localNow.Format("2006-01-02")
 	s.recoverStuckRuns(ctx)
 	if s.store != nil {
-		hasRun, err := s.store.HasScheduledAutopilotRunOnDate(ctx, runDate)
-		if err != nil {
-			return fmt.Errorf("autopilot: check scheduled run for %s: %w", runDate, err)
-		}
-		if hasRun {
-			return nil
+		if cfg.MaxPostsPerDay <= 1 {
+			hasRun, err := s.store.HasScheduledAutopilotRunOnDate(ctx, runDate)
+			if err != nil {
+				return fmt.Errorf("autopilot: check scheduled run for %s: %w", runDate, err)
+			}
+			if hasRun {
+				return nil
+			}
+		} else {
+			completed, err := s.countCompletedOnDate(ctx, runDate, cfg.MaxPostsPerDay)
+			if err != nil {
+				return fmt.Errorf("autopilot: count completed runs for %s: %w", runDate, err)
+			}
+			if completed >= cfg.MaxPostsPerDay {
+				return nil
+			}
 		}
 		throttled, err := s.shouldThrottleScheduledRetry(ctx, runDate, now)
 		if err != nil {
@@ -300,8 +310,28 @@ func (s *Service) tickOnce(ctx context.Context) error {
 		return nil
 	}
 
-	_, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, now, runDate)
-	return err
+	remaining := 1
+	if cfg.MaxPostsPerDay > 1 {
+		remaining = cfg.MaxPostsPerDay
+		if s.store != nil {
+			if completed, cerr := s.countCompletedOnDate(ctx, runDate, cfg.MaxPostsPerDay); cerr == nil {
+				remaining = max(0, cfg.MaxPostsPerDay-completed)
+			}
+		}
+	}
+	for i := 0; i < remaining; i++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		res, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, now, runDate)
+		if err != nil {
+			return err
+		}
+		if res.Status == domain.AutopilotRunSkipped {
+			return nil
+		}
+	}
+	return nil
 }
 
 // RunNow executes an immediate manual autopilot run.
@@ -462,14 +492,42 @@ func (s *Service) executeLocked(
 		return run, err
 	}
 
-	pillar, perr := s.choosePillar(ctx, cfg, req.PillarID)
+	// Daily Reel + Post pairing when maxPostsPerDay >= 2 and no explicit
+	// mediaKind was forced: guarantee one 10-15s video Reel and one 4:5 image
+	// Post each day.
+	forcedDailyKind := ""
+	if cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && s.store != nil {
+		if runs, lerr := s.store.ListAutopilotRuns(ctx, maxRunListLimit); lerr == nil {
+			todayVideo, todayImage := 0, 0
+			for _, r := range runs {
+				if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
+					continue
+				}
+				switch strings.ToLower(strings.TrimSpace(r.SelectedMediaKind)) {
+				case "video":
+					todayVideo++
+				case "image":
+					todayImage++
+				}
+			}
+			if todayVideo == 0 {
+				forcedDailyKind = "video"
+			} else if todayImage == 0 {
+				forcedDailyKind = "image"
+			}
+		}
+	}
+
+	pillar, perr := s.choosePillarForKind(ctx, cfg, req.PillarID, forcedDailyKind)
 	if perr != nil {
 		finish(domain.AutopilotRunFailed, "Säulenauswahl fehlgeschlagen", perr.Error())
 		return run, perr
 	}
 
 	preferred := cfg.PreferredMediaKind
-	if pillar != nil && strings.TrimSpace(req.MediaKind) == "" {
+	if forcedDailyKind != "" {
+		preferred = forcedDailyKind
+	} else if pillar != nil && strings.TrimSpace(req.MediaKind) == "" {
 		if pmk := strings.ToLower(strings.TrimSpace(pillar.PreferredMediaKind)); pmk == "image" || pmk == "video" {
 			preferred = pmk
 		}

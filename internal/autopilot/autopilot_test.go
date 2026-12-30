@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -1437,5 +1438,59 @@ func TestCountCompletedOnDateFallbackUsesMaxRunListLimit(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("countCompletedOnDate = %d, want 1 even with 30 newer skipped runs", n)
+	}
+}
+
+func TestAutopilotDailyReelAndPostPair(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 30, 10, 0)
+	st := &memRunStore{}
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+	media := &fakeMedia{assets: []uuid.UUID{uuid.New()}}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				DailyTime:          "09:00",
+				Timezone:           "Europe/Berlin",
+				MaxPostsPerDay:     2,
+				PreferredMediaKind: "auto",
+				Pillars: []brand.ContentPillar{
+					{ID: "tarife", Name: "Tarife", PreferredMediaKind: "video", PreferredMediaProvider: brand.PillarMediaSocialCard, CadenceWeight: 2},
+					{ID: "hardware", Name: "Hardware", PreferredMediaKind: "image", PreferredMediaProvider: brand.PillarMediaSocialCard, CadenceWeight: 2},
+				},
+			}
+		},
+		Store:   st,
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce failed: %v", err)
+	}
+	if st.count() != 2 {
+		t.Fatalf("expected 2 scheduled runs for daily Reel+Post pair, got %d", st.count())
+	}
+	runs, _ := st.ListAutopilotRuns(context.Background(), 10)
+	gotKinds := map[string]int{}
+	for _, r := range runs {
+		if r.Status != domain.AutopilotRunCompleted {
+			t.Fatalf("expected completed run, got %q", r.Status)
+		}
+		gotKinds[r.SelectedMediaKind]++
+	}
+	if gotKinds["video"] != 1 || gotKinds["image"] != 1 {
+		t.Fatalf("expected 1 video Reel + 1 image Post, got %v", gotKinds)
+	}
+
+	// Second tick on the same day must not create extra runs.
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("second tickOnce failed: %v", err)
+	}
+	if st.count() != 2 {
+		t.Fatalf("expected still 2 runs on same day, got %d", st.count())
 	}
 }

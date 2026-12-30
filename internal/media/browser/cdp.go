@@ -90,29 +90,33 @@ type eventWaiter struct {
 func connectCDP(ctx context.Context, cdpURL, chromeBin string) (*cdpClient, error) {
 	cdpURL = strings.TrimSpace(cdpURL)
 	if cdpURL != "" {
-		wsURL, err := resolveRemoteCDPWebSocket(ctx, cdpURL)
+		wsURL, hostHdr, err := resolveRemoteCDPWebSocket(ctx, cdpURL)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrChromeUnavailable, err)
 		}
-		return dialCDPWebSocket(ctx, wsURL, nil)
+		return dialCDPWebSocket(ctx, wsURL, hostHdr, nil)
 	}
 	return launchLocalChrome(ctx, chromeBin)
 }
 
-func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, error) {
+func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, string, error) {
 	base, err := url.Parse(strings.TrimSpace(rawCDPURL))
 	if err != nil {
-		return "", fmt.Errorf("invalid cdp url: %w", err)
+		return "", "", fmt.Errorf("invalid cdp url: %w", err)
 	}
 	switch strings.ToLower(base.Scheme) {
 	case "ws", "wss":
-		return base.String(), nil
+		hostPort := "localhost"
+		if p := base.Port(); p != "" {
+			hostPort = "localhost:" + p
+		}
+		return base.String(), hostPort, nil
 	case "http", "https":
 	default:
-		return "", fmt.Errorf("unsupported cdp url scheme %q", base.Scheme)
+		return "", "", fmt.Errorf("unsupported cdp url scheme %q", base.Scheme)
 	}
 	if base.Host == "" {
-		return "", errors.New("cdp url missing host")
+		return "", "", errors.New("cdp url missing host")
 	}
 
 	verURL := *base
@@ -124,10 +128,10 @@ func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, e
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, verURL.String(), nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	// Chrome rejects /json/version requests whose Host header is a DNS service
-	// name (e.g. zenitcast-chrome:9222). Always present localhost.
+	// Chrome rejects /json/version and WebSocket upgrades whose Host header is
+	// a DNS service name (e.g. zenitcast-chrome:9222). Always present localhost.
 	hostPort := "localhost"
 	if p := base.Port(); p != "" {
 		hostPort = "localhost:" + p
@@ -139,26 +143,26 @@ func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, e
 	hc := &http.Client{Timeout: 10 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch /json/version: %w", err)
+		return "", "", fmt.Errorf("fetch /json/version: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("cdp /json/version returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", "", fmt.Errorf("cdp /json/version returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var payload struct {
 		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload); err != nil {
-		return "", fmt.Errorf("decode /json/version: %w", err)
+		return "", "", fmt.Errorf("decode /json/version: %w", err)
 	}
 	if strings.TrimSpace(payload.WebSocketDebuggerURL) == "" {
-		return "", errors.New("cdp /json/version missing webSocketDebuggerUrl")
+		return "", "", errors.New("cdp /json/version missing webSocketDebuggerUrl")
 	}
 
 	wsParsed, err := url.Parse(payload.WebSocketDebuggerURL)
 	if err != nil {
-		return "", fmt.Errorf("parse webSocketDebuggerUrl: %w", err)
+		return "", "", fmt.Errorf("parse webSocketDebuggerUrl: %w", err)
 	}
 	if strings.EqualFold(base.Scheme, "https") {
 		wsParsed.Scheme = "wss"
@@ -166,7 +170,7 @@ func resolveRemoteCDPWebSocket(ctx context.Context, rawCDPURL string) (string, e
 		wsParsed.Scheme = "ws"
 	}
 	wsParsed.Host = base.Host
-	return wsParsed.String(), nil
+	return wsParsed.String(), hostPort, nil
 }
 
 func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error) {
@@ -277,7 +281,7 @@ func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error
 		return nil, ctx.Err()
 	}
 
-	c, err := dialCDPWebSocket(ctx, wsURL, cleanupProc)
+	c, err := dialCDPWebSocket(ctx, wsURL, "", cleanupProc)
 	if err != nil {
 		cleanupProc()
 		return nil, err
@@ -285,10 +289,14 @@ func launchLocalChrome(ctx context.Context, chromeBin string) (*cdpClient, error
 	return c, nil
 }
 
-func dialCDPWebSocket(ctx context.Context, wsURL string, cleanup func()) (*cdpClient, error) {
+func dialCDPWebSocket(ctx context.Context, wsURL, hostHeader string, cleanup func()) (*cdpClient, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	var opts *websocket.DialOptions
+	if hostHeader != "" {
+		opts = &websocket.DialOptions{Host: hostHeader}
+	}
+	conn, _, err := websocket.Dial(dialCtx, wsURL, opts)
 	if err != nil {
 		return nil, fmt.Errorf("%w: dial websocket: %v", ErrChromeUnavailable, err)
 	}

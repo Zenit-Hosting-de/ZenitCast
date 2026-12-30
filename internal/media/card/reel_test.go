@@ -161,8 +161,8 @@ func TestRenderReelMP4WithFFmpeg(t *testing.T) {
 	if res.MIMEType != "video/mp4" || res.Width != 1080 || res.Height != 1920 {
 		t.Fatalf("unexpected reel meta: %+v", res)
 	}
-	if res.DurationMS < 7000 || res.DurationMS > 12000 {
-		t.Fatalf("unexpected reel duration: %dms", res.DurationMS)
+	if res.DurationMS < 10000 || res.DurationMS > 15000 {
+		t.Fatalf("unexpected reel duration: %dms (want 10000..15000)", res.DurationMS)
 	}
 	if len(res.Data) < 8 || string(res.Data[4:8]) != "ftyp" {
 		t.Fatalf("missing ftyp MP4 header, len=%d", len(res.Data))

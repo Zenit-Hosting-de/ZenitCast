@@ -145,9 +145,9 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		return ReelResult{}, err
 	}
 
-	durations := []float64{2.6, 3.0, 2.8, 2.2}
+	durations := []float64{3.0, 3.8, 3.6, 2.6}
 	if len(scenes) == 3 {
-		durations = []float64{2.8, 3.6, 2.4}
+		durations = []float64{3.4, 5.2, 3.0}
 	}
 
 	fadeFrames := max(1, int(math.Round(reelFadeSecs*reelFPS)))
@@ -222,6 +222,14 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		return ReelResult{}, fmt.Errorf("card: start ffmpeg reel encoder: %w", err)
 	}
 
+	theme = theme.withDefaults(DefaultZenitTheme())
+	p := resolvePalette(theme)
+	accent := p.accentText
+	if spec.Template == TemplateStatus {
+		accent = EnsureContrast(statusAccentColor(spec.StatusKind, p), p.surface, 4.5)
+	}
+	m := reelLayoutMetrics()
+
 	frameBuf := make([]byte, reelWidth*reelHeight*4)
 	var writeErr error
 	for i := 0; i < len(scenes) && writeErr == nil; i++ {
@@ -236,7 +244,10 @@ func RenderReel(ctx context.Context, spec Spec, theme Theme) (ReelResult, error)
 		hold := max(1, durFrames[i]-leadFade-trailFade)
 		pix := scenes[i].Pix
 		for f := 0; f < hold; f++ {
-			if _, err := stdin.Write(pix); err != nil {
+			copy(frameBuf, pix)
+			frac := float64(f+1) / float64(hold)
+			drawReelProgressBarSmooth(&image.RGBA{Pix: frameBuf, Stride: reelWidth * 4, Rect: image.Rect(0, 0, reelWidth, reelHeight)}, m, p, accent, i, len(scenes), frac)
+			if _, err := stdin.Write(frameBuf); err != nil {
 				writeErr = err
 				break
 			}
@@ -415,8 +426,17 @@ func newReelCanvas(p palette, accent color.RGBA, bgImg image.Image) *image.RGBA 
 }
 
 func drawReelProgressBar(dst *image.RGBA, m layoutMetrics, p palette, accent color.RGBA, activeIdx, total int) {
+	drawReelProgressBarSmooth(dst, m, p, accent, activeIdx, total, 1.0)
+}
+
+func drawReelProgressBarSmooth(dst *image.RGBA, m layoutMetrics, p palette, accent color.RGBA, activeIdx, total int, activeFrac float64) {
 	if total <= 0 {
 		return
+	}
+	if activeFrac < 0 {
+		activeFrac = 0
+	} else if activeFrac > 1 {
+		activeFrac = 1
 	}
 	gap := 12
 	segW := (m.contentW - (total-1)*gap) / total
@@ -424,11 +444,13 @@ func drawReelProgressBar(dst *image.RGBA, m layoutMetrics, p palette, accent col
 	for i := 0; i < total; i++ {
 		x0 := m.contentX + i*(segW+gap)
 		x1 := x0 + segW
-		col := p.hairline
-		if i <= activeIdx {
-			col = accent
+		fillRoundedRect(dst, image.Rect(x0, reelProgressY, x1, reelProgressY+barH), 2, p.hairline, 1.0)
+		if i < activeIdx {
+			fillRoundedRect(dst, image.Rect(x0, reelProgressY, x1, reelProgressY+barH), 2, accent, 1.0)
+		} else if i == activeIdx && activeFrac > 0 {
+			fw := max(4, int(math.Round(float64(segW)*activeFrac)))
+			fillRoundedRect(dst, image.Rect(x0, reelProgressY, x0+fw, reelProgressY+barH), 2, accent, 1.0)
 		}
-		fillRoundedRect(dst, image.Rect(x0, reelProgressY, x1, reelProgressY+barH), 2, col, 1.0)
 	}
 }
 
