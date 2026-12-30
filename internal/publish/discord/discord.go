@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime/multipart"
@@ -370,6 +371,20 @@ func webhookSecrets(u *url.URL, raw string) []string {
 	return secrets
 }
 
+func classifyGlobalBotTokenError(ctx context.Context, err error) error {
+	var pe *publish.Error
+	if errors.As(err, &pe) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return publish.Transient(publish.CodeNetwork, "Der globale Discord-Bot-Token konnte nicht geladen werden.", ctxErr)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return publish.Transient(publish.CodeNetwork, "Der globale Discord-Bot-Token konnte nicht geladen werden.", err)
+	}
+	return publish.Transient(publish.CodeServer, "Der globale Discord-Bot-Token konnte nicht geladen werden.", nil)
+}
+
 func (c *Connector) resolveBot(ctx context.Context, acc publish.Account) (token string, st Settings, isBot bool, err error) {
 	var creds Credentials
 	if err := acc.DecodeCredentials(&creds); err != nil {
@@ -387,7 +402,7 @@ func (c *Connector) resolveBot(ctx context.Context, acc publish.Account) (token 
 		}
 		resolved, rerr := c.globalBotToken(ctx)
 		if rerr != nil {
-			return "", st, true, rerr
+			return "", st, true, classifyGlobalBotTokenError(ctx, rerr)
 		}
 		token = strings.TrimSpace(resolved)
 	} else {
@@ -395,7 +410,7 @@ func (c *Connector) resolveBot(ctx context.Context, acc publish.Account) (token 
 		if token == "" && c.globalBotToken != nil {
 			resolved, rerr := c.globalBotToken(ctx)
 			if rerr != nil {
-				return "", st, true, rerr
+				return "", st, true, classifyGlobalBotTokenError(ctx, rerr)
 			}
 			token = strings.TrimSpace(resolved)
 		}
@@ -508,7 +523,8 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben.", nil)
 	}
 
-	msgChannelID := strings.TrimSpace(msg.ChannelID)
+	rawMsgChannelID := strings.TrimSpace(msg.ChannelID)
+	msgChannelID := rawMsgChannelID
 	if msgChannelID == "" {
 		msgChannelID = channelID
 	}
@@ -525,7 +541,11 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 	}
 	c.addAutoReactions(ctx, client, msgChannelID, msgID, opt.AutoReactions)
 
-	res := publish.PublishResult{ExternalID: msgID}
+	externalID := msgID
+	if channelType == ChannelTypeForum && rawMsgChannelID != "" && rawMsgChannelID != msgID {
+		externalID = rawMsgChannelID + ":" + msgID
+	}
+	res := publish.PublishResult{ExternalID: externalID}
 	if validateSnowflake(guildID) == nil && validateSnowflake(msgChannelID) == nil && validateSnowflake(msgID) == nil {
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, guildID, msgChannelID, msgID)
 	}

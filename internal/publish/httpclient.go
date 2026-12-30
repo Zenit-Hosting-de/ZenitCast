@@ -311,36 +311,40 @@ func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
 	now := h.now()
 	d := func() time.Duration {
 		if v := strings.TrimSpace(hdr.Get("Retry-After")); v != "" {
-			if d, ok := parseSeconds(v); ok {
+			if d, ok := parseSeconds(v); ok && d > 0 {
 				return d
 			}
 			if t, err := http.ParseTime(v); err == nil {
-				return clampPositive(t.Sub(now))
+				if d := clampPositive(t.Sub(now)); d > 0 {
+					return d
+				}
 			}
 		}
-		if d, ok := parseSeconds(hdr.Get("X-RateLimit-Reset-After")); ok {
+		if d, ok := parseSeconds(hdr.Get("X-RateLimit-Reset-After")); ok && d > 0 {
 			return d
 		}
-		if d, ok := parseReset(hdr.Get("RateLimit-Reset"), now); ok {
+		if d, ok := parseReset(hdr.Get("RateLimit-Reset"), now); ok && d > 0 {
 			return d
 		}
-		if d, ok := parseRateLimitField(hdr.Get("RateLimit")); ok {
+		if d, ok := parseRateLimitField(hdr.Get("RateLimit")); ok && d > 0 {
 			return d
 		}
 		if v := strings.TrimSpace(hdr.Get("X-RateLimit-Reset")); v != "" {
 			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-				return clampPositive(t.Sub(now))
+				if d := clampPositive(t.Sub(now)); d > 0 {
+					return d
+				}
 			}
-			if d, ok := parseReset(v, now); ok {
+			if d, ok := parseReset(v, now); ok && d > 0 {
 				return d
 			}
 		}
 		if strings.TrimSpace(hdr.Get("X-User-Limit-24hour-Remaining")) == "0" {
-			if d, ok := parseReset(hdr.Get("X-User-Limit-24hour-Reset"), now); ok {
+			if d, ok := parseReset(hdr.Get("X-User-Limit-24hour-Reset"), now); ok && d > 0 {
 				return d
 			}
 		}
-		if d, ok := parseReset(hdr.Get("X-Rate-Limit-Reset"), now); ok {
+		if d, ok := parseReset(hdr.Get("X-Rate-Limit-Reset"), now); ok && d > 0 {
 			return d
 		}
 		var b struct {

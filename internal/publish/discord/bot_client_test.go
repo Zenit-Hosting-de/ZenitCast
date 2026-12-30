@@ -480,8 +480,8 @@ func TestBotClient_RateLimitRespectsContextCancel(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}, "bot-token-cancel")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, cancel)
 	_, err := c.GetCurrentUser(ctx)
 	if err == nil {
 		t.Fatal("expected cancellation error")
@@ -489,6 +489,156 @@ func TestBotClient_RateLimitRespectsContextCancel(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeNetwork {
 		t.Fatalf("expected CodeNetwork on cancelled retry wait, got %q (%v)", publish.ErrorCode(err), err)
 	}
+}
+
+func TestBotClient_RateLimitHardening(t *testing.T) {
+	t.Run("429 without Retry-After returns CodeRateLimit in 1 call without busy loop", func(t *testing.T) {
+		var calls atomic.Int32
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"You are being rate limited."}`))
+		}, "bot-token-no-ra")
+
+		_, err := c.GetCurrentUser(context.Background())
+		if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+			t.Fatalf("got err=%v (code=%s transient=%v), want transient CodeRateLimit",
+				err, publish.ErrorCode(err), publish.IsTransient(err))
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected exactly 1 call (no busy loop), got %d", calls.Load())
+		}
+	})
+
+	t.Run("429 with Retry-After 0 alone does not busy-loop", func(t *testing.T) {
+		var calls atomic.Int32
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}, "bot-token-ra-zero")
+
+		_, err := c.GetCurrentUser(context.Background())
+		if publish.ErrorCode(err) != publish.CodeRateLimit || calls.Load() != 1 {
+			t.Fatalf("got err=%v calls=%d, want CodeRateLimit with 1 call", err, calls.Load())
+		}
+	})
+
+	t.Run("429 with Retry-After 0 falls back to X-RateLimit-Reset-After or JSON retry_after", func(t *testing.T) {
+		var calls atomic.Int32
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.Header().Set("X-RateLimit-Reset-After", "0.01")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"rate limited","retry_after":0.01}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(BotUser{ID: "1", Username: "ok"})
+		}, "bot-token-ra-zero-fallback")
+
+		if _, err := c.GetCurrentUser(context.Background()); err != nil {
+			t.Fatalf("expected retry after sub-second fallback, got %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected 2 calls, got %d", calls.Load())
+		}
+	})
+
+	t.Run("429 with deadline shorter than Retry-After preserves CodeRateLimit immediately", func(t *testing.T) {
+		var calls atomic.Int32
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"rate limited","retry_after":5}`))
+		}, "bot-token-deadline")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := c.GetCurrentUser(ctx)
+		elapsed := time.Since(start)
+		if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+			t.Fatalf("got err=%v (code=%s transient=%v), want transient CodeRateLimit",
+				err, publish.ErrorCode(err), publish.IsTransient(err))
+		}
+		if d, ok := publish.RetryAfter(err); !ok || d != 5*time.Second {
+			t.Fatalf("RetryAfter = (%v, %v), want (5s, true)", d, ok)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected 1 call, got %d", calls.Load())
+		}
+		if elapsed > 150*time.Millisecond {
+			t.Fatalf("expected immediate return without waiting for deadline, took %v", elapsed)
+		}
+	})
+
+	t.Run("429 global rate limit header or JSON body skips inline retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			header string
+			body   string
+		}{
+			{"X-RateLimit-Global header", "true", `{"message":"global","retry_after":0.01}`},
+			{"JSON global true", "", `{"message":"global","retry_after":0.01,"global":true}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					if tc.header != "" {
+						w.Header().Set("X-RateLimit-Global", tc.header)
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(tc.body))
+				}, "bot-token-global-rl")
+
+				_, err := c.GetCurrentUser(context.Background())
+				if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+					t.Fatalf("got err=%v, want transient CodeRateLimit", err)
+				}
+				if calls.Load() != 1 {
+					t.Fatalf("global 429 must not retry inline, got %d calls", calls.Load())
+				}
+				if d, ok := publish.RetryAfter(err); !ok || d != 10*time.Millisecond {
+					t.Fatalf("RetryAfter = (%v, %v), want (10ms, true)", d, ok)
+				}
+			})
+		}
+	})
+
+	t.Run("Discord 10003 Unknown Channel and 403 50001/50013 classification", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			status     int
+			body       string
+			wantCode   string
+			wantStatus int
+		}{
+			{"10003 Unknown Channel", http.StatusNotFound, `{"message":"Unknown Channel","code":10003}`, publish.CodeNotFound, http.StatusNotFound},
+			{"50001 Missing Access", http.StatusForbidden, `{"message":"Missing Access","code":50001}`, publish.CodeAuth, http.StatusForbidden},
+			{"50013 Missing Permissions", http.StatusForbidden, `{"message":"Missing Permissions","code":50013}`, publish.CodeAuth, http.StatusForbidden},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}, "bot-token-err-class")
+
+				_, err := c.GetMessage(context.Background(), "123456789012345678", "987654321098765432")
+				var pe *publish.Error
+				if !errors.As(err, &pe) || pe.Code != tc.wantCode || pe.Status != tc.wantStatus || publish.IsTransient(err) {
+					t.Fatalf("got err=%+v, want permanent code=%s status=%d", err, tc.wantCode, tc.wantStatus)
+				}
+			})
+		}
+	})
 }
 
 func TestDMChannelAndSendDirectMessage(t *testing.T) {

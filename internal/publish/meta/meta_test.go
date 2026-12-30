@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -584,10 +585,10 @@ func TestFetchMetricsInstagram(t *testing.T) {
 	f, srv := newFake(t)
 	f.on("GET /901", jsonReply(`{"id":"901","like_count":40,"comments_count":5}`))
 	f.on("GET /901/insights", func(w http.ResponseWriter, r *http.Request) {
-		if r.Form.Get("metric") != "views,reach,shares" {
+		if r.Form.Get("metric") != "views,reach,shares,saved" {
 			t.Errorf("metric %q", r.Form.Get("metric"))
 		}
-		jsonReply(`{"data":[{"name":"views","values":[{"value":900}]},{"name":"reach","total_value":{"value":700}},{"name":"shares","values":[{"value":6}]}]}`)(w, r)
+		jsonReply(`{"data":[{"name":"views","values":[{"value":900}]},{"name":"reach","total_value":{"value":700}},{"name":"shares","values":[{"value":6}]},{"name":"saved","values":[{"value":14}]}]}`)(w, r)
 	})
 	m, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
 	if err != nil {
@@ -595,6 +596,16 @@ func TestFetchMetricsInstagram(t *testing.T) {
 	}
 	if *m.Likes != 40 || *m.Comments != 5 || *m.Impressions != 900 || *m.Reach != 700 || *m.Shares != 6 {
 		t.Fatalf("metrics %+v", m)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(m.Raw, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	if raw["saved"] != 14.0 {
+		t.Fatalf("raw[saved] = %v, want 14 (raw=%s)", raw["saved"], m.Raw)
+	}
+	if f.count() != 2 {
+		t.Fatalf("expected 2 requests on happy path, got %d", f.count())
 	}
 }
 
@@ -775,4 +786,321 @@ func TestFetchMetricsInsightsDoesNotSwallow401(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeAuth {
 		t.Fatalf("instagram insights 102/401: got %v, want CodeAuth", err)
 	}
+}
+
+func TestFetchMetricsInstagramSavedVariantsAndFallback(t *testing.T) {
+	t.Run("saved via total_value and zero saved included, negative omitted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			insights  string
+			wantSaved *float64
+		}{
+			{
+				name:      "total_value positive",
+				insights:  `{"data":[{"name":"views","values":[{"value":100}]},{"name":"saved","total_value":{"value":23}}]}`,
+				wantSaved: func() *float64 { v := 23.0; return &v }(),
+			},
+			{
+				name:      "values zero",
+				insights:  `{"data":[{"name":"views","values":[{"value":100}]},{"name":"saved","values":[{"value":0}]}]}`,
+				wantSaved: func() *float64 { v := 0.0; return &v }(),
+			},
+			{
+				name:      "negative saved omitted",
+				insights:  `{"data":[{"name":"views","values":[{"value":100}]},{"name":"saved","values":[{"value":-3}]}]}`,
+				wantSaved: nil,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, srv := newFake(t)
+				f.on("GET /901", jsonReply(`{"id":"901","like_count":10,"comments_count":2}`))
+				f.on("GET /901/insights", jsonReply(tc.insights))
+				m, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var raw map[string]any
+				if err := json.Unmarshal(m.Raw, &raw); err != nil {
+					t.Fatalf("unmarshal raw: %v", err)
+				}
+				got, exists := raw["saved"]
+				if tc.wantSaved == nil {
+					if exists {
+						t.Fatalf("expected raw[saved] omitted, got %v", got)
+					}
+				} else if !exists || got != *tc.wantSaved {
+					t.Fatalf("raw[saved] = (%v, %v), want %v", got, exists, *tc.wantSaved)
+				}
+			})
+		}
+	})
+
+	t.Run("HTTP 400 rejecting saved retries batch without saved", func(t *testing.T) {
+		f, srv := newFake(t)
+		var mu sync.Mutex
+		var requested []string
+		f.on("GET /901", jsonReply(`{"id":"901","like_count":15,"comments_count":3}`))
+		f.on("GET /901/insights", func(w http.ResponseWriter, r *http.Request) {
+			metric := r.Form.Get("metric")
+			mu.Lock()
+			requested = append(requested, metric)
+			mu.Unlock()
+			if strings.Contains(metric, "saved") {
+				graphErr(400, `{"error":{"message":"(#100) The metric saved is not supported for this media type","code":100}}`, nil)(w, r)
+				return
+			}
+			jsonReply(`{"data":[{"name":"views","values":[{"value":500}]},{"name":"reach","total_value":{"value":420}},{"name":"shares","values":[{"value":8}]}]}`)(w, r)
+		})
+		m, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *m.Impressions != 500 || *m.Reach != 420 || *m.Shares != 8 {
+			t.Fatalf("metrics = %+v", m)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(m.Raw, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := raw["saved"]; exists {
+			t.Fatalf("raw[saved] must be omitted when rejected, got %s", m.Raw)
+		}
+		mu.Lock()
+		gotReqs := append([]string(nil), requested...)
+		mu.Unlock()
+		if len(gotReqs) != 2 || gotReqs[0] != "views,reach,shares,saved" || gotReqs[1] != "views,reach,shares" {
+			t.Fatalf("requests = %v, want [views,reach,shares,saved views,reach,shares]", gotReqs)
+		}
+	})
+
+	t.Run("batch still rejected falls back to per-metric fetch", func(t *testing.T) {
+		f, srv := newFake(t)
+		f.on("GET /901", jsonReply(`{"id":"901","like_count":7}`))
+		f.on("GET /901/insights", func(w http.ResponseWriter, r *http.Request) {
+			metric := r.Form.Get("metric")
+			if strings.Contains(metric, ",") || metric == "shares" || metric == "saved" {
+				graphErr(400, `{"error":{"message":"(#100) Unsupported metric","code":100}}`, nil)(w, r)
+				return
+			}
+			switch metric {
+			case "views":
+				jsonReply(`{"data":[{"name":"views","values":[{"value":333}]}]}`)(w, r)
+			case "reach":
+				jsonReply(`{"data":[{"name":"reach","total_value":{"value":222}}]}`)(w, r)
+			default:
+				graphErr(400, `{"error":{"message":"bad","code":100}}`, nil)(w, r)
+			}
+		})
+		m, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Impressions == nil || *m.Impressions != 333 || m.Reach == nil || *m.Reach != 222 || m.Shares != nil {
+			t.Fatalf("metrics = %+v", m)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(m.Raw, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := raw["saved"]; exists {
+			t.Fatalf("raw[saved] must be omitted, got %s", m.Raw)
+		}
+	})
+
+	t.Run("fallback propagates 429 and 401 without swallowing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			failOn   string
+			status   int
+			hdr      map[string]string
+			body     string
+			wantCode string
+		}{
+			{
+				name:     "429 on retry without saved",
+				failOn:   "views,reach,shares",
+				status:   429,
+				hdr:      map[string]string{"Retry-After": "9"},
+				body:     `{"error":{"message":"Too many calls","code":4}}`,
+				wantCode: publish.CodeRateLimit,
+			},
+			{
+				name:     "401 on retry without saved",
+				failOn:   "views,reach,shares",
+				status:   400,
+				body:     `{"error":{"message":"Invalid OAuth token","code":190}}`,
+				wantCode: publish.CodeAuth,
+			},
+			{
+				name:     "429 during per-metric fallback",
+				failOn:   "reach",
+				status:   429,
+				hdr:      map[string]string{"Retry-After": "5"},
+				body:     `{"error":{"message":"Rate limit","code":17}}`,
+				wantCode: publish.CodeRateLimit,
+			},
+			{
+				name:     "401 during per-metric fallback",
+				failOn:   "reach",
+				status:   400,
+				body:     `{"error":{"message":"Session expired","code":102}}`,
+				wantCode: publish.CodeAuth,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, srv := newFake(t)
+				var calls atomic.Int32
+				f.on("GET /901", jsonReply(`{"id":"901","like_count":1}`))
+				f.on("GET /901/insights", func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					metric := r.Form.Get("metric")
+					if metric == tc.failOn {
+						graphErr(tc.status, tc.body, tc.hdr)(w, r)
+						return
+					}
+					if strings.Contains(metric, ",") {
+						graphErr(400, `{"error":{"message":"Unsupported metric","code":100}}`, nil)(w, r)
+						return
+					}
+					jsonReply(`{"data":[{"name":"`+metric+`","values":[{"value":1}]}]}`)(w, r)
+				})
+				_, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+				if publish.ErrorCode(err) != tc.wantCode {
+					t.Fatalf("got err=%v (code=%s), want %s", err, publish.ErrorCode(err), tc.wantCode)
+				}
+				if tc.failOn == "reach" && calls.Load() != 4 {
+					t.Fatalf("expected immediate abort after 4 insights calls (batch, without-saved, views, reach), got %d", calls.Load())
+				}
+			})
+		}
+	})
+}
+
+func TestGraphErrorMappingAndUsageRetryAfterZero(t *testing.T) {
+	t.Run("rate limit graph codes 4, 17, 32, 613", func(t *testing.T) {
+		for _, code := range []string{"4", "17", "32", "613"} {
+			t.Run("code_"+code, func(t *testing.T) {
+				f, srv := newFake(t)
+				f.on("POST /"+pageID+"/feed", graphErr(400, `{"error":{"message":"Rate limit reached","code":`+code+`}}`, nil))
+				_, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "hi"}, "")
+				if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+					t.Fatalf("code %s: got %v (code=%s transient=%v)", code, err, publish.ErrorCode(err), publish.IsTransient(err))
+				}
+			})
+		}
+	})
+
+	t.Run("code 803 and code 100 does not exist map to CodeNotFound", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			body     string
+			wantCode string
+		}{
+			{"code 803 alias missing", `{"error":{"message":"(#803) Some of the aliases you requested do not exist","code":803}}`, publish.CodeNotFound},
+			{"code 100 subcode 0 does not exist", `{"error":{"message":"Unsupported get request. Object with ID '999' DOES NOT EXIST","code":100,"error_subcode":0}}`, publish.CodeNotFound},
+			{"code 100 non-zero subcode stays rejected", `{"error":{"message":"Metric does not exist","code":100,"error_subcode":999}}`, publish.CodeRejected},
+			{"code 100 other message stays rejected", `{"error":{"message":"Invalid parameter","code":100}}`, publish.CodeRejected},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f, srv := newFake(t)
+				f.on("GET /1111_2222", graphErr(400, tc.body, nil))
+				_, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+				if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) {
+					t.Fatalf("got err=%v (code=%s transient=%v), want permanent %s",
+						err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode)
+				}
+			})
+		}
+	})
+
+	t.Run("code 190, 102 and whitespace token return CodeAuth", func(t *testing.T) {
+		for _, code := range []string{"190", "102"} {
+			f, srv := newFake(t)
+			f.on("GET /"+pageID, graphErr(400, `{"error":{"message":"Invalid token","code":`+code+`}}`, nil))
+			_, err := newConn(srv).TestConnection(context.Background(), account(Settings{}))
+			if publish.ErrorCode(err) != publish.CodeAuth || publish.IsTransient(err) {
+				t.Fatalf("code %s: got %v, want permanent CodeAuth", code, err)
+			}
+		}
+
+		f, srv := newFake(t)
+		wsAcc := account(Settings{})
+		wsAcc.Credentials = json.RawMessage(`{"pageAccessToken":"   \t\n  "}`)
+		_, err := newConn(srv).FetchMetrics(context.Background(), wsAcc, "1111_2222")
+		if publish.ErrorCode(err) != publish.CodeAuth || publish.IsTransient(err) || f.count() != 0 {
+			t.Fatalf("whitespace token: err=%v calls=%d, want permanent CodeAuth with 0 calls", err, f.count())
+		}
+	})
+
+	t.Run("setUsageRetryAfter overrides empty, whitespace, or 0 Retry-After", func(t *testing.T) {
+		for _, ra := range []string{"", "   ", "0", " 0 "} {
+			f, srv := newFake(t)
+			hdr := map[string]string{
+				"X-Page-Usage": `{"estimated_time_to_regain_access": 4}`,
+			}
+			if ra != "" {
+				hdr["Retry-After"] = ra
+			}
+			f.on("POST /"+pageID+"/feed", graphErr(400, `{"error":{"message":"Page limit","code":32}}`, hdr))
+			_, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "hi"}, "")
+			if publish.ErrorCode(err) != publish.CodeRateLimit {
+				t.Fatalf("ra=%q: got %v", ra, err)
+			}
+			if d, ok := publish.RetryAfter(err); !ok || d != 4*time.Minute {
+				t.Fatalf("ra=%q: RetryAfter=(%v, %v), want 4m", ra, d, ok)
+			}
+		}
+	})
+}
+
+func TestFetchMetricsRoutingTrimAndClientError(t *testing.T) {
+	t.Run("trims externalID and routes plain numeric page ID to pageMetrics", func(t *testing.T) {
+		f, srv := newFake(t)
+		f.on("GET /555666", func(w http.ResponseWriter, r *http.Request) {
+			if !strings.Contains(r.Form.Get("fields"), "reactions.summary(total_count)") {
+				t.Errorf("expected page fields, got %q", r.Form.Get("fields"))
+			}
+			jsonReply(`{"id":"555666","reactions":{"summary":{"total_count":9}},"comments":{"summary":{"total_count":2}}}`)(w, r)
+		})
+		f.on("GET /555666/insights", jsonReply(`{"data":[{"name":"post_media_view","values":[{"value":120}]}]}`))
+		m, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{Target: TargetPage}), "  555666  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Likes == nil || *m.Likes != 9 || m.Impressions == nil || *m.Impressions != 120 {
+			t.Fatalf("metrics = %+v", m)
+		}
+	})
+
+	t.Run("session propagates c.client error without secret leak", func(t *testing.T) {
+		f, srv := newFake(t)
+		c := newConn(srv, func(o *Options) {
+			o.Client = func(context.Context) (ClientConfig, error) {
+				return ClientConfig{}, errors.New("vault failure raw-secret-xyz")
+			}
+		})
+		_, err := c.FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+		if err == nil || publish.ErrorCode(err) != publish.CodeServer || !publish.IsTransient(err) {
+			t.Fatalf("got err=%v (code=%s transient=%v), want transient CodeServer",
+				err, publish.ErrorCode(err), publish.IsTransient(err))
+		}
+		if strings.Contains(err.Error(), "raw-secret-xyz") {
+			t.Fatalf("raw client error leaked: %v", err)
+		}
+		if f.count() != 0 {
+			t.Fatalf("expected 0 HTTP calls when client config fails, got %d", f.count())
+		}
+	})
+
+	t.Run("New clones metric slices so caller mutation has no effect", func(t *testing.T) {
+		igMet := []string{"views", "saved"}
+		pageMet := []string{"post_media_view"}
+		c := New(Options{InstagramMetrics: igMet, PageMetrics: pageMet})
+		igMet[0] = "mutated"
+		pageMet[0] = "mutated"
+		if c.igMet[0] != "views" || c.pageMet[0] != "post_media_view" {
+			t.Fatalf("slices were not cloned: ig=%v page=%v", c.igMet, c.pageMet)
+		}
+	})
 }

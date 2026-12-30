@@ -396,3 +396,41 @@ func TestFetchMetricsBotForumUsesThreadChannel(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchMetricsBotCorruptExternalIDReturnsNotFound(t *testing.T) {
+	const channelID = "123456789012345678"
+	cases := []struct {
+		name       string
+		settings   Settings
+		externalID string
+	}{
+		{"text non-numeric", Settings{ChannelID: channelID, ChannelType: ChannelTypeText}, "not-a-snowflake"},
+		{"text path traversal", Settings{ChannelID: channelID, ChannelType: ChannelTypeText}, "../users/@me"},
+		{"text composite", Settings{ChannelID: channelID, ChannelType: ChannelTypeText}, "111:222"},
+		{"forum invalid single snowflake", Settings{ChannelID: channelID, ChannelType: ChannelTypeForum}, "bad-thread"},
+		{"forum invalid thread snowflake", Settings{ChannelID: channelID, ChannelType: ChannelTypeForum}, "bad:333333333333333333"},
+		{"forum invalid message snowflake", Settings{ChannelID: channelID, ChannelType: ChannelTypeForum}, "222222222222222222:bad"},
+		{"forum extra colon", Settings{ChannelID: channelID, ChannelType: ChannelTypeForum}, "111:222:333"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			conn, acc, _ := setupBotMetrics(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}, tc.settings)
+
+			m, err := conn.FetchMetrics(context.Background(), acc, tc.externalID)
+			if m != nil {
+				t.Fatalf("expected nil metrics, got %+v", m)
+			}
+			if publish.ErrorCode(err) != publish.CodeNotFound || publish.IsTransient(err) {
+				t.Fatalf("externalID=%q: got err=%v (code=%s transient=%v), want permanent CodeNotFound",
+					tc.externalID, err, publish.ErrorCode(err), publish.IsTransient(err))
+			}
+			if calls.Load() != 0 {
+				t.Fatalf("expected 0 HTTP calls for corrupt externalID %q, got %d", tc.externalID, calls.Load())
+			}
+		})
+	}
+}
