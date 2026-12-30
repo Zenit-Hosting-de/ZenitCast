@@ -101,6 +101,20 @@ func (f *fakeInsightsService) Export(_ context.Context, format string, windowDay
 	return f.exportData, f.exportCT, f.exportFilename, f.err
 }
 
+type fakeInsightsSyncer struct {
+	mu     sync.Mutex
+	result domain.InsightsSyncResult
+	err    error
+	calls  int
+}
+
+func (f *fakeInsightsSyncer) SyncNow(context.Context) (domain.InsightsSyncResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.result, f.err
+}
+
 type fakeAutopilotService struct {
 	mu          sync.Mutex
 	status      domain.AutopilotStatus
@@ -181,6 +195,7 @@ func TestStorageInsightsAutopilotUnavailable503(t *testing.T) {
 		{"GET", "/api/insights/breakdown", ""},
 		{"GET", "/api/insights/recommendations", ""},
 		{"GET", "/api/insights/export", ""},
+		{"POST", "/api/insights/sync", ""},
 		{"GET", "/api/autopilot/status", ""},
 		{"POST", "/api/autopilot/run", `{}`},
 		{"GET", "/api/autopilot/runs", ""},
@@ -216,9 +231,13 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		run:    domain.AutopilotRun{ID: uuid.New(), Status: domain.AutopilotRunCompleted, Trigger: domain.AutopilotTriggerManual},
 		runs:   []domain.AutopilotRun{},
 	}
+	syncer := &fakeInsightsSyncer{
+		result: domain.InsightsSyncResult{Checked: 3, Stored: 2, Skipped: 1, SyncedAt: time.Now().UTC()},
+	}
 	s := newTestInsightsServer(storage, insights, ap, &memAuditInserter{})
+	s.opts.InsightsSyncer = syncer
 
-	// Unauthenticated -> 401 for all 8 endpoints.
+	// Unauthenticated -> 401 for all 13 storage, insights and autopilot endpoints.
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/api/media/storage/status"},
 		{"POST", "/api/media/storage/test"},
@@ -229,6 +248,7 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		{"GET", "/api/insights/breakdown"},
 		{"GET", "/api/insights/recommendations"},
 		{"GET", "/api/insights/export"},
+		{"POST", "/api/insights/sync"},
 		{"GET", "/api/autopilot/status"},
 		{"POST", "/api/autopilot/run"},
 		{"GET", "/api/autopilot/runs"},
@@ -258,8 +278,9 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		}
 	}
 
-	// REVIEWER gets 403 on autopilot run and admin storage endpoints.
+	// REVIEWER gets 403 on insights sync, autopilot run and admin storage endpoints.
 	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/api/insights/sync", ""},
 		{"POST", "/api/autopilot/run", `{}`},
 		{"POST", "/api/media/storage/test", ""},
 		{"PUT", "/api/media/storage/credentials", `{"accessKeyId":"AK","secretAccessKey":"SK"}`},
@@ -276,8 +297,13 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		}
 	}
 
-	// EDITOR can run autopilot, but gets 403 on admin storage endpoints.
+	// EDITOR can trigger insights sync and run autopilot, but gets 403 on admin storage endpoints.
 	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("editor POST /api/insights/sync = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/autopilot/run", strings.NewReader(`{}`), domain.RoleEditor))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("editor POST /api/autopilot/run = %d %s, want 200", rec.Code, rec.Body.String())
@@ -298,7 +324,12 @@ func TestStorageInsightsAutopilotRBAC(t *testing.T) {
 		}
 	}
 
-	// ADMIN can test storage.
+	// ADMIN can trigger insights sync and test storage.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin POST /api/insights/sync = %d %s, want 200", rec.Code, rec.Body.String())
+	}
 	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/storage/test", nil, domain.RoleAdmin))
 	if rec.Code != http.StatusOK {
@@ -492,6 +523,7 @@ func TestPostInsightsEndpoint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("default insights = %d %s, want 200", rec.Code, rec.Body.String())
 	}
+	assertInsightsHeaders(t, rec)
 	if insights.lastDays != 60 || insights.lastLimit != 15 || insights.lastPlatform != "" {
 		t.Fatalf("default params = (%d, %q, %d), want (60, \"\", 15)", insights.lastDays, insights.lastPlatform, insights.lastLimit)
 	}
@@ -506,7 +538,14 @@ func TestPostInsightsEndpoint(t *testing.T) {
 		t.Fatalf("clamped params = (%d, %q, %d), want (365, \"bluesky\", 100)", insights.lastDays, insights.lastPlatform, insights.lastLimit)
 	}
 
-	// Invalid query params -> 422.
+	// Valid platform characters (digits, underscore, hyphen).
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/posts?platform=meta_ig-1", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK || insights.lastPlatform != "meta_ig-1" {
+		t.Fatalf("valid platform meta_ig-1 = %d platform=%q, want 200/meta_ig-1", rec.Code, insights.lastPlatform)
+	}
+
+	// Invalid query params -> 422 (including platform allowlist).
 	for _, query := range []string{
 		"?days=0",
 		"?days=-5",
@@ -515,6 +554,12 @@ func TestPostInsightsEndpoint(t *testing.T) {
 		"?limit=-1",
 		"?limit=xyz",
 		"?platform=" + strings.Repeat("p", maxPlatformParamLen+1),
+		"?platform=../evil",
+		"?platform=foo%20bar",
+		"?platform=foo;bar",
+		"?platform=foo%3Bbar",
+		"?platform=foo/bar",
+		"?platform=meta.ig",
 	} {
 		r := httptest.NewRecorder()
 		s.mux.ServeHTTP(r, reqWithRole("GET", "/api/insights/posts"+query, nil, domain.RoleReviewer))
@@ -569,76 +614,84 @@ func TestInsightsOverviewBreakdownRecommendationsExportEndpoints(t *testing.T) {
 	}
 	s := newTestInsightsServer(nil, insights, nil, nil)
 
-	// Overview happy path + query forwarding.
+	// Overview happy path + query forwarding + security headers.
 	rec := httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/overview?days=30&platform=%20Meta%20", nil, domain.RoleReviewer))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overview = %d %s, want 200", rec.Code, rec.Body.String())
 	}
+	assertInsightsHeaders(t, rec)
 	if insights.lastDays != 30 || insights.lastPlatform != "meta" {
 		t.Fatalf("overview params = (%d, %q), want (30, meta)", insights.lastDays, insights.lastPlatform)
 	}
 
-	// Breakdown happy path.
+	// Breakdown happy path + security headers.
 	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/breakdown?days=90", nil, domain.RoleEditor))
 	if rec.Code != http.StatusOK || insights.lastDays != 90 || insights.lastPlatform != "" {
 		t.Fatalf("breakdown = %d days=%d platform=%q", rec.Code, insights.lastDays, insights.lastPlatform)
 	}
+	assertInsightsHeaders(t, rec)
 
-	// Recommendations happy path.
+	// Recommendations happy path + security headers.
 	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/recommendations?days=14&platform=discord", nil, domain.RoleAdmin))
 	if rec.Code != http.StatusOK || insights.lastDays != 14 || insights.lastPlatform != "discord" {
 		t.Fatalf("recommendations = %d days=%d platform=%q", rec.Code, insights.lastDays, insights.lastPlatform)
 	}
+	assertInsightsHeaders(t, rec)
 
-	// Export CSV default + security headers.
+	// Export CSV default + strict Content-Type (ignores untrusted service contentType) + security headers.
+	insights.exportCT = "text/html; charset=utf-8"
 	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?days=30&format=csv", nil, domain.RoleReviewer))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export csv = %d %s, want 200", rec.Code, rec.Body.String())
 	}
+	assertInsightsHeaders(t, rec)
 	if insights.lastFormat != "csv" || insights.lastDays != 30 {
 		t.Fatalf("export params = (%q, %d), want (csv, 30)", insights.lastFormat, insights.lastDays)
 	}
 	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="insights-30d.csv"` {
 		t.Fatalf("Content-Disposition = %q, want attachment; filename=\"insights-30d.csv\"", got)
 	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
-	}
 	if got := rec.Header().Get("Content-Type"); got != "text/csv; charset=utf-8" {
 		t.Fatalf("Content-Type = %q, want text/csv; charset=utf-8", got)
 	}
 
-	// Export JSON.
+	// Export JSON + strict Content-Type (ignores untrusted service contentType) + security headers.
 	insights.exportData = []byte(`{"posts":[]}`)
-	insights.exportCT = "application/json; charset=utf-8"
+	insights.exportCT = "text/html; charset=utf-8"
 	rec = httptest.NewRecorder()
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?days=90&format=json&platform=meta", nil, domain.RoleReviewer))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export json = %d %s, want 200", rec.Code, rec.Body.String())
 	}
+	assertInsightsHeaders(t, rec)
 	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="insights-90d.json"` {
 		t.Fatalf("Content-Disposition = %q, want attachment; filename=\"insights-90d.json\"", got)
 	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/json; charset=utf-8", got)
 	}
 
-	// Validation errors -> 422 across new endpoints.
+	// Validation errors -> 422 across new endpoints (including platform allowlist).
 	for _, path := range []string{
 		"/api/insights/overview?days=0",
 		"/api/insights/overview?days=-1",
 		"/api/insights/overview?days=abc",
 		"/api/insights/overview?platform=" + strings.Repeat("a", maxPlatformParamLen+1),
 		"/api/insights/overview?platform=bad%0aname",
+		"/api/insights/overview?platform=../evil",
 		"/api/insights/breakdown?days=0",
+		"/api/insights/breakdown?platform=foo%20bar",
 		"/api/insights/recommendations?platform=bad%0dname",
+		"/api/insights/recommendations?platform=foo;bar",
+		"/api/insights/recommendations?platform=foo%3Bbar",
 		"/api/insights/export?format=xlsx",
 		"/api/insights/export?format=xml",
 		"/api/insights/export?days=0",
+		"/api/insights/export?platform=../evil",
 	} {
 		r := httptest.NewRecorder()
 		s.mux.ServeHTTP(r, reqWithRole("GET", path, nil, domain.RoleReviewer))
@@ -835,5 +888,199 @@ func TestStorageProbeAndAutopilotRateLimiting(t *testing.T) {
 		if bypass.Code != http.StatusOK {
 			t.Fatalf("disabled limit autopilot run %d = %d, want 200", i, bypass.Code)
 		}
+	}
+}
+
+func assertInsightsHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("Cache-Control = %q, want %q", got, "private, no-store")
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want %q", got, "nosniff")
+	}
+}
+
+func TestInsightsSyncEndpoint(t *testing.T) {
+	syncedAt := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	// 1. Nil syncer -> 503 unavailable.
+	sNil := newTestInsightsServer(nil, nil, nil, nil)
+	rec := httptest.NewRecorder()
+	sNil.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil syncer = %d %s, want 503", rec.Code, rec.Body.String())
+	}
+
+	// 2. RBAC, response payload, headers, audit log, cooldown Retry-After, and error handling.
+	aud := &memAuditInserter{}
+	syncer := &fakeInsightsSyncer{
+		result: domain.InsightsSyncResult{
+			Checked:    12,
+			Stored:     9,
+			Skipped:    2,
+			Errors:     1,
+			DurationMS: 420,
+			SyncedAt:   syncedAt,
+		},
+	}
+	now := syncedAt
+	s := newTestInsightsServer(nil, nil, nil, aud)
+	s.opts.InsightsSyncer = syncer
+	s.opts.Now = func() time.Time { return now }
+
+	// Unauthenticated -> 401.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth sync = %d, want 401", rec.Code)
+	}
+
+	// Reviewer -> 403.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reviewer sync = %d, want 403", rec.Code)
+	}
+
+	// Editor -> 200 OK with headers and audit log.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("editor sync = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	assertInsightsHeaders(t, rec)
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Fatalf("unexpected Retry-After without cooldown: %q", got)
+	}
+	var gotRes domain.InsightsSyncResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotRes); err != nil {
+		t.Fatalf("decode sync result: %v", err)
+	}
+	if gotRes.Checked != 12 || gotRes.Stored != 9 || gotRes.Skipped != 2 || gotRes.Errors != 1 || gotRes.DurationMS != 420 {
+		t.Fatalf("unexpected sync result: %+v", gotRes)
+	}
+	if len(aud.entries) != 1 || aud.entries[0].Action != auditActionInsightsSync || aud.entries[0].Actor != "editor" {
+		t.Fatalf("unexpected audit entries: %+v", aud.entries)
+	}
+
+	// Cooldown response -> 200 OK + Retry-After header.
+	syncer.result = domain.InsightsSyncResult{
+		CooldownSeconds: 23,
+		SyncedAt:        syncedAt,
+	}
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin cooldown sync = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	assertInsightsHeaders(t, rec)
+	if got := rec.Header().Get("Retry-After"); got != "23" {
+		t.Fatalf("cooldown Retry-After = %q, want 23", got)
+	}
+	var cooldownRes domain.InsightsSyncResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &cooldownRes); err != nil {
+		t.Fatalf("decode cooldown result: %v", err)
+	}
+	if cooldownRes.CooldownSeconds != 23 {
+		t.Fatalf("cooldownSeconds = %d, want 23", cooldownRes.CooldownSeconds)
+	}
+
+	// Error response -> 500 via s.fail (and no new audit entry).
+	prevAuditCount := len(aud.entries)
+	syncer.err = errors.New("sync failed")
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("sync error = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+	if len(aud.entries) != prevAuditCount {
+		t.Fatalf("failed sync must not write audit entry, got %d entries", len(aud.entries))
+	}
+
+	// 3. Per-actor rate limiting (burst = insightsSyncBurst = 2 -> 3rd returns 429 + Retry-After).
+	syncer.err = nil
+	syncer.result = domain.InsightsSyncResult{Checked: 1, Stored: 1, SyncedAt: syncedAt}
+	sRL := newTestInsightsServer(nil, nil, nil, nil)
+	sRL.opts.InsightsSyncer = syncer
+	sRL.opts.Now = func() time.Time { return now }
+
+	for i := 0; i < insightsSyncBurst; i++ {
+		r := httptest.NewRecorder()
+		sRL.mux.ServeHTTP(r, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleEditor))
+		if r.Code != http.StatusOK {
+			t.Fatalf("insights sync %d = %d, want 200", i, r.Code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	sRL.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleEditor))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("insights sync burst+1 = %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header on insights sync 429")
+	}
+
+	// Different actor still allowed.
+	rec = httptest.NewRecorder()
+	sRL.mux.ServeHTTP(rec, reqWithRole("POST", "/api/insights/sync", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("other actor insights sync = %d, want 200", rec.Code)
+	}
+
+	// 4. Verify POST /api/insights/sync is NOT CSRF-exempt.
+	csrfChecked := false
+	csrfHandler := csrfExempt(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			csrfChecked = true
+			w.WriteHeader(http.StatusOK)
+		}),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}),
+	)
+	rec = httptest.NewRecorder()
+	csrfHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/insights/sync", nil))
+	if !csrfChecked || rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/insights/sync must NOT be CSRF-exempt (checked=%v, code=%d)", csrfChecked, rec.Code)
+	}
+}
+
+func TestInsightsExportRateLimiting(t *testing.T) {
+	insights := &fakeInsightsService{
+		exportData: []byte("publication_id\n"),
+	}
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	s := newTestInsightsServer(nil, insights, nil, nil)
+	s.opts.Now = func() time.Time { return now }
+
+	for i := 0; i < insightsExportBurst; i++ {
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?format=csv", nil, domain.RoleReviewer))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("insights export %d = %d, want 200", i, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?format=csv", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("insights export burst+1 = %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header on insights export 429")
+	}
+
+	// Different actor still allowed.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/insights/export?format=csv", nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("other actor insights export = %d, want 200", rec.Code)
+	}
+}
+
+func TestSPACSPAllowsMediaSelfBlob(t *testing.T) {
+	csp := spaCSP(nil, "https://zc.example.org")
+	if !strings.Contains(csp, "media-src 'self' blob:;") {
+		t.Fatalf("spaCSP missing media-src 'self' blob:; got: %s", csp)
 	}
 }

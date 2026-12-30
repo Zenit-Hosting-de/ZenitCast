@@ -148,6 +148,8 @@ func (s *Server) routes() {
 	s.handle("POST /api/drafts/{id}/media/google-flow", editor, s.startGoogleFlow)
 	s.handle("POST /api/drafts/{id}/media/upload", editor, s.uploadMedia)
 	s.handle("GET /api/drafts/{id}/media", anyUser, s.listDraftMedia)
+	// Go's ServeMux matches both GET and HEAD on "GET /api/media/{id}" (an explicit
+	// "HEAD /api/media/{id}" conflicts with literal GET /api/media/* routes).
 	s.handle("GET /api/media/{id}", anyUser, s.serveMedia)
 	s.handle("PATCH /api/media/{id}", editor, s.patchMedia)
 	s.handle("DELETE /api/media/{id}", editor, s.deleteMedia)
@@ -166,6 +168,7 @@ func (s *Server) routes() {
 	s.handle("GET /api/insights/breakdown", anyUser, s.insightsBreakdown)
 	s.handle("GET /api/insights/recommendations", anyUser, s.insightsRecommendations)
 	s.handle("GET /api/insights/export", anyUser, s.insightsExport)
+	s.handle("POST /api/insights/sync", editor, s.syncInsights)
 	s.handle("GET /api/autopilot/status", anyUser, s.autopilotStatus)
 	s.handle("POST /api/autopilot/run", editor, s.runAutopilot)
 	s.handle("GET /api/autopilot/runs", anyUser, s.listAutopilotRuns)

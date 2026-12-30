@@ -85,6 +85,11 @@ type InsightsService interface {
 	Export(ctx context.Context, format string, windowDays int, platform string) (data []byte, contentType string, filename string, err error)
 }
 
+// InsightsSyncer triggers an on-demand analytics metrics synchronization sweep.
+type InsightsSyncer interface {
+	SyncNow(ctx context.Context) (domain.InsightsSyncResult, error)
+}
+
 // AutopilotService is the subset of *autopilot.Service used by the HTTP handlers.
 type AutopilotService interface {
 	Status(ctx context.Context) (domain.AutopilotStatus, error)
@@ -162,6 +167,7 @@ type Options struct {
 	// GoogleOAuthOptions configures Google OAuth token/userinfo calls (tests only; nil in prod).
 	GoogleOAuthOptions []provider.Option
 	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)
+	InsightsSyncer     InsightsSyncer    // on-demand analytics metrics sync endpoint (optional; 503 when nil)
 	Autopilot          AutopilotService  // daily autopilot endpoints (optional; 503 when nil)
 	BrandStyle         BrandStyleService // account brand style importer (optional; import returns 503 when nil)
 	Community          CommunityService  // community hub endpoints (optional; 503 when nil)
@@ -254,6 +260,10 @@ type Server struct {
 	publicMediaLimiter       *mediaLimiter
 	webhookLimitOnce         sync.Once
 	webhookLimiter           *mediaLimiter
+	insightsSyncLimitOnce    sync.Once
+	insightsSyncLimiter      *mediaLimiter
+	insightsExportLimitOnce  sync.Once
+	insightsExportLimiter    *mediaLimiter
 	discordCacheMu           sync.Mutex
 	discordCache             discordStatusCache
 	discordCacheGen          uint64

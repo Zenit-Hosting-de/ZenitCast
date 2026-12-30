@@ -152,4 +152,83 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 	if rec := serveWithRole(s, http.MethodHead, "/api/media/public/"+uuid.Nil.String(), "", false); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("HEAD /api/media/public/{id}: status = %d, want 503", rec.Code)
 	}
+
+	// HEAD /api/media/{id} is matched via GET /api/media/{id} in Go's ServeMux; verify 401 unauth explicitly.
+	assertErrorCode(t, serveWithRole(s, http.MethodHead, "/api/media/"+uuid.Nil.String(), "", false), http.StatusUnauthorized, "unauthorized")
+
+	// Explicit positive & negative RBAC checks for critical insights, media, and autopilot endpoints:
+	// allowed roles must pass RBAC middleware (!= 401, != 403; here 503 because services are nil).
+	for _, tc := range []struct {
+		method    string
+		path      string
+		allowed   []domain.Role
+		forbidden []domain.Role
+	}{
+		{
+			method:    http.MethodPost,
+			path:      "/api/insights/sync",
+			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleReviewer},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/insights/posts",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/insights/overview",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/insights/breakdown",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/insights/recommendations",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/insights/export",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/media/" + uuid.Nil.String(),
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodHead,
+			path:    "/api/media/" + uuid.Nil.String(),
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:    http.MethodPost,
+			path:      "/api/autopilot/run",
+			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleReviewer},
+		},
+		{
+			method:    http.MethodPost,
+			path:      "/api/media/storage/test",
+			allowed:   []domain.Role{domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleEditor, domain.RoleReviewer},
+		},
+	} {
+		for _, role := range tc.allowed {
+			rec := serveWithRole(s, tc.method, tc.path, role, true)
+			if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+				t.Errorf("positive RBAC %s %s as %s = %d, must pass RBAC", tc.method, tc.path, role, rec.Code)
+			}
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("positive RBAC %s %s as %s = %d, want 503 (unconfigured service)", tc.method, tc.path, role, rec.Code)
+			}
+		}
+		for _, role := range tc.forbidden {
+			assertErrorCode(t, serveWithRole(s, tc.method, tc.path, role, true), http.StatusForbidden, "forbidden")
+		}
+	}
 }
