@@ -45,6 +45,7 @@ import {
   MediaProviderInfo,
   MediaProviderTestResult,
   MediaStatus,
+  MediaVoice,
   PiperStatus,
   PiperVoiceInfo,
   StorageBackend,
@@ -1393,6 +1394,107 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
       }
     </section>
 
+    <section class="app-content" aria-labelledby="elevenlabs-tts-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="elevenlabs-tts-heading" class="app-subheading">ElevenLabs (Premium-Audio &amp; Stimmen)</h2>
+        <div class="z-cluster">
+          @if (elevenLabsStatusBadge(); as elBadge) {
+            <z-badge [status]="elBadge.status" [dot]="true">{{ elBadge.label }}</z-badge>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="elevenLabsLoadingVoices()"
+            [disabled]="elevenLabsLoadingVoices() || !elevenLabsConfigured()"
+            (click)="loadElevenLabsVoices()"
+          >
+            Stimmen laden
+          </button>
+        </div>
+      </div>
+
+      <z-panel
+        title="ElevenLabs Sprachausgabe (TTS &amp; SFX)"
+        subtitle="Optionaler Cloud-Audio-Anbieter mit Priorität vor OpenAI und lokalem Piper-Fallback. API-Schlüssel oben unter Direkt-Provider bei ElevenLabs hinterlegen."
+      >
+        <div class="app-form">
+          @if (!elevenLabsConfigured()) {
+            <z-alert status="info" icon="info" title="API-Schlüssel erforderlich">
+              Hinterlege deinen ElevenLabs-API-Schlüssel (<code>xi-api-key</code>) oben bei den
+              Direkt-Providern unter <strong>ElevenLabs</strong>, um Stimmen zu laden und
+              ElevenLabs als Standard-Voiceover zu nutzen.
+            </z-alert>
+          }
+
+          @if (elevenLabsError()) {
+            <z-alert role="alert" status="danger" icon="error" title="ElevenLabs-Fehler">
+              {{ elevenLabsError() }}
+            </z-alert>
+          }
+
+          <div class="app-row app-row--top">
+            <z-field label="Audio-Modell" for="elevenlabs-model-select">
+              <z-select>
+                <select
+                  id="elevenlabs-model-select"
+                  [value]="elevenLabsModel()"
+                  [disabled]="elevenLabsSaving()"
+                  (change)="elevenLabsModel.set($any($event.target).value)"
+                >
+                  @for (m of elevenLabsModels(); track m) {
+                    <option [value]="m">{{ m }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+
+            <z-field
+              label="Standard-Stimme"
+              for="elevenlabs-voice-select"
+              hint="Ohne Auswahl wird automatisch eine deutsche Stimme (oder die erste Konto-Stimme) gewählt."
+            >
+              <z-select>
+                <select
+                  id="elevenlabs-voice-select"
+                  [value]="elevenLabsVoiceId()"
+                  [disabled]="elevenLabsSaving() || elevenLabsLoadingVoices()"
+                  (change)="elevenLabsVoiceId.set($any($event.target).value)"
+                >
+                  <option value="">Automatisch (DE bevorzugt)</option>
+                  @for (v of elevenLabsVoices(); track v.id) {
+                    <option [value]="v.id">{{ elevenLabsVoiceOptionLabel(v) }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+
+          @if (selectedElevenLabsPreviewUrl(); as elPreviewUrl) {
+            <div class="piper-preview-player" role="region" aria-label="ElevenLabs Stimmvorschau">
+              <span class="z-subtle">Stimmvorschau: {{ selectedElevenLabsVoiceName() }}</span>
+              <audio class="piper-audio" controls playsinline [src]="elPreviewUrl"></audio>
+            </div>
+          }
+
+          @if (isAdmin()) {
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="elevenLabsSaving()"
+                [disabled]="elevenLabsSaving() || !elevenLabsConfigured()"
+                (click)="saveElevenLabsConfig()"
+              >
+                ElevenLabs aktivieren &amp; speichern
+              </button>
+            </div>
+          }
+        </div>
+      </z-panel>
+    </section>
+
     <section class="app-content" aria-labelledby="mcp-servers-heading">
       <div class="app-row mcp-section-header">
         <h2 id="mcp-servers-heading" class="app-subheading">MCP-Server</h2>
@@ -1901,6 +2003,57 @@ export class MediaAiPage implements OnInit {
   protected readonly piperPreviewError = signal('');
   protected readonly piperPreviewUrl = signal<string | null>(null);
   protected readonly piperPreviewVoiceLabel = signal('');
+  protected readonly elevenLabsModel = signal('eleven_v3');
+  protected readonly elevenLabsVoiceId = signal('');
+  protected readonly elevenLabsVoices = signal<MediaVoice[]>([]);
+  protected readonly elevenLabsLoadingVoices = signal(false);
+  protected readonly elevenLabsSaving = signal(false);
+  protected readonly elevenLabsError = signal('');
+  protected readonly elevenLabsProvider = computed<MediaProviderInfo | null>(() => {
+    const providers = resourceValue(this.caps)?.providers ?? [];
+    return providers.find((p) => p.id === 'elevenlabs') ?? null;
+  });
+  protected readonly elevenLabsConfigured = computed(
+    () => this.elevenLabsProvider()?.configured ?? false,
+  );
+  protected readonly elevenLabsModels = computed<string[]>(() => {
+    const prov = this.elevenLabsProvider();
+    const list = prov ? providerModels(prov.models, 'audio') : [];
+    const fallback = [
+      'eleven_v3',
+      'eleven_multilingual_v2',
+      'eleven_flash_v2_5',
+      'eleven_turbo_v2_5',
+      'eleven_v4',
+      'eleven_v4_turbo',
+    ];
+    return list.length > 0 ? list : fallback;
+  });
+  protected readonly elevenLabsStatusBadge = computed<{
+    status: 'success' | 'warning' | 'neutral';
+    label: string;
+  }>(() => {
+    const p = this.elevenLabsProvider();
+    if (!p?.configured) {
+      return { status: 'neutral', label: 'API-Key fehlt' };
+    }
+    if (p.enabled) {
+      return { status: 'success', label: 'Bereit & aktiv' };
+    }
+    return { status: 'warning', label: 'Deaktiviert' };
+  });
+  protected readonly selectedElevenLabsPreviewUrl = computed<string | null>(() => {
+    const id = this.elevenLabsVoiceId();
+    if (!id) {
+      return null;
+    }
+    const v = this.elevenLabsVoices().find((item) => item.id === id);
+    return safeHttpUrl(v?.previewUrl);
+  });
+  protected readonly selectedElevenLabsVoiceName = computed(() => {
+    const id = this.elevenLabsVoiceId();
+    return this.elevenLabsVoices().find((item) => item.id === id)?.name ?? id;
+  });
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
@@ -3244,6 +3397,67 @@ export class MediaAiPage implements OnInit {
       this.toast.error(`Secret nicht gespeichert: ${msg}`);
     } finally {
       this.savingSecretId.set(null);
+    }
+  }
+
+  protected elevenLabsVoiceOptionLabel(v: MediaVoice): string {
+    return v.language ? `${v.name} (${v.language})` : v.name;
+  }
+
+  protected async loadElevenLabsVoices(): Promise<void> {
+    if (this.elevenLabsLoadingVoices() || !this.elevenLabsConfigured()) {
+      return;
+    }
+    this.elevenLabsLoadingVoices.set(true);
+    this.elevenLabsError.set('');
+    try {
+      const res = await this.api.mediaProviderVoices('elevenlabs');
+      const voices = res.voices ?? [];
+      this.elevenLabsVoices.set(voices);
+      if (voices.length === 0) {
+        this.toast.info('Keine Stimmen im ElevenLabs-Konto gefunden');
+      } else {
+        this.toast.success(`${formatNumber(voices.length)} ElevenLabs-Stimmen geladen`);
+      }
+    } catch (e) {
+      const msg = actionErrorMessage(e);
+      this.elevenLabsError.set(msg);
+      this.toast.error(`Stimmen konnten nicht geladen werden: ${msg}`);
+    } finally {
+      this.elevenLabsLoadingVoices.set(false);
+    }
+  }
+
+  protected async saveElevenLabsConfig(): Promise<void> {
+    if (this.elevenLabsSaving() || !this.isAdmin() || !this.elevenLabsConfigured()) {
+      return;
+    }
+    this.elevenLabsSaving.set(true);
+    this.elevenLabsError.set('');
+    try {
+      const settings = await this.api.mediaSettings();
+      const next = structuredClone(settings.config);
+      next.providers = next.providers ?? {};
+      const existing = next.providers['elevenlabs'] ?? { enabled: false };
+      next.providers['elevenlabs'] = {
+        ...existing,
+        enabled: true,
+        defaultAudioModel: this.elevenLabsModel().trim() || 'eleven_v3',
+        defaultVoiceId: this.elevenLabsVoiceId().trim() || undefined,
+      };
+      next.routing = next.routing ?? {};
+      const currentTts = next.routing.audioTts ?? [];
+      next.routing.audioTts = ['elevenlabs', ...currentTts.filter((id) => id !== 'elevenlabs')];
+      await this.api.saveMediaSettings({ version: settings.version, config: next });
+      this.clearProviderTestResult('elevenlabs');
+      this.toast.success('ElevenLabs aktiviert und als Audio-Standard gespeichert');
+      this.caps.reload();
+    } catch (e) {
+      const msg = actionErrorMessage(e);
+      this.elevenLabsError.set(msg);
+      this.toast.error(`ElevenLabs nicht gespeichert: ${msg}`);
+    } finally {
+      this.elevenLabsSaving.set(false);
     }
   }
 

@@ -320,8 +320,11 @@ func TestUpgradeLegacyModel(t *testing.T) {
 		{"openart", KindVideo, "kling-1.6", "kling-4.5-preview"},
 		{"openart", KindVideo, "runway-gen3", "kling-4.5-preview"},
 		{"openart", KindVideo, "minimax-video-01", "kling-4.5-preview"},
-		{"elevenlabs", KindAudio, "eleven_multilingual_v2", "eleven_v3"},
-		{"elevenlabs", KindAudio, "eleven_turbo_v2_5", "eleven_v3"},
+		{"elevenlabs", KindAudio, "eleven_monolingual_v1", "eleven_v3"},
+		{"elevenlabs", KindAudio, "eleven_multilingual_v1", "eleven_v3"},
+		// Modern ElevenLabs models preserved verbatim.
+		{"elevenlabs", KindAudio, "eleven_multilingual_v2", "eleven_multilingual_v2"},
+		{"elevenlabs", KindAudio, "eleven_turbo_v2_5", "eleven_turbo_v2_5"},
 		// Unmatched models preserved verbatim.
 		{"gemini", KindImage, "Custom-Model-X", "Custom-Model-X"},
 		{"unknown", KindImage, "dall-e-3", "dall-e-3"},

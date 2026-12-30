@@ -1737,7 +1737,7 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			mode = provider.AudioTTS
 		}
 		voiceID := strings.TrimSpace(req.VoiceID)
-		if voiceID == "" {
+		if voiceID == "" && strings.EqualFold(strings.TrimSpace(req.Provider), "piper") {
 			voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
 		}
 		return reg.GenerateAudioWithFallback(ctx, req.Provider, provider.AudioRequest{
@@ -1911,7 +1911,7 @@ func (s *Service) trySynthesizeAndMuxVoiceover(ctx context.Context, reg *provide
 		return nil, nil
 	}
 	voiceID := strings.TrimSpace(req.VoiceID)
-	if voiceID == "" {
+	if voiceID == "" && strings.EqualFold(strings.TrimSpace(req.VoiceProvider), "piper") {
 		voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
 	}
 	audioOut, err := reg.GenerateAudioWithFallback(ctx, strings.TrimSpace(req.VoiceProvider), provider.AudioRequest{
@@ -2212,7 +2212,9 @@ func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, ac
 	case "openai":
 		return provider.NewOpenAI(pCfg, opts...), nil
 	case "elevenlabs":
-		return provider.NewElevenLabs(pCfg, opts...), nil
+		el := provider.NewElevenLabs(pCfg, opts...)
+		el.SetTextNormalizer(provider.NormalizeGermanSpeechText)
+		return el, nil
 	case "piper":
 		if pCfg.DefaultVoiceID == "" {
 			if defVoice := strings.TrimSpace(s.config().Defaults.DefaultVoiceID); defVoice != "" {
@@ -2807,11 +2809,11 @@ func (s *Service) AddVoiceoverToAsset(ctx context.Context, assetID uuid.UUID, re
 		return domain.MediaAsset{}, &redactedError{msg: redactSecrets(err.Error(), secretsUsed...), raw: err}
 	}
 
+	explicitProvider := strings.TrimSpace(req.Provider)
 	voiceID := strings.TrimSpace(req.VoiceID)
-	if voiceID == "" {
+	if voiceID == "" && strings.EqualFold(explicitProvider, "piper") {
 		voiceID = strings.TrimSpace(cfg.Defaults.DefaultVoiceID)
 	}
-	explicitProvider := strings.TrimSpace(req.Provider)
 
 	audioOut, err := reg.GenerateAudioWithFallback(ctx, explicitProvider, provider.AudioRequest{
 		Prompt:  script,

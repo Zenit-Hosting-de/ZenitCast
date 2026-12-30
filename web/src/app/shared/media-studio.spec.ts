@@ -1935,6 +1935,13 @@ describe('MediaStudio', () => {
     details.dispatchEvent(new Event('toggle'));
     await settle(fixture);
 
+    // Explicitly switch audio provider to Piper to verify lazy Piper voice loading.
+    const providerSelect = panel.querySelector('#mvp-provider-vid-reel-1') as HTMLSelectElement;
+    expect(providerSelect).not.toBeNull();
+    providerSelect.value = 'piper';
+    providerSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
     expect(
       requests.some((r) => r.method === 'GET' && r.url === '/api/media/providers/piper/voices'),
     ).toBe(true);
@@ -1966,6 +1973,7 @@ describe('MediaStudio', () => {
     expect(JSON.parse(String(voReq?.body))).toEqual({
       script: optimalScript,
       voiceId: 'de_DE-thorsten-high',
+      provider: 'piper',
     });
     expect(panel.textContent).toContain('Voiceover hinzugefügt');
     expect(toast.success).toHaveBeenCalledWith('Voiceover wurde zum Video hinzugefügt');

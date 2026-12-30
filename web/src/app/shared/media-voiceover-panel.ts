@@ -7,10 +7,16 @@ export interface VoiceoverVoiceOption {
   language?: string;
 }
 
+export interface VoiceoverProviderOption {
+  id: string;
+  label: string;
+}
+
 export interface VoiceoverSubmitPayload {
   assetId: string;
   script: string;
   voiceId: string;
+  provider?: string;
 }
 
 export interface VoiceoverFeedback {
@@ -107,6 +113,26 @@ export function countVoiceoverWords(text: string): number {
             </span>
           </div>
 
+          @if (providers().length > 0) {
+            <z-field label="Audio-Anbieter" [for]="providerSelectId()">
+              <z-select>
+                <select
+                  [id]="providerSelectId()"
+                  [disabled]="disabled() || busy()"
+                  [value]="selectedProvider()"
+                  (change)="onProviderChange($any($event.target).value)"
+                >
+                  <option value="">Automatisch (ElevenLabs → OpenAI → Piper)</option>
+                  @for (p of providers(); track p.id) {
+                    <option [value]="p.id" [selected]="selectedProvider() === p.id">
+                      {{ p.label }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          }
+
           <z-field label="Stimme" [for]="voiceSelectId()">
             <z-select>
               <select
@@ -158,6 +184,8 @@ export function countVoiceoverWords(text: string): number {
 })
 export class MediaVoiceoverPanel {
   readonly assetId = input.required<string>();
+  readonly providers = input<readonly VoiceoverProviderOption[]>([]);
+  readonly defaultProvider = input<string>('');
   readonly voices = input<readonly VoiceoverVoiceOption[]>([]);
   readonly defaultVoiceId = input<string>(DEFAULT_VOICE_ID);
   readonly defaultScript = input<string>('');
@@ -166,23 +194,31 @@ export class MediaVoiceoverPanel {
   readonly feedback = input<VoiceoverFeedback | null>(null);
 
   readonly submitVoiceover = output<VoiceoverSubmitPayload>();
+  readonly providerChange = output<string>();
   readonly panelOpened = output<void>();
 
   protected readonly panelOpen = signal(false);
   protected readonly script = signal('');
+  protected readonly selectedProvider = signal('');
   protected readonly selectedVoiceId = signal('');
 
   private scriptDirty = false;
   private voiceDirty = false;
+  private providerDirty = false;
   private lastAssetId = '';
 
   protected readonly scriptInputId = computed(() => `mvp-script-${this.assetId()}`);
+  protected readonly providerSelectId = computed(() => `mvp-provider-${this.assetId()}`);
   protected readonly voiceSelectId = computed(() => `mvp-voice-${this.assetId()}`);
 
   protected readonly voiceOptions = computed<readonly VoiceoverVoiceOption[]>(() => {
     const incoming = this.voices();
     if (incoming.length > 0) {
       return incoming;
+    }
+    const prov = this.selectedProvider().trim();
+    if (prov && prov !== 'piper') {
+      return [{ id: '', name: 'Standardstimme des Anbieters' }];
     }
     const defId = this.defaultVoiceId().trim();
     if (defId && defId !== DEFAULT_VOICE_ID) {
@@ -201,11 +237,14 @@ export class MediaVoiceoverPanel {
     if (defId && opts.some((v) => v.id === defId)) {
       return defId;
     }
-    const thorsten = opts.find((v) => v.id === DEFAULT_VOICE_ID);
-    if (thorsten) {
-      return thorsten.id;
+    const prov = this.selectedProvider().trim();
+    if (!prov || prov === 'piper') {
+      const thorsten = opts.find((v) => v.id === DEFAULT_VOICE_ID);
+      if (thorsten) {
+        return thorsten.id;
+      }
     }
-    return opts[0]?.id ?? DEFAULT_VOICE_ID;
+    return opts[0]?.id ?? '';
   });
 
   protected readonly wordCount = computed(() => countVoiceoverWords(this.script()));
@@ -258,12 +297,15 @@ export class MediaVoiceoverPanel {
       const nextId = this.assetId();
       const nextScript = this.defaultScript();
       const nextVoice = this.defaultVoiceId();
+      const nextProvider = this.defaultProvider();
       if (nextId !== this.lastAssetId) {
         this.lastAssetId = nextId;
         this.scriptDirty = false;
         this.voiceDirty = false;
+        this.providerDirty = false;
         this.script.set(nextScript);
         this.selectedVoiceId.set(nextVoice);
+        this.selectedProvider.set(nextProvider);
         return;
       }
       if (!this.scriptDirty) {
@@ -271,6 +313,9 @@ export class MediaVoiceoverPanel {
       }
       if (!this.voiceDirty) {
         this.selectedVoiceId.set(nextVoice);
+      }
+      if (!this.providerDirty) {
+        this.selectedProvider.set(nextProvider);
       }
     });
   }
@@ -287,6 +332,14 @@ export class MediaVoiceoverPanel {
     this.script.set(value);
   }
 
+  protected onProviderChange(providerId: string): void {
+    this.providerDirty = true;
+    this.voiceDirty = false;
+    this.selectedProvider.set(providerId);
+    this.selectedVoiceId.set('');
+    this.providerChange.emit(providerId);
+  }
+
   protected onVoiceChange(voiceId: string): void {
     this.voiceDirty = true;
     this.selectedVoiceId.set(voiceId);
@@ -296,10 +349,12 @@ export class MediaVoiceoverPanel {
     if (this.disabled() || this.busy()) {
       return;
     }
+    const prov = this.selectedProvider().trim();
     this.submitVoiceover.emit({
       assetId: this.assetId(),
       script: this.script().trim(),
       voiceId: this.effectiveVoiceId(),
+      ...(prov ? { provider: prov } : {}),
     });
   }
 }

@@ -1140,11 +1140,9 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		params["cardTemplate"] = tpl
 	}
 	reelAudioMode := ""
-	defaultVoiceID := ""
 	if m.cfg != nil {
 		mc := m.cfg.Media()
 		reelAudioMode = mc.Defaults.ReelAudioMode
-		defaultVoiceID = strings.TrimSpace(mc.Defaults.DefaultVoiceID)
 		if mc.Autopilot.UseImportedStyle && mc.BrandStyle != nil {
 			params["brandStyle"] = mc.BrandStyle
 		}
@@ -1282,7 +1280,6 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 				AltText:         voAlt,
 				DurationSeconds: voDur,
 				AudioMode:       domain.AudioModeTTS,
-				VoiceID:         defaultVoiceID,
 			}, req.Actor)
 			if aerr != nil {
 				if ctx.Err() != nil {

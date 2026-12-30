@@ -66,6 +66,7 @@ import { Loading } from './loading';
 import {
   MediaVoiceoverPanel,
   VoiceoverFeedback,
+  VoiceoverProviderOption,
   VoiceoverSubmitPayload,
 } from './media-voiceover-panel';
 import { resourceValue } from './resource';
@@ -1926,6 +1927,8 @@ function formatFileSize(bytes: number): string {
                     @if (a.kind === 'video' && a.status === 'ready' && ffmpegAvailable()) {
                       <app-media-voiceover-panel
                         [assetId]="a.id"
+                        [providers]="voiceoverProviderOptions()"
+                        [defaultProvider]="voiceoverProvider()"
                         [voices]="voiceList()"
                         [defaultVoiceId]="a.voiceId || defaultVoiceoverVoiceId()"
                         [defaultScript]="a.transcript || voiceoverScript()"
@@ -1933,6 +1936,7 @@ function formatFileSize(bytes: number): string {
                         [disabled]="voiceoveringId() !== null && voiceoveringId() !== a.id"
                         [feedback]="voiceoverFeedback()[a.id] ?? null"
                         (panelOpened)="onVoiceoverPanelOpened()"
+                        (providerChange)="onVoiceoverProviderChange($event)"
                         (submitVoiceover)="addVoiceoverToVideo($event)"
                       />
                     }
@@ -2142,6 +2146,7 @@ export class MediaStudio {
   protected readonly reordering = signal(false);
   protected readonly muxingId = signal<string | null>(null);
   protected readonly voiceoveringId = signal<string | null>(null);
+  protected readonly voiceoverProvider = signal<string>('');
   protected readonly voiceoverFeedback = signal<Record<string, VoiceoverFeedback>>({});
   private readonly voiceoverPanelActivated = signal(false);
   protected readonly liveStreamActive = signal(false);
@@ -2494,7 +2499,23 @@ export class MediaStudio {
     return id ? (this.assets().find((a) => a.id === id) ?? null) : null;
   });
 
-  /** Voice-capable provider id for loading TTS voices lazily. */
+  protected readonly voiceoverProviderOptions = computed<VoiceoverProviderOption[]>(() => {
+    const order = ['elevenlabs', 'openai', 'piper'];
+    const providers = (resourceValue(this.caps)?.providers ?? []).filter(
+      (p) => p.supportsVoices && p.enabled && p.configured,
+    );
+    return [...providers]
+      .sort((a, b) => {
+        const ai = order.indexOf(a.id);
+        const bi = order.indexOf(b.id);
+        const ra = ai === -1 ? order.length : ai;
+        const rb = bi === -1 ? order.length : bi;
+        return ra - rb;
+      })
+      .map((p) => ({ id: p.id, label: p.displayName }));
+  });
+
+  /** Voice-capable provider id for loading TTS voices lazily (ElevenLabs → OpenAI → Piper). */
   protected readonly voiceProviderId = computed<string | undefined>(() => {
     const mode = this.mode();
     const needsVoices =
@@ -2504,18 +2525,29 @@ export class MediaStudio {
     if (!needsVoices) {
       return undefined;
     }
+    const providers = resourceValue(this.caps)?.providers ?? [];
+    const chosen = this.voiceoverProvider().trim();
+    if (chosen) {
+      const match = providers.find(
+        (p) => p.id === chosen && p.supportsVoices && p.enabled && p.configured,
+      );
+      if (match) {
+        return match.id;
+      }
+    }
     if (mode === 'audio') {
       const active = this.activeProvider();
       if (active?.supportsVoices && active.enabled && active.configured) {
         return active.id;
       }
     }
-    const providers = resourceValue(this.caps)?.providers ?? [];
-    const piper = providers.find(
-      (p) => p.id === 'piper' && p.supportsVoices && p.enabled && p.configured,
-    );
-    if (piper) {
-      return piper.id;
+    for (const id of ['elevenlabs', 'openai', 'piper']) {
+      const match = providers.find(
+        (p) => p.id === id && p.supportsVoices && p.enabled && p.configured,
+      );
+      if (match) {
+        return match.id;
+      }
     }
     const active = this.activeProvider();
     if (active?.supportsVoices && active.enabled && active.configured) {
@@ -2526,6 +2558,10 @@ export class MediaStudio {
   });
 
   protected readonly defaultVoiceoverVoiceId = computed(() => {
+    const prov = this.voiceProviderId();
+    if (prov && prov !== 'piper') {
+      return '';
+    }
     const voices = this.voiceList();
     if (voices.some((v) => v.id === DEFAULT_PIPER_VOICE_ID)) {
       return DEFAULT_PIPER_VOICE_ID;
@@ -3139,14 +3175,21 @@ export class MediaStudio {
     this.voiceoverPanelActivated.set(true);
   }
 
+  protected onVoiceoverProviderChange(providerId: string): void {
+    this.voiceoverProvider.set(providerId);
+    this.voiceoverPanelActivated.set(true);
+  }
+
   protected async addVoiceoverToVideo(payload: VoiceoverSubmitPayload): Promise<void> {
     if (this.voiceoveringId() || !this.ffmpegAvailable()) {
       return;
     }
     const reqDraftId = this.draftId();
+    const prov = payload.provider?.trim() || this.voiceoverProvider().trim();
     const body: MediaVoiceoverRequestPayload = {
       ...(payload.script.trim() ? { script: payload.script.trim() } : {}),
       ...(payload.voiceId ? { voiceId: payload.voiceId } : {}),
+      ...(prov ? { provider: prov } : {}),
     };
     this.voiceoveringId.set(payload.assetId);
     this.voiceoverFeedback.update((cur) => {
@@ -3431,6 +3474,9 @@ export class MediaStudio {
         }
         if (this.audioMode() === 'tts' && this.voiceId()) {
           req.voiceId = this.voiceId();
+        }
+        if (this.audioMode() === 'tts' && this.voiceoverProvider().trim()) {
+          req.voiceProvider = this.voiceoverProvider().trim();
         }
         const script = this.voiceoverScript().trim();
         if (this.audioMode() === 'tts' && script) {

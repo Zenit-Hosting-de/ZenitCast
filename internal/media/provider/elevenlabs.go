@@ -6,16 +6,49 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 )
 
 // DefaultElevenLabsBaseURL is the default ElevenLabs API endpoint.
 const DefaultElevenLabsBaseURL = "https://api.elevenlabs.io"
 
+// defaultElevenLabsOutputFormat gives crisp 44.1 kHz / 128 kbps MP3 output for Reels.
+const defaultElevenLabsOutputFormat = "mp3_44100_128"
+
+var elevenLabsLangCodeRe = regexp.MustCompile(`^[a-z]{2}$`)
+
 // ElevenLabs implements optional TTS, SFX, and voice listing via xi-api-key.
 type ElevenLabs struct {
-	cfg    ProviderConfig
-	client *http.Client
+	cfg        ProviderConfig
+	client     *http.Client
+	normalizer func(string) string
+
+	voiceMu         sync.Mutex
+	cachedAutoVoice string
+}
+
+// SetTextNormalizer installs an optional speech text normalizer invoked on
+// TTS input (e.g. NormalizeGermanSpeechText). Passing nil disables normalization.
+func (p *ElevenLabs) SetTextNormalizer(fn func(string) string) {
+	if p == nil {
+		return
+	}
+	p.normalizer = fn
+}
+
+func isPiperCatalogVoiceID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	for _, spec := range PiperVoiceCatalog {
+		if spec.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // NewElevenLabs constructs an ElevenLabs audio provider adapter.
@@ -46,7 +79,7 @@ func (p *ElevenLabs) Capabilities() Capabilities {
 		DisplayName: p.DisplayName(),
 		Kinds:       []string{KindAudio},
 		Models: map[string][]string{
-			KindAudio: {"eleven_v3", "eleven_v4", "eleven_v4_turbo", "eleven_flash_v2_5"},
+			KindAudio: {"eleven_v3", "eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v4", "eleven_v4_turbo"},
 		},
 		MaxDurationSeconds: 22,
 		SupportsVoices:     true,
@@ -99,20 +132,85 @@ func (p *ElevenLabs) GenerateAudio(ctx context.Context, req AudioRequest) (Outpu
 	}
 }
 
+// TestConnection verifies the xi-api-key live against /v1/voices.
+func (p *ElevenLabs) TestConnection(ctx context.Context) (string, []string, error) {
+	if _, err := p.ListVoices(ctx); err != nil {
+		return "api-key", nil, err
+	}
+	return "api-key", p.Capabilities().Models[KindAudio], nil
+}
+
+func (p *ElevenLabs) resolveFallbackVoiceID(ctx context.Context) (string, error) {
+	p.voiceMu.Lock()
+	cached := p.cachedAutoVoice
+	p.voiceMu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
+
+	voices, err := p.ListVoices(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(voices) == 0 {
+		return "", fmt.Errorf("%w: elevenlabs account has no voices", ErrNotConfigured)
+	}
+	picked := ""
+	for _, v := range voices {
+		id := strings.TrimSpace(v.ID)
+		if id == "" {
+			continue
+		}
+		lang := strings.ToLower(strings.TrimSpace(v.Language))
+		accent := ""
+		if v.Labels != nil {
+			accent = strings.ToLower(strings.TrimSpace(v.Labels["accent"]))
+		}
+		if lang == "de" || strings.HasPrefix(lang, "de-") || strings.Contains(accent, "german") || strings.Contains(accent, "deutsch") {
+			picked = id
+			break
+		}
+		if picked == "" {
+			picked = id
+		}
+	}
+	if picked == "" {
+		return "", fmt.Errorf("%w: elevenlabs account has no usable voice_id", ErrNotConfigured)
+	}
+	p.voiceMu.Lock()
+	p.cachedAutoVoice = picked
+	p.voiceMu.Unlock()
+	return picked, nil
+}
+
 func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioRequest) (Output, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		text = strings.TrimSpace(req.Prompt)
 	}
+	if p.normalizer != nil && text != "" {
+		text = strings.TrimSpace(p.normalizer(text))
+	}
 	if text == "" {
 		return Output{}, fmt.Errorf("%w: tts text is empty", ErrInvalidResponse)
 	}
 	voiceID := strings.TrimSpace(req.VoiceID)
-	if voiceID == "" {
-		voiceID = strings.TrimSpace(p.cfg.DefaultVoiceID)
+	// Never pass a local Piper catalog voice ID (e.g. de_DE-thorsten-high) to ElevenLabs.
+	if isPiperCatalogVoiceID(voiceID) {
+		voiceID = ""
 	}
 	if voiceID == "" {
-		return Output{}, fmt.Errorf("%w: elevenlabs voice_id missing", ErrNotConfigured)
+		voiceID = strings.TrimSpace(p.cfg.DefaultVoiceID)
+		if isPiperCatalogVoiceID(voiceID) {
+			voiceID = ""
+		}
+	}
+	if voiceID == "" {
+		resolved, err := p.resolveFallbackVoiceID(ctx)
+		if err != nil {
+			return Output{}, err
+		}
+		voiceID = resolved
 	}
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
@@ -125,23 +223,38 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 
 	stability := 0.5
 	similarityBoost := 0.75
-	if v, ok := req.Params["stability"].(float64); ok {
+	useSpeakerBoost := true
+	if v, ok := req.Params["stability"].(float64); ok && v >= 0 && v <= 1 {
 		stability = v
 	}
-	if v, ok := req.Params["similarity_boost"].(float64); ok {
+	if v, ok := req.Params["similarity_boost"].(float64); ok && v >= 0 && v <= 1 {
 		similarityBoost = v
 	}
+	if v, ok := req.Params["use_speaker_boost"].(bool); ok {
+		useSpeakerBoost = v
+	}
+	voiceSettings := map[string]any{
+		"stability":         stability,
+		"similarity_boost":  similarityBoost,
+		"use_speaker_boost": useSpeakerBoost,
+	}
+	if v, ok := req.Params["style"].(float64); ok && v >= 0 && v <= 1 {
+		voiceSettings["style"] = v
+	}
 	payload := map[string]any{
-		"text":     text,
-		"model_id": model,
-		"voice_settings": map[string]any{
-			"stability":        stability,
-			"similarity_boost": similarityBoost,
-		},
+		"text":           text,
+		"model_id":       model,
+		"voice_settings": voiceSettings,
+	}
+	if rawLang, ok := req.Params["language_code"].(string); ok {
+		lang := strings.ToLower(strings.TrimSpace(rawLang))
+		if elevenLabsLangCodeRe.MatchString(lang) {
+			payload["language_code"] = lang
+		}
 	}
 
 	secrets := p.secrets()
-	endpoint := baseURL + "/v1/text-to-speech/" + url.PathEscape(voiceID)
+	endpoint := baseURL + "/v1/text-to-speech/" + url.PathEscape(voiceID) + "?output_format=" + defaultElevenLabsOutputFormat
 	data, _, err := doBinaryRequest(ctx, p.client, p.ID(), http.MethodPost,
 		endpoint, p.headers("audio/mpeg"), payload, DefaultMaxAudioBytes, secrets...)
 	if err != nil {

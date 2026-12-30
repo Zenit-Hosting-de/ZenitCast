@@ -128,6 +128,10 @@ test.describe('Deutsches Voiceover & Piper TTS (Desktop 1440px)', () => {
     await scriptField.fill(SAMPLE_VOICEOVER_SCRIPT);
     await expect(voiceoverPanel.getByText(/Optimal \(12–15 s\)/)).toBeVisible();
 
+    const providerSelect = voiceoverPanel.locator('#mvp-provider-vid-reel-1');
+    await expect(providerSelect).toBeVisible();
+    await providerSelect.selectOption('piper');
+
     const voiceSelect = voiceoverPanel.locator('#mvp-voice-vid-reel-1');
     await expect(voiceSelect).toHaveValue('de_DE-thorsten-high');
 
@@ -146,6 +150,7 @@ test.describe('Deutsches Voiceover & Piper TTS (Desktop 1440px)', () => {
     expect(voReq?.body).toEqual({
       script: SAMPLE_VOICEOVER_SCRIPT,
       voiceId: 'de_DE-thorsten-high',
+      provider: 'piper',
     });
 
     await expect(page.getByText('Voiceover wurde zum Video hinzugefügt')).toBeVisible();

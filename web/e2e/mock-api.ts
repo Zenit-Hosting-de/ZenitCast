@@ -3376,6 +3376,24 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           })),
         });
       }
+      if (m[1] === 'elevenlabs') {
+        return json(route, {
+          voices: [
+            {
+              id: 'eleven-lukas',
+              name: 'Lukas — Studio (DE)',
+              language: 'de',
+              previewUrl: 'https://example.com/eleven-lukas.mp3',
+            },
+            {
+              id: 'eleven-anna',
+              name: 'Anna — Editorial (DE)',
+              language: 'de',
+              previewUrl: 'https://example.com/eleven-anna.mp3',
+            },
+          ],
+        });
+      }
       return json(route, {
         voices: [
           { id: 'alloy', name: 'Alloy', language: 'de-DE' },
