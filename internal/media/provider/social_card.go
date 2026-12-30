@@ -8,6 +8,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"strings"
 
 	_ "golang.org/x/image/webp"
@@ -213,6 +214,8 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 	}
 	spec.AspectRatio = "9:16"
 
+	reelOpts := reelOptionsFromParams(req.Params)
+
 	model := strings.TrimSpace(req.Model)
 	browserURLs := paramStringSlice(req.Params, "browserUrls")
 	wantBrowser := strings.EqualFold(model, "zenit-browser-reel-v1") || len(browserURLs) > 0
@@ -237,7 +240,7 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 			})
 		}
 		if capErr == nil && len(screens) > 0 {
-			res, rerr := card.RenderBrowserReel(ctx, spec, theme, screens)
+			res, rerr := card.RenderBrowserReelWithOptions(ctx, spec, theme, screens, reelOpts)
 			if rerr != nil {
 				return Output{}, newProviderError(s.ID(), 0, rerr.Error(), rerr)
 			}
@@ -266,7 +269,7 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 		model = "zenit-reel-v1"
 	}
 
-	res, err := card.RenderReel(ctx, spec, theme)
+	res, err := card.RenderReelWithOptions(ctx, spec, theme, reelOpts)
 	if err != nil {
 		return Output{}, newProviderError(s.ID(), 0, err.Error(), err)
 	}
@@ -287,6 +290,64 @@ func (s *SocialCard) GenerateVideo(ctx context.Context, req VideoRequest) (Outpu
 	}
 	enrichOutput(&out)
 	return out, nil
+}
+
+func reelOptionsFromParams(params map[string]any) card.ReelOptions {
+	rawMode := strings.ToLower(paramString(params, "reelAudioMode"))
+	voiceoverPath := paramString(params, "voiceoverPath")
+
+	var audioOpts card.ReelAudioOptions
+	switch rawMode {
+	case string(card.ReelAudioAmbient):
+		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioAmbient}
+	case string(card.ReelAudioVoiceover):
+		if voiceoverPath != "" {
+			audioOpts = card.ReelAudioOptions{
+				Mode:          card.ReelAudioVoiceover,
+				VoiceoverPath: voiceoverPath,
+			}
+		} else {
+			audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
+		}
+	case "", string(card.ReelAudioSilent), "silence":
+		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
+	default:
+		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
+	}
+
+	return card.ReelOptions{
+		TargetDurationSecs: paramFloat64(params, "targetDurationSecs"),
+		Audio:              audioOpts,
+	}
+}
+
+func paramFloat64(params map[string]any, key string) float64 {
+	if len(params) == 0 {
+		return 0
+	}
+	var v float64
+	switch n := params[key].(type) {
+	case float64:
+		v = n
+	case float32:
+		v = float64(n)
+	case int:
+		v = float64(n)
+	case int64:
+		v = float64(n)
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil {
+			return 0
+		}
+		v = f
+	default:
+		return 0
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return v
 }
 
 func paramBool(params map[string]any, key string) bool {
