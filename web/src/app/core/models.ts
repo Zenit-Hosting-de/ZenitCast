@@ -892,9 +892,190 @@ export interface TopPost {
   likes: number;
   shares: number;
   comments: number;
+  saves?: number;
   clicks: number;
   score: number;
   engagementRate: number;
+  format?: string;
+  formatLabel?: string;
+  pillarId?: string;
+  pillarName?: string;
+}
+
+export interface InsightsFilter {
+  days?: number;
+  platform?: string;
+}
+
+export type InsightsExportFormat = 'csv' | 'json';
+
+export interface InsightsKPIs {
+  posts: number;
+  reach: number;
+  impressions: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  saves: number;
+  clicks: number;
+  engagements: number;
+  engagementRate: number;
+  avgScore: number;
+}
+
+export interface InsightsDeltas {
+  postsPct?: number;
+  reachPct?: number;
+  impressionsPct?: number;
+  engagementsPct?: number;
+  engagementRatePp?: number;
+  likesPct?: number;
+  commentsPct?: number;
+  sharesPct?: number;
+  savesPct?: number;
+  clicksPct?: number;
+}
+
+export interface TrendSeriesPoint {
+  date: string;
+  posts: number;
+  reach: number;
+  impressions: number;
+  engagements: number;
+  engagementRate: number;
+  avgScore: number;
+}
+
+export interface FormatPerformance {
+  format: string;
+  label: string;
+  model?: string;
+  posts: number;
+  reach: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+  medianScore: number;
+  avgEngagementRate: number;
+  medianEngagementRate: number;
+  avgReach: number;
+  medianReach: number;
+}
+
+export interface InsightsOverview {
+  windowDays: number;
+  platform?: string;
+  timezone: string;
+  granularity: 'day' | 'week';
+  generatedAt: string;
+  sampleSize: number;
+  lowSampleWarning: boolean;
+  current: InsightsKPIs;
+  previous: InsightsKPIs;
+  deltas: InsightsDeltas;
+  topFormat?: FormatPerformance;
+  series: TrendSeriesPoint[];
+}
+
+export interface PillarPerformance {
+  pillarId: string;
+  pillarName: string;
+  posts: number;
+  sharePct: number;
+  reach: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+  medianScore: number;
+  avgEngagementRate: number;
+  medianEngagementRate: number;
+}
+
+export interface HeatmapSlot {
+  /** 0 = Sunday .. 6 = Saturday (Go time.Weekday). */
+  weekday: number;
+  /** 0..23 in Europe/Berlin. */
+  hour: number;
+  posts: number;
+  avgScore: number;
+  medianScore: number;
+  avgEngagementRate: number;
+  avgReach: number;
+}
+
+export interface MediaCostHintCount {
+  provider: string;
+  costHint: string;
+  count: number;
+}
+
+export interface PipelineHealthStats {
+  totalPublications: number;
+  publishedCount: number;
+  failedCount: number;
+  pendingCount: number;
+  successRate: number;
+  errorRate: number;
+  avgMediaDurationMs: number;
+  mediaReadyCount: number;
+  mediaFailedCount: number;
+  mediaCostHints: MediaCostHintCount[];
+  llmTotalCalls: number;
+  llmSuccessRate: number;
+  llmAvgDurationMs: number;
+  llmTotalCharsIn: number;
+  llmTotalCharsOut: number;
+}
+
+export interface InsightsBreakdown {
+  windowDays: number;
+  platform?: string;
+  timezone: string;
+  generatedAt: string;
+  byFormat: FormatPerformance[];
+  byPillar: PillarPerformance[];
+  heatmap: HeatmapSlot[];
+  pipelineHealth: PipelineHealthStats;
+}
+
+export type RecommendationSeverity = 'info' | 'success' | 'warning';
+
+export interface RecommendationItem {
+  id: string;
+  category: string;
+  severity: RecommendationSeverity;
+  title: string;
+  detail: string;
+  metric?: string;
+  sampleSize: number;
+}
+
+export type PostAnomalyDirection = 'high' | 'low';
+
+export interface PostAnomaly {
+  publicationId: string;
+  draftId: string;
+  platform: string;
+  format: string;
+  textSnippet: string;
+  direction: PostAnomalyDirection;
+  score: number;
+  medianScore: number;
+  ratio: number;
+  publishedAt: string;
+}
+
+export interface InsightsRecommendations {
+  windowDays: number;
+  platform?: string;
+  generatedAt: string;
+  sampleSize: number;
+  minRecommendedSample: number;
+  lowSampleWarning: boolean;
+  items: RecommendationItem[];
+  topPosts: TopPost[];
+  flopPosts: TopPost[];
+  anomalies: PostAnomaly[];
 }
 
 export interface PlatformPerformance {

@@ -23,10 +23,12 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import {
+  BadgeStatus,
   StatusLabel,
   WEEKDAYS,
   formatDate,
   formatDateTime,
+  formatDuration,
   formatNumber,
   platformName,
   statusOf,
@@ -39,7 +41,16 @@ import {
   AutopilotTrigger,
   CommunityInteractionLog,
   CommunityOverview,
-  PostInsightsReport,
+  FormatPerformance,
+  HeatmapSlot,
+  InsightsBreakdown,
+  InsightsExportFormat,
+  InsightsFilter,
+  InsightsOverview,
+  InsightsRecommendations,
+  PillarPerformance,
+  RecommendationSeverity,
+  TopPost,
 } from '../core/models';
 import { Session } from '../core/session';
 import { actionErrorMessage, sanitizeErrorText } from '../shared/action-error';
@@ -49,10 +60,34 @@ import { resourceValue } from '../shared/resource';
 import { Time } from '../shared/time';
 
 const WINDOW_OPTIONS: ZSegmentOption[] = [
-  { value: '14', label: '14 Tage' },
-  { value: '30', label: '30 Tage' },
-  { value: '60', label: '60 Tage (2 Monate)' },
-  { value: '90', label: '90 Tage' },
+  { value: '7', label: '7T' },
+  { value: '30', label: '30T' },
+  { value: '90', label: '90T' },
+  { value: '365', label: '1J' },
+];
+
+const POST_RANKING_OPTIONS: ZSegmentOption[] = [
+  { value: 'top', label: 'Top-Beiträge' },
+  { value: 'flop', label: 'Flop-Beiträge' },
+];
+
+const HEATMAP_WEEKDAYS: ReadonlyArray<{ weekday: number; short: string; full: string }> = [
+  { weekday: 1, short: 'Mo', full: 'Montag' },
+  { weekday: 2, short: 'Di', full: 'Dienstag' },
+  { weekday: 3, short: 'Mi', full: 'Mittwoch' },
+  { weekday: 4, short: 'Do', full: 'Donnerstag' },
+  { weekday: 5, short: 'Fr', full: 'Freitag' },
+  { weekday: 6, short: 'Sa', full: 'Samstag' },
+  { weekday: 0, short: 'So', full: 'Sonntag' },
+];
+
+const HEATMAP_BLOCKS: ReadonlyArray<{ label: string; startHour: number; endHour: number }> = [
+  { label: '00–04', startHour: 0, endHour: 4 },
+  { label: '04–08', startHour: 4, endHour: 8 },
+  { label: '08–12', startHour: 8, endHour: 12 },
+  { label: '12–16', startHour: 12, endHour: 16 },
+  { label: '16–20', startHour: 16, endHour: 20 },
+  { label: '20–24', startHour: 20, endHour: 24 },
 ];
 
 const MEDIA_KIND_STATUS: Record<string, StatusLabel> = {
@@ -100,6 +135,12 @@ const COMMUNITY_OUTCOME_STATUS: Record<string, StatusLabel> = {
   error: { label: 'Fehler', badge: 'danger' },
 };
 
+const RECOMMENDATION_SEVERITY_LABEL: Record<RecommendationSeverity, StatusLabel> = {
+  info: { label: 'Hinweis', badge: 'info' },
+  success: { label: 'Stärke', badge: 'success' },
+  warning: { label: 'Achtung', badge: 'warning' },
+};
+
 const AUTOPILOT_TOPIC_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
   {
     label: 'Produkt-Spotlight',
@@ -128,33 +169,102 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
   maximumFractionDigits: 1,
 });
 
-const CSV_FORMULA_PREFIX = /^\s*[=+\-@|]|^\s*[\t\r\n]/;
+const ratioFmt = new Intl.NumberFormat('de-DE', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
 
-interface PlatformBar {
+const shortDateFmt = new Intl.DateTimeFormat('de-DE', {
+  day: '2-digit',
+  month: '2-digit',
+});
+
+export type PillarSortKey =
+  | 'pillarName'
+  | 'posts'
+  | 'sharePct'
+  | 'reach'
+  | 'medianEngagementRate'
+  | 'avgEngagementRate'
+  | 'avgScore';
+
+type SortDirection = 'asc' | 'desc';
+
+interface FormatBar {
   key: string;
   label: string;
-  note?: string;
-  scorePct: number;
-  engagementsPct: number;
-  scoreText: string;
-  engagementsText: string;
-}
-
-interface BestTimeBar {
-  key: string;
-  label: string;
-  scorePct: number;
-  scoreText: string;
+  model?: string;
+  ratePct: number;
+  reachPct: number;
+  rateText: string;
+  reachText: string;
   postsText: string;
 }
 
-interface DailyTrendBar {
+interface TrendSvgBar {
+  key: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+  tooltip: string;
+}
+
+interface TrendSvgAxisLabel {
+  key: string;
+  x: number;
+  label: string;
+}
+
+interface TrendSvgModel {
+  bars: TrendSvgBar[];
+  polylinePoints: string;
+  xLabels: TrendSvgAxisLabel[];
+  yGridLines: number[];
+  maxReachLabel: string;
+  midReachLabel: string;
+  maxRateLabel: string;
+  midRateLabel: string;
+  summaryText: string;
+}
+
+interface HeatmapCell {
+  key: string;
+  weekday: number;
+  weekdayShort: string;
+  weekdayFull: string;
+  blockLabel: string;
+  posts: number;
+  avgScore: number;
+  avgEngagementRate: number;
+  avgReach: number;
+  level: 0 | 1 | 2 | 3 | 4;
+  isBest: boolean;
+  valueText: string;
+  postsText: string;
+  ariaLabel: string;
+}
+
+interface HeatmapRow {
+  weekday: number;
+  short: string;
+  full: string;
+  cells: HeatmapCell[];
+}
+
+interface HeatmapModel {
+  rows: HeatmapRow[];
+  bestCell: HeatmapCell | null;
+  hasData: boolean;
+}
+
+interface DeltaBadgeItem {
   key: string;
   label: string;
-  scorePct: number;
-  engagementsPct: number;
-  scoreText: string;
-  engagementsText: string;
+  text: string;
+  status: BadgeStatus;
 }
 
 function safeNumber(value: number | null | undefined): string {
@@ -168,6 +278,10 @@ function finitePositive(value: number | null | undefined): number {
   return value !== null && value !== undefined && Number.isFinite(value) && value > 0
     ? value
     : 0;
+}
+
+function finiteOrZero(value: number | null | undefined): number {
+  return value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
 }
 
 function barPercent(value: number | null | undefined, max: number): number {
@@ -191,337 +305,289 @@ function safeExternalUrl(url: string | null | undefined): string | null {
   }
 }
 
-function formatWeekday(weekday: number | null | undefined): string {
-  if (weekday === null || weekday === undefined || !Number.isInteger(weekday)) {
-    return '–';
-  }
-  return WEEKDAYS[weekday] ?? '–';
-}
-
-function formatSlotHour(hour: number | null | undefined): string {
-  if (hour === null || hour === undefined || !Number.isFinite(hour)) {
-    return '–';
-  }
-  const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
-  return `${String(clamped).padStart(2, '0')}:00\u00a0Uhr`;
-}
-
 function formatScoreValue(score: number | null | undefined): string {
   return score === null || score === undefined || !Number.isFinite(score)
     ? '–'
     : scoreFmt.format(score);
 }
 
-/**
- * Neutralizes spreadsheet formula injection (CWE-1236) and applies
- * RFC-4180 quoting for semicolon-delimited CSV cells.
- */
-export function formatCsvCell(value: string | number | null | undefined): string {
-  if (value === null || value === undefined) {
-    return '';
+function formatRateValue(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) {
+    return '–';
   }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      return '';
+  return `${rateFmt.format(rate * 100)}\u00a0%`;
+}
+
+function formatPercentValue(pct: number | null | undefined): string {
+  if (pct === null || pct === undefined || !Number.isFinite(pct)) {
+    return '–';
+  }
+  return `${rateFmt.format(pct)}\u00a0%`;
+}
+
+function formatSignedDeltaPct(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null;
+  }
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${rateFmt.format(Math.abs(value))}\u00a0%`;
+}
+
+function formatSignedDeltaPp(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null;
+  }
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${rateFmt.format(Math.abs(value))}\u00a0Pp`;
+}
+
+function deltaBadgeStatus(value: number | null | undefined): BadgeStatus {
+  if (value === null || value === undefined || !Number.isFinite(value) || value === 0) {
+    return 'neutral';
+  }
+  return value > 0 ? 'success' : 'danger';
+}
+
+function formatShortAxisDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (match) {
+    const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    if (!Number.isNaN(d.getTime())) {
+      return shortDateFmt.format(d);
     }
-    const numText = String(value);
-    return CSV_FORMULA_PREFIX.test(numText) ? `'${numText}` : numText;
   }
-  const sanitized = CSV_FORMULA_PREFIX.test(value) ? `'${value}` : value;
-  if (/[;"\r\n]/.test(sanitized)) {
-    return `"${sanitized.replace(/"/g, '""')}"`;
+  return formatDate(value);
+}
+
+function buildTrendSvgModel(overview: InsightsOverview | undefined): TrendSvgModel | null {
+  const series = overview?.series ?? [];
+  if (series.length === 0) {
+    return null;
   }
-  return sanitized;
+  const plotLeft = 56;
+  const plotRight = 584;
+  const plotTop = 20;
+  const plotBottom = 196;
+  const plotWidth = plotRight - plotLeft;
+  const plotHeight = plotBottom - plotTop;
+
+  const maxReach = Math.max(0, ...series.map((p) => finitePositive(p.reach)));
+  const maxRate = Math.max(0, ...series.map((p) => finitePositive(p.engagementRate)));
+  const slotWidth = plotWidth / series.length;
+  const barWidth = Math.min(36, Math.max(4, Math.round(slotWidth * 0.56 * 10) / 10));
+
+  const bars: TrendSvgBar[] = series.map((pt, i) => {
+    const reach = finitePositive(pt.reach);
+    const rate = finitePositive(pt.engagementRate);
+    const h = maxReach > 0 ? Math.round((reach / maxReach) * plotHeight * 10) / 10 : 0;
+    const x = Math.round((plotLeft + i * slotWidth + (slotWidth - barWidth) / 2) * 10) / 10;
+    const y = Math.round((plotBottom - h) * 10) / 10;
+    const cx = Math.round((plotLeft + i * slotWidth + slotWidth / 2) * 10) / 10;
+    const cy =
+      maxRate > 0
+        ? Math.round((plotBottom - (rate / maxRate) * plotHeight) * 10) / 10
+        : plotBottom;
+    const tooltip = `${formatDate(pt.date)}: Reichweite ${safeNumber(pt.reach)}, Engagement-Rate ${formatRateValue(pt.engagementRate)}, ${safeNumber(pt.posts)} Beiträge`;
+    return {
+      key: `${i}-${pt.date}`,
+      x,
+      y,
+      width: barWidth,
+      height: h,
+      cx,
+      cy,
+      tooltip,
+    };
+  });
+
+  const polylinePoints =
+    bars.length >= 2 ? bars.map((b) => `${b.cx},${b.cy}`).join(' ') : '';
+
+  const maxLabels = 6;
+  const labelIndices = new Set<number>();
+  if (series.length <= maxLabels) {
+    for (let i = 0; i < series.length; i++) {
+      labelIndices.add(i);
+    }
+  } else {
+    labelIndices.add(0);
+    labelIndices.add(series.length - 1);
+    const step = (series.length - 1) / (maxLabels - 1);
+    for (let k = 1; k < maxLabels - 1; k++) {
+      labelIndices.add(Math.round(k * step));
+    }
+  }
+  const xLabels: TrendSvgAxisLabel[] = [...labelIndices]
+    .sort((a, b) => a - b)
+    .map((idx) => ({
+      key: `${idx}-${series[idx].date}`,
+      x: bars[idx].cx,
+      label: formatShortAxisDate(series[idx].date),
+    }));
+
+  const totalReach = series.reduce((sum, pt) => sum + finitePositive(pt.reach), 0);
+  let peakIdx = 0;
+  for (let i = 1; i < series.length; i++) {
+    if (finitePositive(series[i].reach) > finitePositive(series[peakIdx].reach)) {
+      peakIdx = i;
+    }
+  }
+  const peakPoint = series[peakIdx];
+  const summaryText = `${series.length} Datenpunkte, Gesamtreichweite ${safeNumber(totalReach)}, höchster Wert am ${formatDate(peakPoint.date)} (${safeNumber(peakPoint.reach)} Reichweite, ${formatRateValue(peakPoint.engagementRate)} Engagement-Rate).`;
+
+  return {
+    bars,
+    polylinePoints,
+    xLabels,
+    yGridLines: [
+      plotTop,
+      Math.round((plotTop + plotHeight / 2) * 10) / 10,
+      plotBottom,
+    ],
+    maxReachLabel: safeNumber(maxReach),
+    midReachLabel: safeNumber(Math.round(maxReach / 2)),
+    maxRateLabel: formatRateValue(maxRate),
+    midRateLabel: formatRateValue(maxRate / 2),
+    summaryText,
+  };
+}
+
+function buildHeatmapModel(slots: HeatmapSlot[]): HeatmapModel {
+  const buckets = new Map<
+    string,
+    { posts: number; scoreSum: number; rateSum: number; reachSum: number }
+  >();
+
+  for (const slot of slots) {
+    if (!Number.isInteger(slot.weekday) || slot.weekday < 0 || slot.weekday > 6) {
+      continue;
+    }
+    if (!Number.isFinite(slot.hour) || slot.hour < 0 || slot.hour > 23) {
+      continue;
+    }
+    const posts = finitePositive(slot.posts);
+    if (posts === 0) {
+      continue;
+    }
+    const blockIdx = Math.min(5, Math.max(0, Math.floor(Math.trunc(slot.hour) / 4)));
+    const key = `${slot.weekday}-${blockIdx}`;
+    const acc = buckets.get(key) ?? { posts: 0, scoreSum: 0, rateSum: 0, reachSum: 0 };
+    acc.posts += posts;
+    acc.scoreSum += finitePositive(slot.avgScore) * posts;
+    acc.rateSum += finitePositive(slot.avgEngagementRate) * posts;
+    acc.reachSum += finitePositive(slot.avgReach) * posts;
+    buckets.set(key, acc);
+  }
+
+  let maxRate = 0;
+  let maxScore = 0;
+  let maxPosts = 0;
+  for (const acc of buckets.values()) {
+    if (acc.posts > 0) {
+      maxRate = Math.max(maxRate, acc.rateSum / acc.posts);
+      maxScore = Math.max(maxScore, acc.scoreSum / acc.posts);
+      maxPosts = Math.max(maxPosts, acc.posts);
+    }
+  }
+
+  const metricOf = (acc: { posts: number; scoreSum: number; rateSum: number }): number => {
+    if (acc.posts <= 0) {
+      return 0;
+    }
+    if (maxRate > 0) {
+      return acc.rateSum / acc.posts;
+    }
+    if (maxScore > 0) {
+      return acc.scoreSum / acc.posts;
+    }
+    return acc.posts;
+  };
+  const maxMetric = maxRate > 0 ? maxRate : maxScore > 0 ? maxScore : maxPosts;
+
+  let bestKey: string | null = null;
+  let bestMetric = -1;
+  let bestPosts = -1;
+  for (const [key, acc] of buckets.entries()) {
+    const val = metricOf(acc);
+    if (val > bestMetric || (val === bestMetric && acc.posts > bestPosts)) {
+      bestMetric = val;
+      bestPosts = acc.posts;
+      bestKey = key;
+    }
+  }
+
+  let bestCell: HeatmapCell | null = null;
+  const rows: HeatmapRow[] = HEATMAP_WEEKDAYS.map((day) => {
+    const cells: HeatmapCell[] = HEATMAP_BLOCKS.map((block, blockIdx) => {
+      const key = `${day.weekday}-${blockIdx}`;
+      const acc = buckets.get(key);
+      if (!acc || acc.posts === 0) {
+        return {
+          key,
+          weekday: day.weekday,
+          weekdayShort: day.short,
+          weekdayFull: day.full,
+          blockLabel: block.label,
+          posts: 0,
+          avgScore: 0,
+          avgEngagementRate: 0,
+          avgReach: 0,
+          level: 0,
+          isBest: false,
+          valueText: '–',
+          postsText: '',
+          ariaLabel: `${day.full}, ${block.label} Uhr (Europe/Berlin): Keine Beiträge`,
+        };
+      }
+      const avgScore = acc.scoreSum / acc.posts;
+      const avgRate = acc.rateSum / acc.posts;
+      const avgReach = acc.reachSum / acc.posts;
+      const ratio = maxMetric > 0 ? metricOf(acc) / maxMetric : 0;
+      const level: 1 | 2 | 3 | 4 =
+        ratio > 0.75 ? 4 : ratio > 0.5 ? 3 : ratio > 0.25 ? 2 : 1;
+      const isBest = key === bestKey;
+      const valueText = maxRate > 0 ? formatRateValue(avgRate) : formatScoreValue(avgScore);
+      const cell: HeatmapCell = {
+        key,
+        weekday: day.weekday,
+        weekdayShort: day.short,
+        weekdayFull: day.full,
+        blockLabel: block.label,
+        posts: acc.posts,
+        avgScore,
+        avgEngagementRate: avgRate,
+        avgReach,
+        level,
+        isBest,
+        valueText,
+        postsText: `n=${safeNumber(acc.posts)}`,
+        ariaLabel: `${day.full}, ${block.label} Uhr (Europe/Berlin): ${safeNumber(acc.posts)} ${acc.posts === 1 ? 'Beitrag' : 'Beiträge'}, Ø Engagement ${formatRateValue(avgRate)}, Ø Score ${formatScoreValue(avgScore)}, Ø Reichweite ${safeNumber(Math.round(avgReach))}${isBest ? ' (Bestes Zeitfenster)' : ''}`,
+      };
+      if (isBest) {
+        bestCell = cell;
+      }
+      return cell;
+    });
+    return {
+      weekday: day.weekday,
+      short: day.short,
+      full: day.full,
+      cells,
+    };
+  });
+
+  return {
+    rows,
+    bestCell,
+    hasData: buckets.size > 0,
+  };
 }
 
 /**
- * Builds a UTF-8 BOM, semicolon-delimited, RFC-4180 compliant CSV export
- * for the current insights report with formula-injection neutralization.
- */
-export function buildInsightsCsv(
-  report: PostInsightsReport,
-  community?: CommunityOverview | null,
-): string {
-  const header: Array<string | number> = [
-    'Sektion',
-    'Bezeichnung',
-    'Plattform',
-    'Medientyp',
-    'Provider',
-    'Modell',
-    'Datum',
-    'Wochentag',
-    'Uhrzeit',
-    'Posts',
-    'Impressionen',
-    'Interaktionen',
-    'Likes',
-    'Kommentare',
-    'Shares',
-    'Klicks',
-    'Score',
-    'Engagement-Rate',
-    'URL',
-    'Text',
-  ];
-
-  const rows: Array<Array<string | number | null | undefined>> = [header];
-
-  rows.push([
-    'Übersicht',
-    `Letzte ${safeNumber(report.windowDays)} Tage`,
-    report.platform ? platformName(report.platform) : 'Alle Plattformen',
-    '',
-    '',
-    '',
-    report.generatedAt,
-    '',
-    '',
-    report.totalPosts,
-    report.totalImpressions,
-    report.totalEngagements,
-    '',
-    '',
-    '',
-    '',
-    report.avgScore,
-    '',
-    '',
-    '',
-  ]);
-
-  for (const post of report.topPosts) {
-    rows.push([
-      'Top-Post',
-      post.publicationId,
-      platformName(post.platform),
-      statusOf(MEDIA_KIND_STATUS, post.mediaKind || 'none').label,
-      post.provider,
-      post.model,
-      post.publishedAt,
-      '',
-      '',
-      1,
-      post.impressions,
-      '',
-      post.likes,
-      post.comments,
-      post.shares,
-      post.clicks,
-      post.score,
-      post.engagementRate,
-      safeExternalUrl(post.externalUrl) ?? '',
-      post.textSnippet,
-    ]);
-  }
-
-  for (const row of report.byPlatform) {
-    rows.push([
-      'Plattform',
-      platformName(row.platform),
-      platformName(row.platform),
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      row.posts,
-      row.impressions,
-      row.engagements,
-      '',
-      '',
-      '',
-      '',
-      row.avgScore,
-      row.avgEngagementRate,
-      '',
-      '',
-    ]);
-  }
-
-  for (const row of report.byMediaKind) {
-    rows.push([
-      'Medientyp',
-      statusOf(MEDIA_KIND_STATUS, row.mediaKind || 'none').label,
-      '',
-      statusOf(MEDIA_KIND_STATUS, row.mediaKind || 'none').label,
-      '',
-      '',
-      '',
-      '',
-      '',
-      row.posts,
-      row.impressions,
-      row.engagements,
-      '',
-      '',
-      '',
-      '',
-      row.avgScore,
-      row.avgEngagementRate,
-      '',
-      '',
-    ]);
-  }
-
-  for (const row of report.byProvider) {
-    rows.push([
-      'Provider',
-      row.provider,
-      '',
-      '',
-      row.provider,
-      '',
-      '',
-      '',
-      '',
-      row.posts,
-      row.impressions,
-      row.engagements,
-      '',
-      '',
-      '',
-      '',
-      row.avgScore,
-      '',
-      '',
-      '',
-    ]);
-  }
-
-  for (const row of report.topHashtags) {
-    const tag = row.tag.startsWith('#') ? row.tag : `#${row.tag}`;
-    rows.push([
-      'Hashtag',
-      tag,
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      row.posts,
-      '',
-      row.totalEngagements,
-      '',
-      '',
-      '',
-      '',
-      row.avgScore,
-      '',
-      '',
-      '',
-    ]);
-  }
-
-  for (const slot of report.bestTimes) {
-    rows.push([
-      'Beste Zeit',
-      `${formatWeekday(slot.weekday)} ${formatSlotHour(slot.hour)}`,
-      '',
-      '',
-      '',
-      '',
-      '',
-      formatWeekday(slot.weekday),
-      formatSlotHour(slot.hour),
-      slot.posts,
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      slot.avgScore,
-      '',
-      '',
-      '',
-    ]);
-  }
-
-  for (const pt of report.dailyTrend) {
-    rows.push([
-      'Tagesverlauf',
-      pt.date,
-      '',
-      '',
-      '',
-      '',
-      pt.date,
-      '',
-      '',
-      pt.posts,
-      pt.impressions,
-      pt.engagements,
-      '',
-      '',
-      '',
-      '',
-      pt.avgScore,
-      '',
-      '',
-      '',
-    ]);
-  }
-
-  for (const rec of report.recommendations) {
-    rows.push([
-      'Empfehlung',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      rec,
-    ]);
-  }
-
-  if (community) {
-    rows.push([
-      'Community',
-      'Discord Community',
-      'Discord',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      community.interactions24h,
-      '',
-      '',
-      '',
-      community.totalClaims,
-      '',
-      community.dmSuccessRate,
-      '',
-      `Interaktionen (24 h): ${safeNumber(community.interactions24h)}, Gutschein-Einlösungen: ${safeNumber(community.totalClaims)}, DM-Zustellrate: ${rateFmt.format((Number.isFinite(community.dmSuccessRate) ? community.dmSuccessRate : 0) * 100)} %`,
-    ]);
-  }
-
-  return `\uFEFF${rows.map((row) => row.map(formatCsvCell).join(';')).join('\r\n')}\r\n`;
-}
-
-/**
- * Insights & Autopilot page (/insights): performance analytics over published
- * posts, data-driven recommendations, and daily autopilot status/triggering.
+ * Insights & Autopilot page (/insights): social performance analytics
+ * (overview, SVG trend chart, format & pillar breakdowns, Berlin heatmap),
+ * pipeline health, recommendations/anomalies, top/flop posts, community hub
+ * summary, and daily autopilot management.
  */
 @Component({
   selector: 'app-insights-page',
@@ -550,230 +616,128 @@ export function buildInsightsCsv(
   ],
   styles: [
     `
-      .insights-filters {
-        align-items: flex-end;
-      }
-
-      .insights-filter-select {
-        max-inline-size: 28ch;
-        flex: 1 1 22ch;
-      }
-
-      .insights-filter-status {
-        margin-block-end: var(--space-2);
-        color: var(--text-muted);
-      }
-
+      .insights-filters { align-items: flex-end; }
+      .insights-filter-select { max-inline-size: 28ch; flex: 1 1 22ch; }
+      .insights-filter-status { margin-block-end: var(--space-2); color: var(--text-muted); }
       @media (width < 40rem) {
-        .insights-filter-select {
-          max-inline-size: none;
-          inline-size: 100%;
-          flex-basis: 100%;
-        }
+        .insights-filter-select { max-inline-size: none; inline-size: 100%; flex-basis: 100%; }
       }
-
-      .insights-snippet {
-        white-space: normal;
-        min-inline-size: 20ch;
-        max-inline-size: 42ch;
-        overflow-wrap: anywhere;
-      }
-
-      .insights-run-summary {
-        white-space: normal;
-        min-inline-size: 20ch;
-        max-inline-size: 48ch;
-        overflow-wrap: anywhere;
-      }
-
-      .insights-nowrap {
-        white-space: nowrap;
-      }
-
-      .insights-col-sub {
-        display: block;
-        font-weight: 400;
-        color: var(--text-muted);
-      }
-
-      .insights-platform-note {
-        margin-block-start: var(--space-1);
-        color: var(--text-muted);
-        white-space: normal;
-      }
-
-      .insights-meta {
-        margin-block-start: var(--space-1);
-      }
-
-      .insights-divider {
-        padding-block-start: var(--space-3);
-        border-block-start: thin solid var(--border);
-      }
-
-      .insights-toggle-row {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .insights-community-header {
+      .insights-delta-strip,
+      .insights-panel-bar {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        justify-content: space-between;
         gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
-        border-block-end: thin solid var(--border);
       }
-
-      .insights-community-sub {
-        margin: 0;
-        color: var(--text-muted);
-      }
-
-      .insights-presets {
-        margin-block-start: var(--space-1);
-      }
-
-      .insights-run-links {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-        margin-block-start: var(--space-1);
-      }
-
-      .insights-chart-block {
-        padding: var(--space-4);
-        border-block-end: thin solid var(--border);
-      }
-
-      .insights-chart-caption {
-        margin: 0 0 var(--space-3);
-        color: var(--text-muted);
-      }
-
-      .insights-chart-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-3);
-        margin-block-end: var(--space-3);
-        color: var(--text-muted);
-      }
-
-      .insights-legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-1);
-      }
-
-      .insights-legend-swatch {
-        display: inline-block;
-        inline-size: var(--space-2);
-        block-size: var(--space-2);
-        border-radius: var(--radius-full);
-        background: var(--accent);
-      }
-
-      .insights-legend-swatch--secondary {
-        background: var(--chart-1);
-      }
-
-      .insights-bars {
-        display: grid;
-        gap: var(--space-3);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .insights-bar-row {
-        display: grid;
-        grid-template-columns: minmax(10ch, 16ch) minmax(0, 1fr) minmax(9ch, auto);
-        align-items: center;
-        gap: var(--space-2) var(--space-3);
-      }
-
-      .insights-bar-label {
-        min-inline-size: 0;
-        overflow-wrap: anywhere;
-        font-weight: 500;
-      }
-
-      .insights-bar-note {
-        display: block;
-        font-weight: 400;
-        color: var(--text-muted);
-      }
-
-      .insights-bar-group {
-        display: grid;
-        gap: var(--space-1);
-        min-inline-size: 0;
-      }
-
-      .insights-bar-track {
-        display: block;
-        inline-size: 100%;
-        block-size: var(--space-3);
-        overflow: hidden;
-        border: thin solid var(--border);
-        border-radius: var(--radius-full);
-        background: var(--surface-raised);
-      }
-
-      .insights-bar-fill {
-        display: block;
-        block-size: 100%;
-        border-radius: var(--radius-full);
-        background: var(--accent);
-      }
-
-      .insights-bar-fill--secondary {
-        background: var(--chart-1);
-      }
-
-      .insights-bar-value {
-        text-align: end;
-        white-space: nowrap;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .insights-bar-sub {
-        display: block;
-        color: var(--text-muted);
-      }
-
+      .insights-delta-strip { border-block-start: thin solid var(--border); }
+      .insights-panel-bar { justify-content: space-between; border-block-end: thin solid var(--border); }
+      .insights-delta-label,
+      .insights-panel-sub,
+      .insights-sort-indicator,
+      .insights-heatmap-count,
+      .insights-rec-detail,
+      .insights-col-sub,
+      .insights-platform-note,
+      .insights-bar-note,
+      .insights-bar-sub,
+      .insights-heatmap-head,
+      .insights-heatmap-day { color: var(--text-muted); }
+      .insights-panel-sub,
+      .insights-rec-detail { margin: 0; }
+      .insights-trend-wrap { display: grid; gap: var(--space-3); }
+      .insights-trend-svg { display: block; inline-size: 100%; block-size: auto; overflow: visible; }
+      .insights-svg-grid { stroke: var(--border); stroke-dasharray: 0.25rem 0.25rem; }
+      .insights-svg-axis-label { fill: var(--text-muted); font-family: var(--font-mono); font-size: 0.6875rem; }
+      .insights-svg-bar { fill: var(--chart-1); }
+      .insights-svg-line { fill: none; stroke: var(--accent); stroke-width: 0.15625rem; stroke-linecap: round; stroke-linejoin: round; }
+      .insights-svg-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 0.09375rem; }
+      .insights-chart-block { padding: var(--space-4); border-block-end: thin solid var(--border); }
+      .insights-chart-legend,
+      .insights-heatmap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); color: var(--text-muted); }
+      .insights-heatmap-legend { margin-block-start: var(--space-3); }
+      .insights-legend-item,
+      .insights-toggle-row { display: inline-flex; align-items: center; gap: var(--space-1); }
+      .insights-toggle-row { gap: var(--space-2); }
+      .insights-legend-swatch { display: inline-block; inline-size: var(--space-2); block-size: var(--space-2); border-radius: var(--radius-full); background: var(--accent); }
+      .insights-legend-swatch--secondary,
+      .insights-bar-fill--secondary { background: var(--chart-1); }
+      .insights-bars,
+      .insights-rec-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+      .insights-bars { margin-block-start: var(--space-3); }
+      .insights-bar-row { display: grid; grid-template-columns: minmax(12ch, 18ch) minmax(0, 1fr) minmax(11ch, auto); align-items: center; gap: var(--space-2) var(--space-3); }
+      .insights-bar-label { min-inline-size: 0; overflow-wrap: anywhere; font-weight: 500; }
+      .insights-bar-note,
+      .insights-col-sub { display: block; font-weight: 400; }
+      .insights-bar-group { display: grid; gap: var(--space-1); min-inline-size: 0; }
+      .insights-bar-track { display: block; inline-size: 100%; block-size: var(--space-3); overflow: hidden; border: thin solid var(--border); border-radius: var(--radius-full); background: var(--surface-raised); }
+      .insights-bar-fill { display: block; block-size: 100%; border-radius: var(--radius-full); background: var(--accent); }
+      .insights-bar-value { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .insights-bar-sub { display: block; }
       @media (width < 40rem) {
-        .insights-bar-row {
-          grid-template-columns: minmax(0, 1fr) auto;
-        }
-
-        .insights-bar-label {
-          grid-column: 1 / -1;
-        }
+        .insights-bar-row { grid-template-columns: minmax(0, 1fr) auto; }
+        .insights-bar-label { grid-column: 1 / -1; }
       }
+      .insights-sort-btn { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: none; color: inherit; font-family: inherit; font-size: inherit; font-weight: inherit; cursor: pointer; }
+      .insights-sort-btn:hover { color: var(--text); }
+      .insights-sort-btn:focus-visible { outline: 0.125rem solid var(--focus); outline-offset: var(--space-1); border-radius: var(--radius-sm); }
+      .insights-heatmap-best { margin: 0 0 var(--space-3); }
+      .insights-heatmap-wrap { max-inline-size: 100%; overflow-x: auto; }
+      .insights-heatmap-grid { display: grid; gap: var(--space-1); min-inline-size: 31rem; }
+      .insights-heatmap-row { display: grid; grid-template-columns: 3.25rem repeat(6, minmax(4.5rem, 1fr)); gap: var(--space-1); }
+      .insights-heatmap-head { text-align: center; padding-block: var(--space-1); font-family: var(--font-mono); }
+      .insights-heatmap-day { display: flex; align-items: center; font-weight: 600; }
+      .insights-heatmap-cell { display: grid; place-items: center; min-block-size: var(--control-md); padding: var(--space-1); border: thin solid var(--border); border-radius: var(--radius-sm); text-align: center; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+      .insights-heatmap-swatch { display: inline-block; inline-size: var(--space-3); block-size: var(--space-3); border: thin solid var(--border); border-radius: var(--radius-sm); }
+      [data-level='0'] { background: var(--surface-raised); color: var(--text-subtle); border-color: var(--border); }
+      [data-level='1'] { background: var(--surface-hover); color: var(--text-muted); border-color: var(--border); }
+      [data-level='2'] { background: var(--info-subtle); color: var(--text); border-color: var(--info); }
+      [data-level='3'] { background: var(--success-subtle); color: var(--text); border-color: var(--success); }
+      [data-level='4'] { background: var(--accent-subtle); color: var(--text); border-color: var(--accent); }
+      [data-best='true'] { outline: 0.125rem solid var(--accent); outline-offset: calc(-1 * var(--space-1)); font-weight: 600; }
+      .insights-rec-item { display: grid; gap: var(--space-1); padding: var(--space-3); border: thin solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
+      .insights-rec-head,
+      .insights-run-links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+      .insights-rec-title { font-weight: 600; }
+      .insights-snippet,
+      .insights-run-summary { white-space: normal; min-inline-size: 20ch; max-inline-size: 44ch; overflow-wrap: anywhere; }
+      .insights-nowrap { white-space: nowrap; }
+      .insights-platform-note,
+      .insights-meta,
+      .insights-presets,
+      .insights-run-links { margin-block-start: var(--space-1); }
+      .insights-platform-note { white-space: normal; }
+      .insights-divider { padding-block-start: var(--space-3); border-block-start: thin solid var(--border); }
     `,
   ],
   template: `
     <z-page-header
       title="Insights &amp; Autopilot"
-      sub="Performance-Auswertung veröffentlichter Beiträge und Steuerung der täglichen Beitragserstellung."
+      sub="Social-Performance, Format- &amp; Pillar-Vergleich, Pipeline-Gesundheit und täglicher Autopilot."
     >
       <button
         zBtn="secondary"
         type="button"
-        [disabled]="!canExportCsv()"
-        (click)="exportCsv()"
+        [loading]="exportingFormat() === 'csv'"
+        [disabled]="!canExport()"
+        (click)="exportData('csv')"
       >
         CSV exportieren
       </button>
       <button
+        zBtn="secondary"
+        type="button"
+        [loading]="exportingFormat() === 'json'"
+        [disabled]="!canExport()"
+        (click)="exportData('json')"
+      >
+        JSON exportieren
+      </button>
+      <button
         zBtn="ghost"
         type="button"
-        [loading]="insights.isLoading() || autopilot.isLoading()"
-        [disabled]="insights.isLoading() || autopilot.isLoading()"
+        [loading]="anyLoading()"
+        [disabled]="anyLoading()"
         (click)="refreshAll()"
       >
         Aktualisieren
@@ -819,41 +783,61 @@ export function buildInsightsCsv(
       />
     }
 
-    @if (insights.error()) {
+    @if (overview.error()) {
       <app-load-error
-        title="Die Insights konnten nicht geladen werden"
-        [error]="insights.error()"
-        (retry)="insights.reload()"
+        title="Die Insights-Übersicht konnte nicht geladen werden"
+        [error]="overview.error()"
+        (retry)="overview.reload()"
       />
-    } @else if (insights.isLoading() && !insights.hasValue()) {
+    } @else if (overview.isLoading() && !overview.hasValue()) {
       <app-loading label="Insights werden geladen" />
-    } @else if (report(); as r) {
-      <section aria-label="Kennzahlen-Übersicht" [attr.aria-busy]="insights.isLoading()">
+    } @else if (overviewData(); as ov) {
+      <section aria-label="Kennzahlen-Übersicht" [attr.aria-busy]="overview.isLoading()">
         <z-panel flush>
           <z-metrics>
             <z-metric
-              label="Veröffentlichte Posts"
-              [value]="num(r.totalPosts)"
-              [sub]="windowSub(r.windowDays)"
+              label="Reichweite"
+              [value]="num(ov.current.reach)"
+              [sub]="reachMetricSub(ov)"
             />
             <z-metric
-              label="Impressionen"
-              [value]="num(r.totalImpressions)"
-              [sub]="platformFilterSub()"
+              label="Engagement-Rate"
+              [value]="formatRate(ov.current.engagementRate)"
+              [sub]="engagementMetricSub(ov)"
             />
             <z-metric
-              label="Interaktionen"
-              [value]="num(r.totalEngagements)"
-              sub="Likes / Reaktionen, Shares, Kommentare / Threads, Klicks"
+              label="Veröffentlichte Beiträge"
+              [value]="num(ov.current.posts)"
+              [sub]="postsMetricSub(ov)"
             />
             <z-metric
-              label="Ø Beliebtheits-Score"
-              [value]="formatScore(r.avgScore)"
-              [sub]="'Stand ' + dateTime(r.generatedAt)"
+              label="Top-Format"
+              [value]="ov.topFormat ? ov.topFormat.label : '–'"
+              [sub]="topFormatSub(ov.topFormat)"
             />
           </z-metrics>
+          @if (deltaBadges().length > 0) {
+            <div class="insights-delta-strip" aria-label="Vergleich zur Vorperiode">
+              <span class="caption insights-delta-label">ggü. Vorperiode:</span>
+              @for (item of deltaBadges(); track item.key) {
+                <z-badge [status]="item.status">{{ item.label }} {{ item.text }}</z-badge>
+              }
+            </div>
+          }
         </z-panel>
       </section>
+
+      @if (showLowSampleWarning(ov)) {
+        <z-alert
+          status="warning"
+          icon="warning"
+          [title]="lowSampleTitle(ov)"
+        >
+          Im gewählten Zeitraum liegen weniger als {{ minSampleThreshold() }} ausgewertete Beiträge
+          vor. Medianwerte, Perioden-Deltas und Empfehlungen sind daher nur eingeschränkt
+          belastbar.
+        </z-alert>
+      }
 
       @if (hasDiscordData()) {
         <z-alert status="info" icon="info" title="Hinweis zu Discord-Kennzahlen">
@@ -863,66 +847,658 @@ export function buildInsightsCsv(
         </z-alert>
       }
 
-      <z-panel title="Empfehlungen („Was am besten funktioniert“)" headingLevel="2">
-        @if (r.recommendations.length === 0) {
-          <p class="app-text z-subtle">
-            Sobald genügend Beitragsdaten vorliegen, erscheinen hier datenbasierte Empfehlungen für
-            Medientyp, Zeiten und Themen.
-          </p>
-        } @else {
-          <ul class="app-list">
-            @for (rec of r.recommendations; track $index) {
-              <li>{{ rec }}</li>
-            }
-          </ul>
-        }
-      </z-panel>
-
-      @if (r.totalPosts === 0 && r.topPosts.length === 0) {
+      @if (isEmptyOverview(ov)) {
         <z-panel title="Auswertung im Zeitraum" headingLevel="2">
           <z-empty-state title="Noch keine veröffentlichten Beiträge im gewählten Zeitraum">
             @if (platform() === 'discord') {
               Für Discord wurden im gewählten Zeitraum keine Kennzahlen gefunden. Kennzahlen werden
               nur über Bot-Konten erfasst (Webhooks liefern keine Messwerte).
             } @else {
-              Wähle einen größeren Zeitraum oder prüfe den Filter. Sobald Beiträge veröffentlicht
-              und Kennzahlen abgerufen sind, erscheinen hier Top-Posts und Vergleiche.
+              Wähle einen größeren Zeitraum oder prüfe den Plattform-Filter. Sobald Beiträge
+              veröffentlicht und Kennzahlen abgerufen sind, erscheinen hier Verlauf, Vergleiche und
+              Empfehlungen.
             }
-            @if (canResetFilter()) {
+            @if (canExpandOrReset()) {
               <button
                 zEmptyAction
                 zBtn="secondary"
                 type="button"
-                (click)="platform() ? clearFilters() : resetFilters()"
+                (click)="platform() ? clearFilters() : expandWindow()"
               >
-                {{ platform() ? 'Filter zurücksetzen' : '90 Tage anzeigen' }}
+                {{
+                  platform()
+                    ? 'Filter zurücksetzen'
+                    : windowDays() === '90'
+                      ? '1 Jahr anzeigen'
+                      : '90 Tage anzeigen'
+                }}
               </button>
             }
           </z-empty-state>
         </z-panel>
       } @else {
-        <z-panel title="Beliebteste Beiträge (Top-Posts)" headingLevel="2" flush>
-          @if (r.topPosts.length === 0) {
-            <z-empty-state title="Keine Top-Posts im Zeitraum">
+        <z-panel title="Reichweite &amp; Engagement-Verlauf" headingLevel="2">
+          @if (trendSvg(); as chart) {
+            <div class="insights-trend-wrap">
+              <div class="insights-chart-legend caption">
+                <span class="insights-legend-item">
+                  <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
+                  Reichweite (Balken)
+                </span>
+                <span class="insights-legend-item">
+                  <span class="insights-legend-swatch"></span>
+                  Engagement-Rate (Linie)
+                </span>
+                <span>
+                  {{ ov.granularity === 'week' ? 'Wochenwerte' : 'Tageswerte' }} ·
+                  {{ ov.timezone || 'Europe/Berlin' }}
+                </span>
+              </div>
+              <svg
+                class="insights-trend-svg"
+                viewBox="0 0 640 240"
+                role="img"
+                [attr.aria-label]="trendAriaLabel(ov)"
+              >
+                <title>{{ trendTitle(ov) }}</title>
+                <desc>{{ chart.summaryText }}</desc>
+                @for (y of chart.yGridLines; track y) {
+                  <line x1="56" [attr.y1]="y" x2="584" [attr.y2]="y" class="insights-svg-grid" />
+                }
+                <text x="48" y="24" text-anchor="end" class="insights-svg-axis-label">
+                  {{ chart.maxReachLabel }}
+                </text>
+                <text x="48" y="112" text-anchor="end" class="insights-svg-axis-label">
+                  {{ chart.midReachLabel }}
+                </text>
+                <text x="48" y="200" text-anchor="end" class="insights-svg-axis-label">0</text>
+                <text x="592" y="24" text-anchor="start" class="insights-svg-axis-label">
+                  {{ chart.maxRateLabel }}
+                </text>
+                <text x="592" y="112" text-anchor="start" class="insights-svg-axis-label">
+                  {{ chart.midRateLabel }}
+                </text>
+                <text x="592" y="200" text-anchor="start" class="insights-svg-axis-label">0 %</text>
+                @for (bar of chart.bars; track bar.key) {
+                  <rect
+                    class="insights-svg-bar"
+                    [attr.x]="bar.x"
+                    [attr.y]="bar.y"
+                    [attr.width]="bar.width"
+                    [attr.height]="bar.height"
+                    rx="3"
+                  >
+                    <title>{{ bar.tooltip }}</title>
+                  </rect>
+                }
+                @if (chart.polylinePoints) {
+                  <polyline class="insights-svg-line" [attr.points]="chart.polylinePoints" />
+                }
+                @for (pt of chart.bars; track pt.key) {
+                  <circle
+                    class="insights-svg-dot"
+                    [attr.cx]="pt.cx"
+                    [attr.cy]="pt.cy"
+                    r="4"
+                  >
+                    <title>{{ pt.tooltip }}</title>
+                  </circle>
+                }
+                @for (lbl of chart.xLabels; track lbl.key) {
+                  <text [attr.x]="lbl.x" y="224" text-anchor="middle" class="insights-svg-axis-label">
+                    {{ lbl.label }}
+                  </text>
+                }
+              </svg>
+              <p class="z-visually-hidden">{{ chart.summaryText }}</p>
+            </div>
+          } @else {
+            <p class="app-text z-subtle">
+              Noch keine Zeitreihen-Daten im gewählten Zeitraum.
+            </p>
+          }
+        </z-panel>
+      }
+    }
+
+    @if (breakdown.error()) {
+      <app-load-error
+        title="Die Aufschlüsselungen konnten nicht geladen werden"
+        [error]="breakdown.error()"
+        (retry)="breakdown.reload()"
+      />
+    } @else if (breakdownData(); as bd) {
+      @if (!isEmptyOverview(overviewData()) || bd.byFormat.length > 0 || bd.byPillar.length > 0 || bd.heatmap.length > 0) {
+        <z-panel title="Format-Vergleich" headingLevel="2" flush>
+          @if (bd.byFormat.length === 0) {
+            <div class="app-panel-inset">
+              <p class="app-text z-subtle">Noch keine Format-Daten im gewählten Zeitraum.</p>
+            </div>
+          } @else {
+            <div class="insights-chart-block">
+              <div class="insights-chart-legend caption" aria-hidden="true">
+                <span class="insights-legend-item">
+                  <span class="insights-legend-swatch"></span>
+                  Median Engagement-Rate
+                </span>
+                <span class="insights-legend-item">
+                  <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
+                  Ø Reichweite
+                </span>
+              </div>
+              <ul
+                class="insights-bars"
+                aria-label="Format-Vergleich nach Median Engagement-Rate und Ø Reichweite"
+              >
+                @for (bar of formatBars(); track bar.key) {
+                  <li class="insights-bar-row">
+                    <span class="insights-bar-label">
+                      {{ bar.label }}
+                      @if (bar.model) {
+                        <span class="caption z-mono insights-bar-note">{{ bar.model }}</span>
+                      }
+                    </span>
+                    <span class="insights-bar-group" aria-hidden="true">
+                      <span class="insights-bar-track">
+                        <span
+                          class="insights-bar-fill"
+                          [style.inline-size.%]="bar.ratePct"
+                        ></span>
+                      </span>
+                      <span class="insights-bar-track">
+                        <span
+                          class="insights-bar-fill insights-bar-fill--secondary"
+                          [style.inline-size.%]="bar.reachPct"
+                        ></span>
+                      </span>
+                    </span>
+                    <span class="insights-bar-value z-mono">
+                      <span>
+                        <span class="z-visually-hidden">Median Engagement-Rate </span>
+                        {{ bar.rateText }}
+                      </span>
+                      <span class="caption insights-bar-sub">
+                        Ø {{ bar.reachText }} · {{ bar.postsText }}
+                      </span>
+                    </span>
+                  </li>
+                }
+              </ul>
+            </div>
+            <z-table-container ariaLabel="Format-Vergleich">
+              <table zTable>
+                <caption class="z-visually-hidden">
+                  Performance-Vergleich nach Beitragsformat inkl. Median- und Durchschnittswerten
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Format</th>
+                    <th scope="col" zNum>n</th>
+                    <th scope="col" zNum>Median Engagement</th>
+                    <th scope="col" zNum>Ø Engagement</th>
+                    <th scope="col" zNum>Median Score</th>
+                    <th scope="col" zNum>Ø Score</th>
+                    <th scope="col" zNum>Reichweite</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of bd.byFormat; track row.format + '-' + (row.model || '')) {
+                    <tr>
+                      <th scope="row">
+                        {{ row.label || row.format }}
+                        @if (row.model) {
+                          <div class="caption z-mono insights-platform-note">{{ row.model }}</div>
+                        }
+                      </th>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(row.posts) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>
+                        {{ formatRate(row.medianEngagementRate) }}
+                      </td>
+                      <td class="z-mono insights-nowrap" zNum>
+                        {{ formatRate(row.avgEngagementRate) }}
+                      </td>
+                      <td class="z-mono insights-nowrap" zNum>
+                        {{ formatScore(row.medianScore) }}
+                      </td>
+                      <td class="z-mono insights-nowrap" zNum>{{ formatScore(row.avgScore) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>
+                        {{ num(row.reach) }}
+                        <span class="caption insights-col-sub">
+                          Med. {{ num(Math.round(finiteOrZero(row.medianReach))) }}
+                        </span>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </z-panel>
+
+        <div class="app-columns">
+          <z-panel title="Pillar-Performance" headingLevel="2" flush>
+            @if (sortedPillars().length === 0) {
+              <div class="app-panel-inset">
+                <p class="app-text z-subtle">Noch keine Pillar-Daten im gewählten Zeitraum.</p>
+              </div>
+            } @else {
+              <z-table-container ariaLabel="Pillar-Performance">
+                <table zTable>
+                  <caption class="z-visually-hidden">
+                    Sortierbare Performance-Übersicht nach Content-Pillar
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" [attr.aria-sort]="pillarAriaSort('pillarName')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('pillarName')"
+                        >
+                          Pillar
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('pillarName')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('posts')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('posts')"
+                        >
+                          Beiträge (n)
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('posts')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('sharePct')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('sharePct')"
+                        >
+                          Anteil %
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('sharePct')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('reach')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('reach')"
+                        >
+                          Reichweite
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('reach')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('medianEngagementRate')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('medianEngagementRate')"
+                        >
+                          Median Engagement
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('medianEngagementRate')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('avgEngagementRate')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('avgEngagementRate')"
+                        >
+                          Ø Engagement
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('avgEngagementRate')
+                          }}</span>
+                        </button>
+                      </th>
+                      <th scope="col" zNum [attr.aria-sort]="pillarAriaSort('avgScore')">
+                        <button
+                          type="button"
+                          class="insights-sort-btn"
+                          (click)="togglePillarSort('avgScore')"
+                        >
+                          Ø Score
+                          <span class="insights-sort-indicator" aria-hidden="true">{{
+                            pillarSortArrow('avgScore')
+                          }}</span>
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of sortedPillars(); track row.pillarId) {
+                      <tr>
+                        <th scope="row">{{ row.pillarName || row.pillarId }}</th>
+                        <td class="z-mono insights-nowrap" zNum>{{ num(row.posts) }}</td>
+                        <td class="z-mono insights-nowrap" zNum>
+                          {{ formatPercent(row.sharePct) }}
+                        </td>
+                        <td class="z-mono insights-nowrap" zNum>{{ num(row.reach) }}</td>
+                        <td class="z-mono insights-nowrap" zNum>
+                          {{ formatRate(row.medianEngagementRate) }}
+                        </td>
+                        <td class="z-mono insights-nowrap" zNum>
+                          {{ formatRate(row.avgEngagementRate) }}
+                        </td>
+                        <td class="z-mono insights-nowrap" zNum>{{ formatScore(row.avgScore) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+
+          <z-panel title="Wochentag × Uhrzeit-Heatmap (Europe/Berlin)" headingLevel="2">
+            @if (heatmap(); as hm) {
+              @if (!hm.hasData) {
+                <p class="app-text z-subtle">
+                  Noch keine Zeitfenster-Daten im gewählten Zeitraum.
+                </p>
+              } @else {
+                @if (hm.bestCell; as best) {
+                  <p class="app-text insights-heatmap-best">
+                    <z-badge status="success" dot>Bestes Zeitfenster</z-badge>
+                    {{ best.weekdayFull }}, {{ best.blockLabel }}&nbsp;Uhr ·
+                    {{ best.valueText }} · n&nbsp;=&nbsp;{{ num(best.posts) }}
+                  </p>
+                }
+                <div class="insights-heatmap-wrap">
+                  <div
+                    class="insights-heatmap-grid"
+                    role="grid"
+                    aria-label="Wochentag mal Uhrzeit Heatmap in Europe/Berlin"
+                  >
+                    <div role="row" class="insights-heatmap-row">
+                      <div role="columnheader" class="insights-heatmap-head">
+                        <span class="z-visually-hidden">Wochentag</span>
+                      </div>
+                      @for (block of heatmapBlocks; track block.label) {
+                        <div role="columnheader" class="insights-heatmap-head caption">
+                          {{ block.label }}
+                        </div>
+                      }
+                    </div>
+                    @for (row of hm.rows; track row.weekday) {
+                      <div role="row" class="insights-heatmap-row">
+                        <div role="rowheader" class="insights-heatmap-day" [attr.title]="row.full">
+                          {{ row.short }}
+                        </div>
+                        @for (cell of row.cells; track cell.key) {
+                          <div
+                            role="gridcell"
+                            class="insights-heatmap-cell caption"
+                            [attr.data-level]="cell.level"
+                            [attr.data-best]="cell.isBest ? 'true' : null"
+                            [attr.title]="cell.ariaLabel"
+                            [attr.aria-label]="cell.ariaLabel"
+                          >
+                            <span>{{ cell.valueText }}</span>
+                            @if (cell.postsText) {
+                              <span class="insights-heatmap-count">{{ cell.postsText }}</span>
+                            }
+                          </div>
+                        }
+                      </div>
+                    }
+                  </div>
+                </div>
+                <div class="insights-heatmap-legend caption" aria-label="Intensitätslegende">
+                  <span>Intensität:</span>
+                  <span class="insights-legend-item">
+                    <span class="insights-heatmap-swatch" data-level="0" aria-hidden="true"></span>
+                    Keine
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-heatmap-swatch" data-level="1" aria-hidden="true"></span>
+                    Niedrig
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-heatmap-swatch" data-level="2" aria-hidden="true"></span>
+                    Mittel
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-heatmap-swatch" data-level="3" aria-hidden="true"></span>
+                    Hoch
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-heatmap-swatch" data-level="4" aria-hidden="true"></span>
+                    Top
+                  </span>
+                </div>
+              }
+            }
+          </z-panel>
+        </div>
+      }
+
+      <section class="app-content" aria-label="Pipeline- und Produktions-Gesundheit">
+        <z-panel title="Pipeline- &amp; Produktions-Gesundheit" headingLevel="2" flush>
+          <div class="insights-panel-bar">
+            <p class="caption insights-panel-sub">
+              Technische Zustell-, Medien- und KI-Kennzahlen — getrennt von der Social-Performance.
+            </p>
+            <z-badge
+              [status]="bd.pipelineHealth.errorRate > 0.1 ? 'warning' : 'success'"
+              dot
+            >
+              {{
+                bd.pipelineHealth.errorRate > 0.1 ? 'Erhöhte Fehlerrate' : 'Pipeline stabil'
+              }}
+            </z-badge>
+          </div>
+          <z-metrics>
+            <z-metric
+              label="Erfolgsquote"
+              [value]="formatRate(bd.pipelineHealth.successRate)"
+              [sub]="
+                num(bd.pipelineHealth.publishedCount) +
+                ' von ' +
+                num(bd.pipelineHealth.totalPublications) +
+                ' veröffentlicht · ' +
+                num(bd.pipelineHealth.pendingCount) +
+                ' ausstehend'
+              "
+            />
+            <z-metric
+              label="Fehlerquote"
+              [value]="formatRate(bd.pipelineHealth.errorRate)"
+              [sub]="num(bd.pipelineHealth.failedCount) + ' fehlgeschlagene Veröffentlichungen'"
+            />
+            <z-metric
+              label="Ø Renderzeit"
+              [value]="formatDur(bd.pipelineHealth.avgMediaDurationMs)"
+              [sub]="
+                num(bd.pipelineHealth.mediaReadyCount) +
+                ' bereit · ' +
+                num(bd.pipelineHealth.mediaFailedCount) +
+                ' fehlgeschlagen'
+              "
+            />
+            <z-metric
+              label="LLM-Erfolgsquote"
+              [value]="formatRate(bd.pipelineHealth.llmSuccessRate)"
+              [sub]="
+                'Ø ' +
+                formatDur(bd.pipelineHealth.llmAvgDurationMs) +
+                ' · ' +
+                num(bd.pipelineHealth.llmTotalCalls) +
+                ' Aufrufe'
+              "
+            />
+          </z-metrics>
+          <div class="app-panel-inset">
+            <dl class="app-facts">
+              <dt>LLM-Zeichen (Ein / Aus)</dt>
+              <dd class="z-mono">
+                {{ num(bd.pipelineHealth.llmTotalCharsIn) }} /
+                {{ num(bd.pipelineHealth.llmTotalCharsOut) }}
+              </dd>
+              <dt>Media-Kostenhinweise</dt>
+              <dd>
+                @if (bd.pipelineHealth.mediaCostHints.length === 0) {
+                  <span class="z-subtle">Keine Kostenhinweise im Zeitraum.</span>
+                } @else {
+                  <span class="z-cluster">
+                    @for (
+                      hint of bd.pipelineHealth.mediaCostHints;
+                      track hint.provider + '-' + hint.costHint
+                    ) {
+                      <z-badge status="neutral">
+                        {{ hint.provider }}: {{ hint.costHint }} ({{ num(hint.count) }})
+                      </z-badge>
+                    }
+                  </span>
+                }
+              </dd>
+            </dl>
+          </div>
+        </z-panel>
+      </section>
+    }
+
+    @if (recommendations.error()) {
+      <app-load-error
+        title="Empfehlungen und Beitrags-Rankings konnten nicht geladen werden"
+        [error]="recommendations.error()"
+        (retry)="recommendations.reload()"
+      />
+    } @else if (recommendationsData(); as rec) {
+      <section class="app-content" aria-label="Empfehlungen, Ausreißer und Beitrags-Ranking">
+        <div class="app-columns">
+          <z-panel title="Empfehlungen („Was am besten funktioniert“)" headingLevel="2">
+            @if (rec.items.length === 0) {
+              <p class="app-text z-subtle">
+                Sobald genügend Beitragsdaten vorliegen, erscheinen hier datenbasierte Empfehlungen
+                für Format, Pillar und Posting-Zeiten.
+              </p>
+            } @else {
+              <ul class="insights-rec-list">
+                @for (item of rec.items; track item.id) {
+                  <li class="insights-rec-item">
+                    <div class="insights-rec-head">
+                      <z-badge [status]="recommendationStatus(item.severity).badge" dot>
+                        {{ recommendationStatus(item.severity).label }}
+                      </z-badge>
+                      <span class="insights-rec-title">{{ item.title }}</span>
+                      @if (item.metric) {
+                        <z-badge status="neutral">{{ item.metric }}</z-badge>
+                      }
+                      <span class="caption z-mono z-muted">n = {{ num(item.sampleSize) }}</span>
+                    </div>
+                    <p class="insights-rec-detail">{{ item.detail }}</p>
+                  </li>
+                }
+              </ul>
+            }
+          </z-panel>
+
+          <z-panel title="Ausreißer &amp; Anomalien" headingLevel="2" flush>
+            @if (rec.anomalies.length === 0) {
+              <div class="app-panel-inset">
+                <p class="app-text z-subtle">
+                  Keine auffälligen Ausreißer im gewählten Zeitraum erkannt.
+                </p>
+              </div>
+            } @else {
+              <z-table-container ariaLabel="Ausreißer und Anomalien">
+                <table zTable>
+                  <caption class="z-visually-hidden">
+                    Beiträge mit starker Abweichung vom Median-Score
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Beitrag</th>
+                      <th scope="col">Richtung</th>
+                      <th scope="col" zNum>Score / Median</th>
+                      <th scope="col" zNum>Faktor</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (an of rec.anomalies; track an.publicationId) {
+                      <tr>
+                        <td class="insights-snippet">
+                          <a [routerLink]="['/review', an.draftId]">{{
+                            an.textSnippet || '(ohne Text)'
+                          }}</a>
+                          <div class="z-muted caption insights-meta">
+                            {{ platformLabel(an.platform) }} · {{ an.format || '–' }} ·
+                            <app-time [value]="an.publishedAt" />
+                          </div>
+                        </td>
+                        <td>
+                          <z-badge [status]="an.direction === 'high' ? 'success' : 'warning'" dot>
+                            {{ an.direction === 'high' ? 'Positiv' : 'Negativ' }}
+                          </z-badge>
+                        </td>
+                        <td class="z-mono insights-nowrap" zNum>
+                          {{ formatScore(an.score) }} / {{ formatScore(an.medianScore) }}
+                        </td>
+                        <td class="z-mono insights-nowrap" zNum>{{ formatRatio(an.ratio) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+        </div>
+
+        <z-panel title="Beitrags-Ranking" headingLevel="2" flush>
+          <div class="insights-panel-bar">
+            <p class="caption insights-panel-sub">
+              {{
+                postRankingMode() === 'top'
+                  ? 'Beste veröffentlichte Beiträge im Zeitraum'
+                  : 'Schwächste veröffentlichte Beiträge im Zeitraum'
+              }}
+            </p>
+            <z-segment
+              [options]="postRankingOptions"
+              [(value)]="postRankingMode"
+              ariaLabel="Beitrags-Ranking umschalten"
+            />
+          </div>
+          @if (rankedPosts().length === 0) {
+            <z-empty-state
+              [title]="
+                postRankingMode() === 'top'
+                  ? 'Keine Top-Beiträge im Zeitraum'
+                  : 'Keine Flop-Beiträge im Zeitraum'
+              "
+            >
               Für den gewählten Filter wurden keine Beiträge gefunden.
             </z-empty-state>
           } @else {
-            <z-table-container ariaLabel="Beliebteste Beiträge">
+            <z-table-container
+              [ariaLabel]="
+                postRankingMode() === 'top' ? 'Top-Beiträge' : 'Flop-Beiträge'
+              "
+            >
               <table zTable>
                 <caption class="z-visually-hidden">
-                  Beliebteste veröffentlichte Beiträge im Zeitraum von
                   {{
-                    r.windowDays
+                    postRankingMode() === 'top'
+                      ? 'Top-Beiträge im Zeitraum von ' + rec.windowDays + ' Tagen'
+                      : 'Flop-Beiträge im Zeitraum von ' + rec.windowDays + ' Tagen'
                   }}
-                  Tagen
                 </caption>
                 <thead>
                   <tr>
                     <th scope="col">Beitrag</th>
                     <th scope="col">Plattform</th>
-                    <th scope="col">Medientyp</th>
-                    <th scope="col">Provider</th>
-                    <th scope="col" zNum>Impressionen</th>
+                    <th scope="col">Format / Pillar</th>
+                    <th scope="col" zNum>Reichweite</th>
                     <th scope="col" zNum>
                       Likes
                       <span class="insights-col-sub caption">/ Reaktionen</span>
@@ -931,14 +1507,14 @@ export function buildInsightsCsv(
                       Kommentare
                       <span class="insights-col-sub caption">/ Threads</span>
                     </th>
+                    <th scope="col" zNum>Saves</th>
                     <th scope="col" zNum>Shares</th>
-                    <th scope="col" zNum>Klicks</th>
                     <th scope="col" zNum>Score</th>
                     <th scope="col" zNum>Engagement-Rate</th>
                   </tr>
                 </thead>
                 <tbody>
-                  @for (post of r.topPosts; track post.publicationId) {
+                  @for (post of rankedPosts(); track post.publicationId) {
                     <tr>
                       <td class="insights-snippet">
                         <a [routerLink]="['/review', post.draftId]">{{
@@ -962,21 +1538,18 @@ export function buildInsightsCsv(
                         }
                       </td>
                       <td>
-                        <z-badge [status]="mediaKindStatus(post.mediaKind).badge">{{
-                          mediaKindStatus(post.mediaKind).label
-                        }}</z-badge>
-                      </td>
-                      <td>
-                        <span class="z-mono">{{ post.provider || '–' }}</span>
-                        @if (post.model) {
-                          <div class="z-subtle z-mono">{{ post.model }}</div>
+                        <z-badge [status]="mediaKindStatus(post.mediaKind).badge">
+                          {{ post.formatLabel || mediaKindStatus(post.mediaKind).label }}
+                        </z-badge>
+                        @if (post.pillarName) {
+                          <div class="caption insights-platform-note">{{ post.pillarName }}</div>
                         }
                       </td>
-                      <td class="z-mono insights-nowrap" zNum>{{ num(post.impressions) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.reach) }}</td>
                       <td class="z-mono insights-nowrap" zNum>{{ num(post.likes) }}</td>
                       <td class="z-mono insights-nowrap" zNum>{{ num(post.comments) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.saves ?? 0) }}</td>
                       <td class="z-mono insights-nowrap" zNum>{{ num(post.shares) }}</td>
-                      <td class="z-mono insights-nowrap" zNum>{{ num(post.clicks) }}</td>
                       <td class="z-mono insights-nowrap" zNum>{{ formatScore(post.score) }}</td>
                       <td class="z-mono insights-nowrap" zNum>
                         {{ formatRate(post.engagementRate) }}
@@ -988,381 +1561,14 @@ export function buildInsightsCsv(
             </z-table-container>
           }
         </z-panel>
-
-        <div class="app-columns">
-          <z-panel title="Medientyp-Performance" headingLevel="2" flush>
-            @if (r.byMediaKind.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch keine Medientyp-Daten im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <z-table-container ariaLabel="Performance nach Medientyp">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Performance-Vergleich nach Medientyp
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Medientyp</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Impressionen</th>
-                      <th scope="col" zNum>Interaktionen</th>
-                      <th scope="col" zNum>Ø Score</th>
-                      <th scope="col" zNum>Ø Engagement</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (row of r.byMediaKind; track row.mediaKind) {
-                      <tr>
-                        <th scope="row">
-                          <z-badge [status]="mediaKindStatus(row.mediaKind).badge">{{
-                            mediaKindStatus(row.mediaKind).label
-                          }}</z-badge>
-                        </th>
-                        <td class="z-mono" zNum>{{ num(row.posts) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.impressions) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.engagements) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(row.avgScore) }}</td>
-                        <td class="z-mono" zNum>{{ formatRate(row.avgEngagementRate) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-
-          <z-panel title="Plattform-Performance" headingLevel="2" flush>
-            @if (r.byPlatform.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch keine Plattform-Daten im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <div class="insights-chart-block">
-                <div class="insights-chart-legend caption" aria-hidden="true">
-                  <span class="insights-legend-item">
-                    <span class="insights-legend-swatch"></span>
-                    Ø Score
-                  </span>
-                  <span class="insights-legend-item">
-                    <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
-                    Interaktionen
-                  </span>
-                </div>
-                <ul
-                  class="insights-bars"
-                  aria-label="Plattform-Verteilung nach Ø Beliebtheits-Score und Interaktionen"
-                >
-                  @for (bar of platformBars(); track bar.key) {
-                    <li class="insights-bar-row">
-                      <span class="insights-bar-label">
-                        {{ bar.label }}
-                        @if (bar.note) {
-                          <span class="caption insights-bar-note">{{ bar.note }}</span>
-                        }
-                      </span>
-                      <span class="insights-bar-group" aria-hidden="true">
-                        <span class="insights-bar-track">
-                          <span
-                            class="insights-bar-fill"
-                            [style.inline-size.%]="bar.scorePct"
-                          ></span>
-                        </span>
-                        <span class="insights-bar-track">
-                          <span
-                            class="insights-bar-fill insights-bar-fill--secondary"
-                            [style.inline-size.%]="bar.engagementsPct"
-                          ></span>
-                        </span>
-                      </span>
-                      <span class="insights-bar-value z-mono">
-                        <span>
-                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
-                        </span>
-                        <span class="caption insights-bar-sub">
-                          {{ bar.engagementsText }}
-                          <span aria-hidden="true">Int.</span>
-                          <span class="z-visually-hidden">Interaktionen</span>
-                        </span>
-                      </span>
-                    </li>
-                  }
-                </ul>
-              </div>
-              <z-table-container ariaLabel="Performance nach Plattform">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Performance-Vergleich nach Plattform
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Plattform</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Impressionen</th>
-                      <th scope="col" zNum>Interaktionen</th>
-                      <th scope="col" zNum>Ø Score</th>
-                      <th scope="col" zNum>Ø Engagement</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (row of r.byPlatform; track row.platform) {
-                      <tr>
-                        <th scope="row">
-                          {{ platformLabel(row.platform) }}
-                          @if (row.platform === 'discord') {
-                            <div class="caption insights-platform-note">
-                              Reaktionen &amp; Threads
-                            </div>
-                          }
-                        </th>
-                        <td class="z-mono" zNum>{{ num(row.posts) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.impressions) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.engagements) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(row.avgScore) }}</td>
-                        <td class="z-mono" zNum>{{ formatRate(row.avgEngagementRate) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-        </div>
-
-        <div class="app-columns">
-          <z-panel title="KI-Provider-Performance" headingLevel="2" flush>
-            @if (r.byProvider.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch keine Provider-Daten im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <z-table-container ariaLabel="Performance nach KI-Provider">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Performance-Vergleich nach KI-Provider
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Provider</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Impressionen</th>
-                      <th scope="col" zNum>Interaktionen</th>
-                      <th scope="col" zNum>Ø Score</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (row of r.byProvider; track row.provider) {
-                      <tr>
-                        <th scope="row" class="z-mono">{{ row.provider || '–' }}</th>
-                        <td class="z-mono" zNum>{{ num(row.posts) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.impressions) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.engagements) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(row.avgScore) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-
-          <z-panel title="Top-Hashtags" headingLevel="2" flush>
-            @if (r.topHashtags.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch keine Hashtag-Daten im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <z-table-container ariaLabel="Erfolgreichste Hashtags">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Erfolgreichste Hashtags nach Score
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Hashtag</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Interaktionen</th>
-                      <th scope="col" zNum>Ø Score</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (row of r.topHashtags; track row.tag) {
-                      <tr>
-                        <th scope="row" class="z-mono">{{ formatTag(row.tag) }}</th>
-                        <td class="z-mono" zNum>{{ num(row.posts) }}</td>
-                        <td class="z-mono" zNum>{{ num(row.totalEngagements) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(row.avgScore) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-        </div>
-
-        <div class="app-columns">
-          <z-panel title="Beste Posting-Zeiten" headingLevel="2" flush>
-            @if (r.bestTimes.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch keine Zeitfenster-Daten im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <div class="insights-chart-block">
-                <p class="caption insights-chart-caption">Ø Beliebtheits-Score nach Zeitfenster</p>
-                <ul
-                  class="insights-bars"
-                  aria-label="Beste Posting-Zeiten nach Ø Beliebtheits-Score"
-                >
-                  @for (bar of bestTimeBars(); track bar.key) {
-                    <li class="insights-bar-row">
-                      <span class="insights-bar-label">{{ bar.label }}</span>
-                      <span class="insights-bar-track" aria-hidden="true">
-                        <span
-                          class="insights-bar-fill"
-                          [style.inline-size.%]="bar.scorePct"
-                        ></span>
-                      </span>
-                      <span class="insights-bar-value z-mono">
-                        <span>
-                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
-                        </span>
-                        <span class="caption insights-bar-sub">{{ bar.postsText }}</span>
-                      </span>
-                    </li>
-                  }
-                </ul>
-              </div>
-              <z-table-container ariaLabel="Beste Posting-Zeiten">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Beste Wochentage und Uhrzeiten nach Ø Beliebtheits-Score
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Wochentag</th>
-                      <th scope="col">Uhrzeit</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Ø Score</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (slot of r.bestTimes; track slot.weekday + '-' + slot.hour) {
-                      <tr>
-                        <th scope="row">{{ weekdayLabel(slot.weekday) }}</th>
-                        <td class="z-mono">{{ formatHour(slot.hour) }}</td>
-                        <td class="z-mono" zNum>{{ num(slot.posts) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(slot.avgScore) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-
-          <z-panel title="Täglicher Verlauf" headingLevel="2" flush>
-            @if (r.dailyTrend.length === 0) {
-              <div class="app-panel-inset">
-                <p class="app-text z-subtle">
-                  Noch kein Tagesverlauf im gewählten Zeitraum.
-                </p>
-              </div>
-            } @else {
-              <div class="insights-chart-block">
-                <div class="insights-chart-legend caption" aria-hidden="true">
-                  <span class="insights-legend-item">
-                    <span class="insights-legend-swatch"></span>
-                    Ø Score
-                  </span>
-                  <span class="insights-legend-item">
-                    <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
-                    Interaktionen
-                  </span>
-                </div>
-                <ul
-                  class="insights-bars"
-                  aria-label="Täglicher Verlauf der letzten 14 Tage nach Ø Score und Interaktionen"
-                >
-                  @for (bar of dailyTrendBars(); track bar.key) {
-                    <li class="insights-bar-row">
-                      <span class="insights-bar-label z-mono">{{ bar.label }}</span>
-                      <span class="insights-bar-group" aria-hidden="true">
-                        <span class="insights-bar-track">
-                          <span
-                            class="insights-bar-fill"
-                            [style.inline-size.%]="bar.scorePct"
-                          ></span>
-                        </span>
-                        <span class="insights-bar-track">
-                          <span
-                            class="insights-bar-fill insights-bar-fill--secondary"
-                            [style.inline-size.%]="bar.engagementsPct"
-                          ></span>
-                        </span>
-                      </span>
-                      <span class="insights-bar-value z-mono">
-                        <span>
-                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
-                        </span>
-                        <span class="caption insights-bar-sub">
-                          {{ bar.engagementsText }}
-                          <span aria-hidden="true">Int.</span>
-                          <span class="z-visually-hidden">Interaktionen</span>
-                        </span>
-                      </span>
-                    </li>
-                  }
-                </ul>
-              </div>
-              <z-table-container ariaLabel="Täglicher Verlauf">
-                <table zTable>
-                  <caption class="z-visually-hidden">
-                    Täglicher Verlauf der Kennzahlen
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Datum</th>
-                      <th scope="col" zNum>Posts</th>
-                      <th scope="col" zNum>Impressionen</th>
-                      <th scope="col" zNum>Interaktionen</th>
-                      <th scope="col" zNum>Ø Score</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (pt of r.dailyTrend; track pt.date) {
-                      <tr>
-                        <th scope="row" class="z-mono">{{ formatTrendDate(pt.date) }}</th>
-                        <td class="z-mono" zNum>{{ num(pt.posts) }}</td>
-                        <td class="z-mono" zNum>{{ num(pt.impressions) }}</td>
-                        <td class="z-mono" zNum>{{ num(pt.engagements) }}</td>
-                        <td class="z-mono" zNum>{{ formatScore(pt.avgScore) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
-            }
-          </z-panel>
-        </div>
-      }
+      </section>
     }
 
     @if (communityOverview(); as c) {
       <section class="app-content" aria-label="Community-Engagement">
         <z-panel title="Community-Engagement (Discord)" headingLevel="2" flush>
-          <div class="insights-community-header">
-            <p class="caption insights-community-sub">
+          <div class="insights-panel-bar">
+            <p class="caption insights-panel-sub">
               Live-Kennzahlen aus Gutscheinen, Produkt-FAQs, Tarifen und DMs.
             </p>
             <a zBtn="secondary" size="sm" routerLink="/community">Community-Hub öffnen</a>
@@ -1447,7 +1653,9 @@ export function buildInsightsCsv(
               <z-badge [status]="ap.autoApprove ? 'warning' : 'success'" dot>{{
                 ap.autoApprove ? 'Auto-Freigabe: An' : 'Auto-Freigabe: Aus (Sicher)'
               }}</z-badge>
-              <z-badge status="neutral">{{ ap.includeAudio ? 'Audio: Ein' : 'Audio: Optional' }}</z-badge>
+              <z-badge status="neutral">{{
+                ap.includeAudio ? 'Audio: Ein' : 'Audio: Optional'
+              }}</z-badge>
               @if (ap.autoSchedule) {
                 <z-badge status="info">Auto-Planung: An</z-badge>
               }
@@ -1502,7 +1710,11 @@ export function buildInsightsCsv(
                       (input)="topicHint.set($any($event.target).value)"
                       placeholder="z. B. Produktupdate oder Praxistipp"
                     />
-                    <div class="z-cluster insights-presets" role="group" aria-label="Themen-Vorlagen">
+                    <div
+                      class="z-cluster insights-presets"
+                      role="group"
+                      aria-label="Themen-Vorlagen"
+                    >
                       @for (preset of topicPresets; track preset.label) {
                         <button
                           zBtn="ghost"
@@ -1659,23 +1871,41 @@ export class InsightsPage {
   private readonly session = inject(Session);
   private readonly toast = inject(ZToast);
 
+  protected readonly Math = Math;
   protected readonly windowOptions = WINDOW_OPTIONS;
+  protected readonly postRankingOptions = POST_RANKING_OPTIONS;
+  protected readonly heatmapBlocks = HEATMAP_BLOCKS;
   protected readonly topicPresets = AUTOPILOT_TOPIC_PRESETS;
-  protected readonly windowDays = signal<string>('60');
+
+  protected readonly windowDays = signal<string>('30');
   protected readonly platform = signal<string>('');
+  protected readonly postRankingMode = signal<string>('top');
+  protected readonly pillarSortKey = signal<PillarSortKey>('reach');
+  protected readonly pillarSortDir = signal<SortDirection>('desc');
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
+
+  protected readonly insightsFilter = computed<InsightsFilter>(() => ({
+    days: Number(this.windowDays()) || 30,
+    platform: this.platform() || undefined,
+  }));
 
   protected readonly platforms = resource({
     loader: ({ abortSignal }) => this.api.platforms(abortSignal),
   });
 
-  protected readonly insights = resource({
-    params: () => ({
-      days: Number(this.windowDays()) || 60,
-      platform: this.platform() || undefined,
-      limit: 15,
-    }),
-    loader: ({ params, abortSignal }) => this.api.postInsights(params, abortSignal),
+  protected readonly overview = resource({
+    params: () => this.insightsFilter(),
+    loader: ({ params, abortSignal }) => this.api.insightsOverview(params, abortSignal),
+  });
+
+  protected readonly breakdown = resource({
+    params: () => this.insightsFilter(),
+    loader: ({ params, abortSignal }) => this.api.insightsBreakdown(params, abortSignal),
+  });
+
+  protected readonly recommendations = resource({
+    params: () => this.insightsFilter(),
+    loader: ({ params, abortSignal }) => this.api.insightsRecommendations(params, abortSignal),
   });
 
   protected readonly autopilot = resource({
@@ -1687,123 +1917,208 @@ export class InsightsPage {
   });
 
   protected readonly platformOptions = computed(() => resourceValue(this.platforms) ?? []);
-  protected readonly report = computed(() => resourceValue(this.insights));
+  protected readonly overviewData = computed<InsightsOverview | undefined>(() =>
+    resourceValue(this.overview),
+  );
+  protected readonly breakdownData = computed<InsightsBreakdown | undefined>(() =>
+    resourceValue(this.breakdown),
+  );
+  protected readonly recommendationsData = computed<InsightsRecommendations | undefined>(() =>
+    resourceValue(this.recommendations),
+  );
   protected readonly autopilotStatus = computed(() => resourceValue(this.autopilot));
   protected readonly communityOverview = computed(() => resourceValue(this.community) ?? null);
   protected readonly recentCommunityActivity = computed<CommunityInteractionLog[]>(() =>
     (this.communityOverview()?.recentActivity ?? []).slice(0, 5),
   );
-  protected readonly canExportCsv = computed(() => {
-    const r = this.report();
-    if (!r || this.insights.isLoading()) {
+
+  protected readonly anyLoading = computed(
+    () =>
+      this.overview.isLoading() ||
+      this.breakdown.isLoading() ||
+      this.recommendations.isLoading() ||
+      this.autopilot.isLoading(),
+  );
+
+  protected readonly exportingFormat = signal<InsightsExportFormat | null>(null);
+  protected readonly exportStatus = signal('');
+
+  protected readonly canExport = computed(() => {
+    if (this.exportingFormat() !== null || this.overview.isLoading()) {
+      return false;
+    }
+    const ov = this.overviewData();
+    if (!ov) {
       return false;
     }
     return (
-      r.totalPosts > 0 ||
-      r.topPosts.length > 0 ||
-      r.byPlatform.length > 0 ||
-      r.byMediaKind.length > 0 ||
-      r.byProvider.length > 0 ||
-      r.topHashtags.length > 0 ||
-      r.bestTimes.length > 0 ||
-      r.dailyTrend.length > 0
+      finitePositive(ov.current.posts) > 0 ||
+      finitePositive(ov.sampleSize) > 0 ||
+      ov.series.length > 0 ||
+      (this.breakdownData()?.byFormat.length ?? 0) > 0
     );
   });
-  protected readonly platformBars = computed<PlatformBar[]>(() => {
-    const rows = this.report()?.byPlatform ?? [];
-    const maxScore = Math.max(0, ...rows.map((row) => finitePositive(row.avgScore)));
-    const maxEngagements = Math.max(0, ...rows.map((row) => finitePositive(row.engagements)));
-    return rows.map((row, index) => ({
-      key: `${index}-${row.platform}`,
-      label: platformName(row.platform),
-      note: row.platform === 'discord' ? 'Reaktionen & Threads' : undefined,
-      scorePct: barPercent(row.avgScore, maxScore),
-      engagementsPct: barPercent(row.engagements, maxEngagements),
-      scoreText: formatScoreValue(row.avgScore),
-      engagementsText: safeNumber(row.engagements),
+
+  protected readonly deltaBadges = computed<DeltaBadgeItem[]>(() => {
+    const ov = this.overviewData();
+    if (!ov) {
+      return [];
+    }
+    const d = ov.deltas;
+    const out: DeltaBadgeItem[] = [];
+    const reach = formatSignedDeltaPct(d.reachPct);
+    if (reach) {
+      out.push({ key: 'reach', label: 'Reichweite', text: reach, status: deltaBadgeStatus(d.reachPct) });
+    }
+    const engRate = formatSignedDeltaPp(d.engagementRatePp);
+    if (engRate) {
+      out.push({
+        key: 'rate',
+        label: 'Engagement',
+        text: engRate,
+        status: deltaBadgeStatus(d.engagementRatePp),
+      });
+    }
+    const posts = formatSignedDeltaPct(d.postsPct);
+    if (posts) {
+      out.push({ key: 'posts', label: 'Beiträge', text: posts, status: deltaBadgeStatus(d.postsPct) });
+    }
+    const saves = formatSignedDeltaPct(d.savesPct);
+    if (saves) {
+      out.push({ key: 'saves', label: 'Saves', text: saves, status: deltaBadgeStatus(d.savesPct) });
+    }
+    return out;
+  });
+
+  protected readonly trendSvg = computed<TrendSvgModel | null>(() =>
+    buildTrendSvgModel(this.overviewData()),
+  );
+
+  protected readonly formatBars = computed<FormatBar[]>(() => {
+    const rows = this.breakdownData()?.byFormat ?? [];
+    const maxRate = Math.max(0, ...rows.map((r) => finitePositive(r.medianEngagementRate)));
+    const maxReach = Math.max(0, ...rows.map((r) => finitePositive(r.avgReach)));
+    return rows.map((row, idx) => ({
+      key: `${idx}-${row.format}-${row.model ?? ''}`,
+      label: row.label || row.format,
+      model: row.model,
+      ratePct: barPercent(row.medianEngagementRate, maxRate),
+      reachPct: barPercent(row.avgReach, maxReach),
+      rateText: formatRateValue(row.medianEngagementRate),
+      reachText: safeNumber(Math.round(finiteOrZero(row.avgReach))),
+      postsText: `n = ${safeNumber(row.posts)}`,
     }));
   });
-  protected readonly bestTimeBars = computed<BestTimeBar[]>(() => {
-    const slots = this.report()?.bestTimes ?? [];
-    const maxScore = Math.max(0, ...slots.map((slot) => finitePositive(slot.avgScore)));
-    return slots.map((slot, index) => ({
-      key: `${index}-${slot.weekday}-${Number.isFinite(slot.hour) ? slot.hour : 'na'}`,
-      label: `${formatWeekday(slot.weekday)} · ${formatSlotHour(slot.hour)}`,
-      scorePct: barPercent(slot.avgScore, maxScore),
-      scoreText: formatScoreValue(slot.avgScore),
-      postsText: `${safeNumber(slot.posts)} ${slot.posts === 1 ? 'Post' : 'Posts'}`,
-    }));
+
+  protected readonly sortedPillars = computed<PillarPerformance[]>(() => {
+    const rows = [...(this.breakdownData()?.byPillar ?? [])];
+    const key = this.pillarSortKey();
+    const dir = this.pillarSortDir() === 'asc' ? 1 : -1;
+    return rows.sort((a, b) => {
+      if (key === 'pillarName') {
+        return (a.pillarName || a.pillarId).localeCompare(b.pillarName || b.pillarId, 'de') * dir;
+      }
+      const av = a[key];
+      const bv = b[key];
+      const aValid = typeof av === 'number' && Number.isFinite(av);
+      const bValid = typeof bv === 'number' && Number.isFinite(bv);
+      if (!aValid && !bValid) {
+        return 0;
+      }
+      if (!aValid) {
+        return 1;
+      }
+      if (!bValid) {
+        return -1;
+      }
+      return (av - bv) * dir;
+    });
   });
-  protected readonly dailyTrendBars = computed<DailyTrendBar[]>(() => {
-    const points = (this.report()?.dailyTrend ?? []).slice(-14);
-    const maxScore = Math.max(0, ...points.map((pt) => finitePositive(pt.avgScore)));
-    const maxEngagements = Math.max(0, ...points.map((pt) => finitePositive(pt.engagements)));
-    return points.map((pt, index) => ({
-      key: `${index}-${pt.date}`,
-      label: formatDate(pt.date),
-      scorePct: barPercent(pt.avgScore, maxScore),
-      engagementsPct: barPercent(pt.engagements, maxEngagements),
-      scoreText: formatScoreValue(pt.avgScore),
-      engagementsText: safeNumber(pt.engagements),
-    }));
+
+  protected readonly heatmap = computed<HeatmapModel>(() =>
+    buildHeatmapModel(this.breakdownData()?.heatmap ?? []),
+  );
+
+  protected readonly rankedPosts = computed<TopPost[]>(() => {
+    const rec = this.recommendationsData();
+    if (!rec) {
+      return [];
+    }
+    return this.postRankingMode() === 'flop' ? rec.flopPosts : rec.topPosts;
   });
+
   protected readonly hasDiscordData = computed(() => {
     if (this.platform() === 'discord') {
       return true;
     }
-    const r = this.report();
-    if (!r) {
+    const rec = this.recommendationsData();
+    if (!rec) {
       return false;
     }
     return (
-      r.byPlatform.some((row) => row.platform === 'discord') ||
-      r.topPosts.some((post) => post.platform === 'discord')
+      rec.topPosts.some((p) => p.platform === 'discord') ||
+      rec.flopPosts.some((p) => p.platform === 'discord') ||
+      rec.anomalies.some((a) => a.platform === 'discord')
     );
   });
-  protected readonly canResetFilter = computed(
-    () => this.platform() !== '' || this.windowDays() !== '90',
-  );
+
   protected readonly hasNonDefaultFilter = computed(
-    () => this.platform() !== '' || this.windowDays() !== '60',
+    () => this.platform() !== '' || this.windowDays() !== '30',
   );
+
+  protected readonly canExpandOrReset = computed(
+    () => this.platform() !== '' || this.windowDays() !== '365',
+  );
+
+  protected readonly minSampleThreshold = computed(
+    () => this.recommendationsData()?.minRecommendedSample || 5,
+  );
+
   protected readonly filterSummary = computed(() => {
-    if (this.insights.error()) {
+    if (this.overview.error()) {
       return 'Insights konnten nicht geladen werden.';
     }
-    if (this.insights.isLoading() && !this.insights.hasValue()) {
+    if (this.overview.isLoading() && !this.overview.hasValue()) {
       return 'Insights werden geladen …';
     }
-    const r = this.report();
-    if (!r) {
+    const ov = this.overviewData();
+    if (!ov) {
       return '';
     }
-    const total = safeNumber(r.totalPosts);
-    const label = r.totalPosts === 1 ? 'Beitrag' : 'Beiträge';
-    const plat = this.insights.isLoading()
-      ? r.platform
-        ? platformName(r.platform)
+    const total = safeNumber(ov.current.posts);
+    const label = ov.current.posts === 1 ? 'Beitrag' : 'Beiträge';
+    const plat = this.overview.isLoading()
+      ? ov.platform
+        ? platformName(ov.platform)
         : 'Alle Plattformen'
       : this.platformFilterSub();
-    const days = this.windowSub(r.windowDays);
-    const prefix = this.insights.isLoading() ? 'Aktualisiert: ' : '';
+    const days = this.windowSub(ov.windowDays);
+    const prefix = this.overview.isLoading() ? 'Aktualisiert: ' : '';
     return `${prefix}${total} ${label} · ${plat} · ${days}`;
   });
 
-  // Manual trigger form state
+  // Manual autopilot trigger form state
   protected readonly topicHint = signal('');
   protected readonly mediaKind = signal<AutopilotMediaKind>('auto');
   protected readonly includeAudio = signal(false);
   protected readonly force = signal(false);
   protected readonly runningAutopilot = signal(false);
   protected readonly runError = signal('');
-  protected readonly exportStatus = signal('');
 
   protected readonly num = safeNumber;
+  protected readonly finiteOrZero = finiteOrZero;
   protected readonly dateTime = formatDateTime;
+  protected readonly formatDur = formatDuration;
   protected readonly platformLabel = platformName;
   protected readonly sanitizeError = sanitizeErrorText;
+  protected readonly formatScore = formatScoreValue;
+  protected readonly formatRate = formatRateValue;
+  protected readonly formatPercent = formatPercentValue;
 
   protected windowSub(days: number | null | undefined): string {
+    if (days === 365) {
+      return 'letztes Jahr (365 Tage)';
+    }
     return `letzte ${safeNumber(days)} Tage`;
   }
 
@@ -1812,32 +2127,104 @@ export class InsightsPage {
     return plat ? platformName(plat) : 'Alle Plattformen';
   }
 
-  protected formatScore(score: number | null | undefined): string {
-    return formatScoreValue(score);
+  protected isEmptyOverview(ov: InsightsOverview | undefined): boolean {
+    if (!ov) {
+      return false;
+    }
+    return finitePositive(ov.current.posts) === 0 && finitePositive(ov.sampleSize) === 0;
   }
 
-  /** Engagement rate formatted as German percent (ratio 0..1 from API -> e.g. `6,5 %`). */
-  protected formatRate(rate: number | null | undefined): string {
-    if (rate === null || rate === undefined || !Number.isFinite(rate)) {
+  protected showLowSampleWarning(ov: InsightsOverview): boolean {
+    const sample = Math.max(finitePositive(ov.sampleSize), finitePositive(ov.current.posts));
+    if (ov.lowSampleWarning) {
+      return true;
+    }
+    return sample > 0 && sample < 5;
+  }
+
+  protected lowSampleTitle(ov: InsightsOverview): string {
+    const sample = Math.max(finitePositive(ov.sampleSize), finitePositive(ov.current.posts));
+    return `Kleine Stichprobe (n = ${safeNumber(sample)})`;
+  }
+
+  protected reachMetricSub(ov: InsightsOverview): string {
+    const delta = formatSignedDeltaPct(ov.deltas.reachPct);
+    const impr = `Impressionen: ${safeNumber(ov.current.impressions)}`;
+    return delta ? `${delta} ggü. Vorperiode · ${impr}` : impr;
+  }
+
+  protected engagementMetricSub(ov: InsightsOverview): string {
+    const parts: string[] = [];
+    const pp = formatSignedDeltaPp(ov.deltas.engagementRatePp);
+    if (pp) {
+      parts.push(pp);
+    }
+    parts.push(`${safeNumber(ov.current.engagements)} Interaktionen`);
+    parts.push(`${safeNumber(ov.current.saves)} Saves`);
+    return parts.join(' · ');
+  }
+
+  protected postsMetricSub(ov: InsightsOverview): string {
+    const delta = formatSignedDeltaPct(ov.deltas.postsPct);
+    const win = this.windowSub(ov.windowDays);
+    return delta ? `${delta} ggü. Vorperiode · ${win}` : win;
+  }
+
+  protected topFormatSub(fmt: FormatPerformance | undefined): string {
+    if (!fmt) {
+      return 'Noch keine Formatdaten';
+    }
+    return `Median ${formatRateValue(fmt.medianEngagementRate)} · n = ${safeNumber(fmt.posts)}`;
+  }
+
+  protected trendTitle(ov: InsightsOverview): string {
+    return `Reichweite und Engagement-Rate (${this.windowSub(ov.windowDays)})`;
+  }
+
+  protected trendAriaLabel(ov: InsightsOverview): string {
+    const gran = ov.granularity === 'week' ? 'Wochenverlauf' : 'Tagesverlauf';
+    return `${gran} für Reichweite und Engagement-Rate (${this.windowSub(ov.windowDays)})`;
+  }
+
+  protected togglePillarSort(key: PillarSortKey): void {
+    if (this.pillarSortKey() === key) {
+      this.pillarSortDir.update((d) => (d === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    this.pillarSortKey.set(key);
+    this.pillarSortDir.set(key === 'pillarName' ? 'asc' : 'desc');
+  }
+
+  protected pillarAriaSort(key: PillarSortKey): 'ascending' | 'descending' | 'none' {
+    if (this.pillarSortKey() !== key) {
+      return 'none';
+    }
+    return this.pillarSortDir() === 'asc' ? 'ascending' : 'descending';
+  }
+
+  protected pillarSortArrow(key: PillarSortKey): string {
+    if (this.pillarSortKey() !== key) {
+      return '↕';
+    }
+    return this.pillarSortDir() === 'asc' ? '↑' : '↓';
+  }
+
+  protected recommendationStatus(severity: RecommendationSeverity): StatusLabel {
+    return statusOf(RECOMMENDATION_SEVERITY_LABEL, severity);
+  }
+
+  protected formatRatio(ratio: number | null | undefined): string {
+    if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) {
       return '–';
     }
-    return `${rateFmt.format(rate * 100)}\u00a0%`;
-  }
-
-  protected formatTag(tag: string): string {
-    return tag.startsWith('#') ? tag : `#${tag}`;
+    return `${ratioFmt.format(ratio)}×`;
   }
 
   protected weekdayLabel(weekday: number | null | undefined): string {
-    return formatWeekday(weekday);
-  }
-
-  protected formatHour(hour: number | null | undefined): string {
-    return formatSlotHour(hour);
-  }
-
-  protected formatTrendDate(value: string): string {
-    return formatDate(value);
+    if (weekday === null || weekday === undefined || !Number.isInteger(weekday)) {
+      return '–';
+    }
+    return WEEKDAYS[weekday] ?? '–';
   }
 
   protected mediaKindStatus(kind: string | undefined): StatusLabel {
@@ -1864,25 +2251,39 @@ export class InsightsPage {
     return formatDateTime(run.startedAt || run.runDate);
   }
 
-  protected exportCsv(): void {
-    const r = this.report();
-    if (!r || !this.canExportCsv()) {
+  protected safeUrl(url: string | null | undefined): string | null {
+    return safeExternalUrl(url);
+  }
+
+  protected async exportData(format: InsightsExportFormat): Promise<void> {
+    if (!this.canExport()) {
       return;
     }
-    const days =
-      Number.isFinite(r.windowDays) && r.windowDays > 0
-        ? Math.trunc(r.windowDays)
-        : Number(this.windowDays()) || 60;
-    const csv = buildInsightsCsv(r, this.communityOverview());
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `insights-${days}d.csv`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    this.exportStatus.set('Insights als CSV exportiert.');
-    this.toast.success('Insights als CSV exportiert.');
+    this.exportingFormat.set(format);
+    this.exportStatus.set('');
+    try {
+      const filter = this.insightsFilter();
+      const blob = await this.api.exportInsights(format, filter);
+      const days = this.overviewData()?.windowDays || filter.days || 30;
+      const platSuffix = filter.platform ? `-${filter.platform}` : '';
+      const ext = format === 'json' ? 'json' : 'csv';
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `insights-${Math.trunc(days)}d${platSuffix}.${ext}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const msg =
+        format === 'json' ? 'Insights als JSON exportiert.' : 'Insights als CSV exportiert.';
+      this.exportStatus.set(msg);
+      this.toast.success(msg);
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.exportStatus.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.exportingFormat.set(null);
+    }
   }
 
   protected refreshAll(): void {
@@ -1890,7 +2291,9 @@ export class InsightsPage {
     if (this.platforms.error()) {
       this.platforms.reload();
     }
-    this.insights.reload();
+    this.overview.reload();
+    this.breakdown.reload();
+    this.recommendations.reload();
     this.autopilot.reload();
     this.community.reload();
   }
@@ -1898,17 +2301,13 @@ export class InsightsPage {
   protected clearFilters(): void {
     this.exportStatus.set('');
     this.platform.set('');
-    this.windowDays.set('60');
+    this.windowDays.set('30');
   }
 
-  protected resetFilters(): void {
+  protected expandWindow(): void {
     this.exportStatus.set('');
     this.platform.set('');
-    this.windowDays.set('90');
-  }
-
-  protected safeUrl(url: string | null | undefined): string | null {
-    return safeExternalUrl(url);
+    this.windowDays.set(this.windowDays() === '90' ? '365' : '90');
   }
 
   protected async triggerAutopilot(): Promise<void> {
@@ -1941,7 +2340,9 @@ export class InsightsPage {
         this.topicHint.set('');
       }
       this.autopilot.reload();
-      this.insights.reload();
+      this.overview.reload();
+      this.breakdown.reload();
+      this.recommendations.reload();
     } catch (err) {
       const msg = actionErrorMessage(err);
       this.runError.set(msg);
