@@ -217,6 +217,29 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 			allowed:   []domain.Role{domain.RoleAdmin},
 			forbidden: []domain.Role{domain.RoleEditor, domain.RoleReviewer},
 		},
+		{
+			method:  http.MethodGet,
+			path:    "/api/media/tts/piper/status",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:    http.MethodPost,
+			path:      "/api/media/tts/piper/install",
+			allowed:   []domain.Role{domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleEditor, domain.RoleReviewer},
+		},
+		{
+			method:    http.MethodPost,
+			path:      "/api/media/tts/piper/preview",
+			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleReviewer},
+		},
+		{
+			method:    http.MethodPost,
+			path:      "/api/media/" + uuid.Nil.String() + "/voiceover",
+			allowed:   []domain.Role{domain.RoleEditor, domain.RoleAdmin},
+			forbidden: []domain.Role{domain.RoleReviewer},
+		},
 	} {
 		for _, role := range tc.allowed {
 			rec := serveWithRole(s, tc.method, tc.path, role, true)
