@@ -657,3 +657,484 @@ func TestMedianAndPctDeltaSafety(t *testing.T) {
 		t.Fatalf("pctDelta(+Inf, 10) = %v, want nil", *got)
 	}
 }
+
+func TestClassifyFormatWithProvider(t *testing.T) {
+	cases := []struct {
+		mediaKind string
+		provider  string
+		model     string
+		wantFmt   string
+		wantLabel string
+	}{
+		{"video", "social-card", "", "motion_reel", "Motion-Reel"},
+		{"mux", "SOCIAL-CARD", "   ", "motion_reel", "Motion-Reel"},
+		{"video", "social-card", "zenit-browser-reel-v1", "browser_reel", "Live-Chrome-Reel"},
+		{"video", "social-card", "zenit-reel-v1", "motion_reel", "Motion-Reel"},
+		{"video", "social-card", "custom-video-model", "video", "Video / Mux"},
+		{"image", "social-card", "", "feed_post", "4:5 Feed-Post"},
+		{"video", "gemini", "", "video", "Video / Mux"},
+		{"mux", "ffmpeg", "", "video", "Video / Mux"},
+		{"audio", "social-card", "", "audio", "Audio"},
+		{"text-only", "social-card", "", "text_only", "Text-Post"},
+	}
+	for _, tc := range cases {
+		gotFmt, gotLabel := ClassifyFormatWithProvider(tc.mediaKind, tc.provider, tc.model)
+		if gotFmt != tc.wantFmt || gotLabel != tc.wantLabel {
+			t.Errorf("ClassifyFormatWithProvider(%q, %q, %q) = (%q, %q), want (%q, %q)",
+				tc.mediaKind, tc.provider, tc.model, gotFmt, gotLabel, tc.wantFmt, tc.wantLabel)
+		}
+	}
+
+	// Verify resolveRowFormat & Breakdown group social-card video with empty model as motion_reel.
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			MediaKind:     "video",
+			Provider:      "social-card",
+			Model:         "",
+			Reach:         500,
+			Likes:         25,
+		},
+	}
+	bd := BuildInsightsBreakdown(rows, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if len(bd.ByFormat) != 1 || bd.ByFormat[0].Format != "motion_reel" || bd.ByFormat[0].Label != "Motion-Reel" {
+		t.Fatalf("expected social-card empty-model video in motion_reel, got %+v", bd.ByFormat)
+	}
+}
+
+func TestInsightsOverview_PostsWithMetricsAndLastMetricFetchedAt(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	berlin := time.FixedZone("CET", 3600)
+	tOld := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	tLatest := time.Date(2026, 12, 19, 15, 30, 0, 0, berlin) // 14:30 UTC
+	tPrev := time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC)
+
+	curr := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-48 * time.Hour),
+			Reach:         400,
+			Likes:         20,
+			FetchedAt:     &tOld,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-24 * time.Hour),
+			Reach:         600,
+			Likes:         30,
+			FetchedAt:     &tLatest,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-1 * time.Hour),
+			FetchedAt:     nil, // unfetched
+		},
+	}
+	prev := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-9 * 24 * time.Hour),
+			Reach:         200,
+			Likes:         10,
+			FetchedAt:     &tPrev,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-8 * 24 * time.Hour),
+			FetchedAt:     nil,
+		},
+	}
+
+	ov := BuildInsightsOverview(curr, prev, 7, "meta", now, nil)
+	if ov.PostsWithMetrics != 2 || ov.Current.PostsWithMetrics != 2 || ov.Current.Posts != 3 {
+		t.Fatalf("unexpected current PostsWithMetrics: overview=%d kpi=%d posts=%d",
+			ov.PostsWithMetrics, ov.Current.PostsWithMetrics, ov.Current.Posts)
+	}
+	if ov.Previous.PostsWithMetrics != 1 || ov.Previous.Posts != 2 {
+		t.Fatalf("unexpected previous PostsWithMetrics: kpi=%d posts=%d",
+			ov.Previous.PostsWithMetrics, ov.Previous.Posts)
+	}
+	if ov.LastMetricFetchedAt == nil || !ov.LastMetricFetchedAt.Equal(tLatest.UTC()) {
+		t.Fatalf("LastMetricFetchedAt = %v, want %v", ov.LastMetricFetchedAt, tLatest.UTC())
+	}
+
+	// No fetched rows -> PostsWithMetrics == 0 and LastMetricFetchedAt == nil (omitted in JSON).
+	unfetchedOv := BuildInsightsOverview([]domain.PostMetricRow{{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-time.Hour)}}, nil, 7, "meta", now, nil)
+	if unfetchedOv.PostsWithMetrics != 0 || unfetchedOv.LastMetricFetchedAt != nil {
+		t.Fatalf("expected 0/nil for unfetched overview, got %d / %v", unfetchedOv.PostsWithMetrics, unfetchedOv.LastMetricFetchedAt)
+	}
+	raw, err := json.Marshal(unfetchedOv)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if strings.Contains(string(raw), `"lastMetricFetchedAt"`) {
+		t.Fatalf("expected lastMetricFetchedAt to be omitted when nil, got %s", string(raw))
+	}
+
+	// TopPost.FetchedAt populated on fetched posts and nil on unfetched posts.
+	rec := BuildInsightsRecommendations(curr, domain.PipelineHealthStats{}, 7, "meta", now, nil)
+	if len(rec.TopPosts) != 2 {
+		t.Fatalf("expected 2 fetched TopPosts, got %d", len(rec.TopPosts))
+	}
+	if rec.TopPosts[0].FetchedAt == nil || !rec.TopPosts[0].FetchedAt.Equal(tLatest.UTC()) {
+		t.Fatalf("TopPosts[0].FetchedAt = %v, want %v", rec.TopPosts[0].FetchedAt, tLatest.UTC())
+	}
+}
+
+func TestInsightsBreakdown_ByPlatformAndByHashtag(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	fetched := now.Add(-30 * time.Minute)
+
+	// Meta: scores [10, 20, 300] -> Median=20, Avg=110; Reaches [100, 200, 900] -> Median=200, Avg=400.
+	// Mastodon: scores [40, 50, 60] -> Median=50, Avg=50; Reaches [500, 1000, 1500] -> Median=1000, Avg=1000.
+	// Discord: 2 posts (1 fetched, 1 unfetched), scores [10, 0] -> Median=5, Reach=0, Impressions=0 -> rates=0.
+	// Breakdown must rank Mastodon FIRST by MedianScore (50 > 20), even though Meta has higher AvgScore (110)!
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-5 * time.Hour),
+			Hashtags:      []string{"#Hosting", "hosting", "  ##HOSTING ", "", "#"},
+			Reach:         100,
+			Impressions:   150,
+			Likes:         10, // score 11.5, rate 0.10
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-4 * time.Hour),
+			Hashtags:      []string{"#hosting", "#Cloud"},
+			Reach:         200,
+			Impressions:   0,
+			Likes:         20, // score 20, rate 0.10
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-3 * time.Hour),
+			Hashtags:      []string{"#cloud"},
+			Reach:         900,
+			Impressions:   0,
+			Likes:         300, // score 300, rate 0.3333
+			FetchedAt:     nil,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-6 * time.Hour),
+			Hashtags:      []string{"#zenit"},
+			Reach:         500,
+			Impressions:   600,
+			Likes:         40, // score 46, rate 0.08
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-7 * time.Hour),
+			Hashtags:      []string{"zenit"},
+			Reach:         1000,
+			Impressions:   0,
+			Likes:         50, // score 50, rate 0.05
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-8 * time.Hour),
+			Hashtags:      []string{"#ZENIT"},
+			Reach:         1500,
+			Impressions:   0,
+			Likes:         60, // score 60, rate 0.04
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "discord",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			Likes:         10, // score 10
+			FetchedAt:     &fetched,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "discord",
+			PublishedAt:   now.Add(-1 * time.Hour),
+			FetchedAt:     nil,
+		},
+	}
+
+	bd := BuildInsightsBreakdown(rows, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if len(bd.ByPlatform) != 3 {
+		t.Fatalf("ByPlatform len = %d, want 3: %+v", len(bd.ByPlatform), bd.ByPlatform)
+	}
+	if bd.ByPlatform[0].Platform != "mastodon" || bd.ByPlatform[1].Platform != "meta" || bd.ByPlatform[2].Platform != "discord" {
+		t.Fatalf("unexpected ByPlatform order (want mastodon, meta, discord by MedianScore DESC): %+v", bd.ByPlatform)
+	}
+
+	mast := bd.ByPlatform[0]
+	if mast.Posts != 3 || mast.PostsWithMetrics != 3 || mast.Reach != 3000 || mast.Impressions != 600 ||
+		mast.Engagements != 150 || mast.MedianScore != 50 || mast.AvgScore != 52 ||
+		mast.MedianReach != 1000 || mast.AvgReach != 1000 ||
+		mast.MedianEngagementRate != 0.05 || mast.AvgEngagementRate != 0.0567 {
+		t.Fatalf("unexpected mastodon PlatformPerformance: %+v", mast)
+	}
+
+	meta := bd.ByPlatform[1]
+	if meta.Posts != 3 || meta.PostsWithMetrics != 2 || meta.Reach != 1200 || meta.Impressions != 150 ||
+		meta.Engagements != 330 || meta.MedianScore != 20 || meta.MedianReach != 200 || meta.AvgReach != 400 ||
+		meta.MedianEngagementRate != 0.1 {
+		t.Fatalf("unexpected meta PlatformPerformance: %+v", meta)
+	}
+
+	disc := bd.ByPlatform[2]
+	if disc.Posts != 2 || disc.PostsWithMetrics != 1 || disc.AvgEngagementRate != 0 || disc.MedianEngagementRate != 0 {
+		t.Fatalf("unexpected discord PlatformPerformance: %+v", disc)
+	}
+
+	// ByHashtag: cloud (scores [20, 300] -> median 160), zenit (scores [46, 50, 60] -> median 50),
+	// hosting (deduplicated on post 1! 2 posts, scores [11.5, 20] -> median 15.75).
+	if len(bd.ByHashtag) != 3 {
+		t.Fatalf("ByHashtag len = %d, want 3: %+v", len(bd.ByHashtag), bd.ByHashtag)
+	}
+	if bd.ByHashtag[0].Tag != "cloud" || bd.ByHashtag[1].Tag != "zenit" || bd.ByHashtag[2].Tag != "hosting" {
+		t.Fatalf("unexpected ByHashtag order: %+v", bd.ByHashtag)
+	}
+	hosting := bd.ByHashtag[2]
+	if hosting.Posts != 2 || hosting.Reach != 300 || hosting.Impressions != 150 ||
+		hosting.TotalEngagements != 30 || hosting.MedianScore != 15.75 ||
+		hosting.AvgEngagementRate != 0.1 || hosting.MedianEngagementRate != 0.1 {
+		t.Fatalf("unexpected hosting HashtagPerformance: %+v", hosting)
+	}
+
+	// Cap at top 20 hashtags.
+	manyTags := make([]string, 25)
+	for i := range manyTags {
+		manyTags[i] = "#" + string(rune('a'+i)) + "tag"
+	}
+	capBD := BuildInsightsBreakdown([]domain.PostMetricRow{{
+		PublicationID: uuid.New(),
+		Platform:      "meta",
+		PublishedAt:   now.Add(-time.Hour),
+		Hashtags:      manyTags,
+		Likes:         10,
+	}}, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if len(capBD.ByHashtag) != 20 {
+		t.Fatalf("ByHashtag len = %d, want capped at 20", len(capBD.ByHashtag))
+	}
+}
+
+func TestClassifyPillar_UTF8Boundaries(t *testing.T) {
+	// Direct containsBoundaryPhrase UTF-8 checks.
+	if !containsBoundaryPhrase("alles über „tarife & preise“ im vergleich", "tarife & preise") {
+		t.Fatal("expected UTF-8 quotes „…“ to act as valid boundaries")
+	}
+	if !containsBoundaryPhrase("tarife & preise–aktion", "tarife & preise") {
+		t.Fatal("expected UTF-8 en-dash – to act as valid boundary")
+	}
+	if containsBoundaryPhrase("büro", "ro") {
+		t.Fatal("must not match 'ro' inside 'büro' across multi-byte umlaut ü")
+	}
+	if containsBoundaryPhrase("tarife & preiseüberblick", "tarife & preise") {
+		t.Fatal("must not match when immediately followed by multi-byte umlaut ü")
+	}
+	if !containsBoundaryPhrase("vortarife & preise, dann tarife & preise!", "tarife & preise") {
+		t.Fatal("expected second boundary-aligned occurrence to match")
+	}
+
+	pillars := []brand.ContentPillar{
+		{ID: "tarife", Name: "Tarife & Preise", CadenceWeight: 2},
+		{ID: "ro", Name: "Ro", CadenceWeight: 1},
+	}
+
+	cases := []struct {
+		name     string
+		row      domain.PostMetricRow
+		wantID   string
+		wantName string
+	}{
+		{
+			name:     "exact Saeule prefix with umlaut and ampersand",
+			row:      domain.PostMetricRow{AutopilotSummary: "Säule: Tarife & Preise"},
+			wantID:   "tarife",
+			wantName: "Tarife & Preise",
+		},
+		{
+			name:     "Saeule prefix followed by UTF-8 en-dash",
+			row:      domain.PostMetricRow{AutopilotSummary: "Säule: Tarife & Preise – Sommeraktion"},
+			wantID:   "tarife",
+			wantName: "Tarife & Preise",
+		},
+		{
+			name:     "Saeule prefix followed by parentheses",
+			row:      domain.PostMetricRow{AutopilotSummary: "Säule: Tarife & Preise (KW 50)"},
+			wantID:   "tarife",
+			wantName: "Tarife & Preise",
+		},
+		{
+			name:     "IdeaTitle surrounded by German UTF-8 quotation marks",
+			row:      domain.PostMetricRow{IdeaTitle: "Alles über „Tarife & Preise“ bei Zenit"},
+			wantID:   "tarife",
+			wantName: "Tarife & Preise",
+		},
+		{
+			name:     "umlaut preceding substring does not falsely match pillar",
+			row:      domain.PostMetricRow{IdeaTitle: "Büro-Alltag im Team"},
+			wantID:   "unassigned",
+			wantName: "Allgemein / Manuell",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotID, gotName := ClassifyPillar(tc.row, pillars)
+			if gotID != tc.wantID || gotName != tc.wantName {
+				t.Fatalf("ClassifyPillar = (%q, %q), want (%q, %q)", gotID, gotName, tc.wantID, tc.wantName)
+			}
+		})
+	}
+}
+
+func TestInsightsBerlinDST_HeatmapAndDailyTrend(t *testing.T) {
+	loc := insightsLocation()
+	if loc.String() != InsightsTimezone {
+		t.Fatalf("insightsLocation() = %q, want %q (tzdata embedded)", loc.String(), InsightsTimezone)
+	}
+
+	// Verify DST offset difference:
+	// - Winter (CET, UTC+1): 2026-01-15 22:30 UTC -> 2026-01-15 23:30 CET (Thu, hour 23)
+	// - Summer (CEST, UTC+2): 2026-07-15 22:30 UTC -> 2026-07-16 00:30 CEST (Thu, hour 0)
+	winterUTC := time.Date(2026, 1, 15, 22, 30, 0, 0, time.UTC)
+	summerUTC := time.Date(2026, 7, 15, 22, 30, 0, 0, time.UTC)
+
+	winterNow := time.Date(2026, 1, 20, 12, 0, 0, 0, time.UTC)
+	winterRows := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: winterUTC, Reach: 100, Likes: 10},
+	}
+	winterOv := BuildInsightsOverview(winterRows, nil, 30, "", winterNow, nil)
+	if len(winterOv.Series) != 1 || winterOv.Series[0].Date != "2026-01-15" {
+		t.Fatalf("winter CET DailyTrend = %+v, want 2026-01-15", winterOv.Series)
+	}
+	winterBD := BuildInsightsBreakdown(winterRows, domain.PipelineHealthStats{}, 30, "", winterNow, nil)
+	if len(winterBD.Heatmap) != 1 || winterBD.Heatmap[0].Weekday != int(time.Thursday) || winterBD.Heatmap[0].Hour != 23 {
+		t.Fatalf("winter CET Heatmap = %+v, want Thu 23:00", winterBD.Heatmap)
+	}
+
+	summerNow := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
+	summerRows := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: summerUTC, Reach: 100, Likes: 20},
+	}
+	summerOv := BuildInsightsOverview(summerRows, nil, 30, "", summerNow, nil)
+	if len(summerOv.Series) != 1 || summerOv.Series[0].Date != "2026-07-16" {
+		t.Fatalf("summer CEST DailyTrend = %+v, want 2026-07-16", summerOv.Series)
+	}
+	summerBD := BuildInsightsBreakdown(summerRows, domain.PipelineHealthStats{}, 30, "", summerNow, nil)
+	if len(summerBD.Heatmap) != 1 || summerBD.Heatmap[0].Weekday != int(time.Thursday) || summerBD.Heatmap[0].Hour != 0 {
+		t.Fatalf("summer CEST Heatmap = %+v, want Thu 00:00", summerBD.Heatmap)
+	}
+
+	// Spring-forward DST transition day (2026-03-29):
+	// 00:30 UTC -> 01:30 CET; 01:30 UTC -> 03:30 CEST (clock jumped 02:00 -> 03:00).
+	dstRows := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC), Likes: 10},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: time.Date(2026, 3, 29, 1, 30, 0, 0, time.UTC), Likes: 20},
+	}
+	dstBD := BuildInsightsBreakdown(dstRows, domain.PipelineHealthStats{}, 7, "", time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC), nil)
+	if len(dstBD.Heatmap) != 2 || dstBD.Heatmap[0].Hour != 1 || dstBD.Heatmap[1].Hour != 3 {
+		t.Fatalf("DST spring-forward Heatmap = %+v, want hours 1 and 3", dstBD.Heatmap)
+	}
+}
+
+func TestInsightsRecommendations_UnfetchedZeroFilterAndAnomalyMetricCount(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	fetched := now.Add(-15 * time.Minute)
+
+	// 5 fetched posts with scores [45, 50, 50, 55, 200] (median=50, 1 high outlier)
+	// + 3 unfetched zero-rows (FetchedAt=nil, score=0, denom=0).
+	mixedRows := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-5 * 24 * time.Hour), Likes: 45, Reach: 500, FetchedAt: &fetched},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-4 * 24 * time.Hour), Likes: 50, Reach: 500, FetchedAt: &fetched},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-3 * 24 * time.Hour), Likes: 50, Reach: 500, FetchedAt: &fetched},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-2 * 24 * time.Hour), Likes: 55, Reach: 500, FetchedAt: &fetched},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-1 * 24 * time.Hour), Likes: 200, Reach: 500, FetchedAt: &fetched},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-30 * time.Minute), FetchedAt: nil},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-20 * time.Minute), FetchedAt: nil},
+		{PublicationID: uuid.New(), Platform: "meta", PublishedAt: now.Add(-10 * time.Minute), FetchedAt: nil},
+	}
+
+	rec := BuildInsightsRecommendations(mixedRows, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if rec.SampleSize != 8 {
+		t.Fatalf("SampleSize = %d, want 8", rec.SampleSize)
+	}
+	if len(rec.Anomalies) != 1 || rec.Anomalies[0].Direction != "high" || rec.Anomalies[0].MedianScore != 50 {
+		t.Fatalf("unfetched zero-rows polluted anomalies: %+v", rec.Anomalies)
+	}
+	if len(rec.TopPosts) != 5 || len(rec.FlopPosts) != 0 {
+		t.Fatalf("unfetched zero-rows leaked into FlopPosts: top=%d flop=%d", len(rec.TopPosts), len(rec.FlopPosts))
+	}
+
+	// A genuinely fetched zero-score post IS still flagged as a low anomaly and FlopPost.
+	withRealZero := append([]domain.PostMetricRow{}, mixedRows...)
+	realZeroID := uuid.New()
+	withRealZero = append(withRealZero, domain.PostMetricRow{
+		PublicationID: realZeroID,
+		Platform:      "meta",
+		PublishedAt:   now.Add(-6 * 24 * time.Hour),
+		FetchedAt:     &fetched,
+	})
+	recRealZero := BuildInsightsRecommendations(withRealZero, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if len(recRealZero.Anomalies) != 2 || recRealZero.Anomalies[1].Direction != "low" || recRealZero.Anomalies[1].PublicationID != realZeroID {
+		t.Fatalf("expected fetched zero-score post to be flagged as low anomaly, got %+v", recRealZero.Anomalies)
+	}
+	if len(recRealZero.FlopPosts) != 1 || recRealZero.FlopPosts[0].PublicationID != realZeroID {
+		t.Fatalf("expected fetched zero-score post in FlopPosts, got %+v", recRealZero.FlopPosts)
+	}
+
+	// Anomaly recommendation Metric reports highCount+lowCount even when Anomalies is capped at maxAnomalies (20).
+	// 25 baseline rows (score=10) + 22 high outliers (score=100) -> median=10, highCount=22, len(Anomalies)=20.
+	manyRows := make([]domain.PostMetricRow, 0, 47)
+	for i := 0; i < 25; i++ {
+		manyRows = append(manyRows, domain.PostMetricRow{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-time.Duration(i+1) * time.Hour),
+			Likes:         10,
+			FetchedAt:     &fetched,
+		})
+	}
+	for i := 0; i < 22; i++ {
+		manyRows = append(manyRows, domain.PostMetricRow{
+			PublicationID: uuid.New(),
+			Platform:      "meta",
+			PublishedAt:   now.Add(-time.Duration(i+30) * time.Hour),
+			Likes:         100,
+			FetchedAt:     &fetched,
+		})
+	}
+	cappedRec := BuildInsightsRecommendations(manyRows, domain.PipelineHealthStats{}, 30, "", now, nil)
+	if len(cappedRec.Anomalies) != maxAnomalies {
+		t.Fatalf("len(Anomalies) = %d, want capped %d", len(cappedRec.Anomalies), maxAnomalies)
+	}
+	var anomalyItem *domain.RecommendationItem
+	for i := range cappedRec.Items {
+		if cappedRec.Items[i].ID == "anomalies" {
+			anomalyItem = &cappedRec.Items[i]
+			break
+		}
+	}
+	if anomalyItem == nil {
+		t.Fatalf("missing anomalies recommendation item in %+v", cappedRec.Items)
+	}
+	if anomalyItem.Metric != "22 Ausreißer" {
+		t.Fatalf("anomalyItem.Metric = %q, want %q (highCount+lowCount)", anomalyItem.Metric, "22 Ausreißer")
+	}
+}
