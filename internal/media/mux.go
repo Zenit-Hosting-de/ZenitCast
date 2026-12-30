@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,11 +19,32 @@ import (
 // invoked on the host system.
 var ErrFFmpegUnavailable = errors.New("media: ffmpeg is not available")
 
-// Default FFmpeg execution limits.
+// ErrFFprobeUnavailable is returned when the ffprobe binary cannot be found or
+// invoked on the host system.
+var ErrFFprobeUnavailable = errors.New("media: ffprobe is not available")
+
+// Default FFmpeg and FFprobe execution limits.
 const (
 	DefaultMuxTimeout   = 2 * time.Minute
+	DefaultProbeTimeout = 15 * time.Second
 	DefaultMuxKillGrace = 2 * time.Second
 	maxMuxStderrBytes   = 16 << 10 // 16 KiB
+	maxProbeStdoutBytes = 4 << 10  // 4 KiB
+)
+
+// Voiceover mastering defaults and safe bounds.
+const (
+	defaultVoiceoverMaxTempo   = 1.15
+	minVoiceoverMaxTempo       = 1.0
+	maxVoiceoverMaxTempo       = 1.5
+	defaultVoiceoverTargetLUFS = -14.0
+	minVoiceoverTargetLUFS     = -24.0
+	maxVoiceoverTargetLUFS     = -9.0
+	maxVoiceoverLeadInMS       = 3000
+	voiceoverSafetyMarginSec   = 0.15
+	voiceoverMinAvailSec       = 1.0
+	voiceoverMinTempo          = 1.01
+	voiceoverFadeOutSec        = 0.35
 )
 
 // MuxerOption configures a Muxer.
@@ -36,6 +59,15 @@ func WithFFmpegBinary(bin string) MuxerOption {
 	}
 }
 
+// WithFFprobeBinary overrides the ffprobe executable path (useful in tests or
+// custom deployments). Passing an empty string disables ffprobe explicitly.
+func WithFFprobeBinary(bin string) MuxerOption {
+	return func(m *Muxer) {
+		m.probeBinarySet = true
+		m.probeBinary = strings.TrimSpace(bin)
+	}
+}
+
 // WithMuxTimeout overrides the maximum duration of a single mux operation.
 func WithMuxTimeout(d time.Duration) MuxerOption {
 	return func(m *Muxer) {
@@ -45,15 +77,30 @@ func WithMuxTimeout(d time.Duration) MuxerOption {
 	}
 }
 
-// Muxer wraps the optional host ffmpeg binary to combine a video stream with an
-// audio stream. All methods degrade gracefully when ffmpeg is not installed.
-type Muxer struct {
-	binarySet bool
-	binary    string
-	timeout   time.Duration
+// MuxVoiceoverOptions controls broadcast-grade voiceover mastering when muxing
+// a video stream with an external speech track.
+type MuxVoiceoverOptions struct {
+	Loudnorm          bool
+	LeadInMS          int
+	MaxTempo          float64
+	TargetLUFS        float64
+	KeepVideoDuration bool
+}
 
-	lookOnce sync.Once
-	resolved string
+// Muxer wraps the optional host ffmpeg/ffprobe binaries to combine a video
+// stream with an audio stream. All methods degrade gracefully when binaries are
+// not installed.
+type Muxer struct {
+	binarySet      bool
+	binary         string
+	probeBinarySet bool
+	probeBinary    string
+	timeout        time.Duration
+
+	lookOnce      sync.Once
+	resolved      string
+	probeLookOnce sync.Once
+	probeResolved string
 }
 
 // NewMuxer constructs a Muxer with optional overrides. By default it resolves
@@ -70,6 +117,18 @@ func NewMuxer(opts ...MuxerOption) *Muxer {
 	return m
 }
 
+func lookupExecutable(bin string) string {
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return ""
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil || info.IsDir() {
+		return ""
+	}
+	return path
+}
+
 // resolvePath returns the validated executable path for ffmpeg, or "" if
 // unavailable. It never returns an error or panics.
 func (m *Muxer) resolvePath() string {
@@ -81,27 +140,147 @@ func (m *Muxer) resolvePath() string {
 			if m.binary == "" {
 				return
 			}
-			path, err := exec.LookPath(m.binary)
-			if err != nil {
-				return
-			}
-			if info, statErr := os.Stat(path); statErr == nil && !info.IsDir() {
-				m.resolved = path
-			}
+			m.resolved = lookupExecutable(m.binary)
 			return
 		}
-		path, err := exec.LookPath("ffmpeg")
-		if err != nil {
-			return
-		}
-		m.resolved = path
+		m.resolved = lookupExecutable("ffmpeg")
 	})
 	return m.resolved
+}
+
+// resolveProbePath returns the validated executable path for ffprobe, or "" if
+// unavailable. It never returns an error or panics.
+func (m *Muxer) resolveProbePath() string {
+	if m == nil {
+		return ""
+	}
+	m.probeLookOnce.Do(func() {
+		if m.probeBinarySet {
+			if m.probeBinary == "" {
+				return
+			}
+			m.probeResolved = lookupExecutable(m.probeBinary)
+			return
+		}
+		if m.binarySet && m.binary == "" {
+			return
+		}
+		if ffmpegPath := m.resolvePath(); ffmpegPath != "" {
+			siblingName := "ffprobe"
+			if ext := filepath.Ext(ffmpegPath); strings.EqualFold(ext, ".exe") {
+				siblingName += ext
+			}
+			sibling := filepath.Join(filepath.Dir(ffmpegPath), siblingName)
+			if resolved := lookupExecutable(sibling); resolved != "" {
+				m.probeResolved = resolved
+				return
+			}
+		}
+		m.probeResolved = lookupExecutable("ffprobe")
+	})
+	return m.probeResolved
 }
 
 // Available reports whether ffmpeg is present and usable.
 func (m *Muxer) Available() bool {
 	return m.resolvePath() != ""
+}
+
+// ProbeAvailable reports whether ffprobe is present and usable.
+func (m *Muxer) ProbeAvailable() bool {
+	return m.resolveProbePath() != ""
+}
+
+func validateAbsoluteMediaPath(p string) error {
+	if strings.TrimSpace(p) == "" {
+		return fmt.Errorf("%w: media path is required", ErrInvalidMedia)
+	}
+	// Guard against relative paths, flags starting with "-", protocol prefixes,
+	// or embedded NUL bytes.
+	if strings.HasPrefix(p, "-") || !filepath.IsAbs(p) || strings.ContainsRune(p, '\x00') {
+		return fmt.Errorf("%w: media path must be absolute", ErrInvalidMedia)
+	}
+	return nil
+}
+
+// ProbeDuration inspects the container duration of mediaPath using ffprobe
+// without invoking a shell.
+func (m *Muxer) ProbeDuration(ctx context.Context, mediaPath string) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := validateAbsoluteMediaPath(mediaPath); err != nil {
+		return 0, err
+	}
+	bin := m.resolveProbePath()
+	if bin == "" {
+		return 0, ErrFFprobeUnavailable
+	}
+
+	timeout := DefaultProbeTimeout
+	if m.timeout > 0 && m.timeout < timeout {
+		timeout = m.timeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Pure argv list — never invoke a shell.
+	args := []string{
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		mediaPath,
+	}
+	cmd := exec.Command(bin, args...)
+	configureMuxCmd(cmd)
+	cmd.WaitDelay = DefaultMuxKillGrace
+
+	stdout := newTailBuffer(maxProbeStdoutBytes)
+	stderr := newTailBuffer(maxMuxStderrBytes)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("media: start ffprobe: %w", err)
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			tail := strings.TrimSpace(stderr.String())
+			if tail != "" {
+				return 0, fmt.Errorf("media: ffprobe failed: %w: %s", err, tail)
+			}
+			return 0, fmt.Errorf("media: ffprobe failed: %w", err)
+		}
+		raw := strings.TrimSpace(stdout.String())
+		if raw == "" || strings.EqualFold(raw, "N/A") {
+			return 0, fmt.Errorf("%w: ffprobe returned no duration", ErrInvalidMedia)
+		}
+		secs, parseErr := strconv.ParseFloat(raw, 64)
+		if parseErr != nil || math.IsNaN(secs) || math.IsInf(secs, 0) || secs <= 0 {
+			return 0, fmt.Errorf("%w: invalid ffprobe duration %q", ErrInvalidMedia, raw)
+		}
+		dur := time.Duration(math.Round(secs * float64(time.Second)))
+		if dur <= 0 {
+			return 0, fmt.Errorf("%w: non-positive ffprobe duration %q", ErrInvalidMedia, raw)
+		}
+		return dur, nil
+	case <-runCtx.Done():
+		killMuxProcess(cmd, waitCh, DefaultMuxKillGrace)
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return 0, fmt.Errorf("media: ffprobe timed out after %s: %w", timeout, runCtx.Err())
+		}
+		return 0, runCtx.Err()
+	}
 }
 
 // Mux combines videoPath and audioPath into outPath using ffmpeg without
@@ -115,14 +294,71 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 	if bin == "" {
 		return ErrFFmpegUnavailable
 	}
+	if err := validateMuxPaths(videoPath, audioPath, outPath); err != nil {
+		return err
+	}
+	return m.execMux(ctx, bin, outPath, func(tmpPath string) []string {
+		return muxFFmpegArgs(videoPath, audioPath, tmpPath)
+	})
+}
+
+// MuxVoiceover combines videoPath and audioPath into outPath using ffmpeg with
+// broadcast-grade audio mastering. When KeepVideoDuration is enabled and
+// ffprobe is available, it preserves the full video duration by padding short
+// speech with silence, smoothly time-fitting slightly long speech up to
+// MaxTempo, and applying a clean fade-out when speech still exceeds the video.
+func (m *Muxer) MuxVoiceover(ctx context.Context, videoPath, audioPath, outPath string, opts MuxVoiceoverOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bin := m.resolvePath()
+	if bin == "" {
+		return ErrFFmpegUnavailable
+	}
+	if err := validateMuxPaths(videoPath, audioPath, outPath); err != nil {
+		return err
+	}
+
+	opts = normalizeVoiceoverOptions(opts)
+
+	var videoDur, audioDur time.Duration
+	if opts.KeepVideoDuration && m.ProbeAvailable() {
+		if d, err := m.ProbeDuration(ctx, videoPath); err == nil && d > 0 {
+			videoDur = d
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d, err := m.ProbeDuration(ctx, audioPath); err == nil && d > 0 {
+			audioDur = d
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	return m.execMux(ctx, bin, outPath, func(tmpPath string) []string {
+		return muxVoiceoverFFmpegArgs(videoPath, audioPath, tmpPath, opts, videoDur, audioDur)
+	})
+}
+
+func validateMuxPaths(videoPath, audioPath, outPath string) error {
 	if strings.TrimSpace(videoPath) == "" || strings.TrimSpace(audioPath) == "" || strings.TrimSpace(outPath) == "" {
 		return fmt.Errorf("%w: video, audio, and output paths are required", ErrInvalidMedia)
 	}
-	if !filepath.IsAbs(videoPath) || !filepath.IsAbs(audioPath) || !filepath.IsAbs(outPath) {
-		// Guard against paths starting with "-" being interpreted as ffmpeg flags.
+	if err := validateAbsoluteMediaPath(videoPath); err != nil {
 		return fmt.Errorf("%w: mux paths must be absolute", ErrInvalidMedia)
 	}
+	if err := validateAbsoluteMediaPath(audioPath); err != nil {
+		return fmt.Errorf("%w: mux paths must be absolute", ErrInvalidMedia)
+	}
+	if err := validateAbsoluteMediaPath(outPath); err != nil {
+		return fmt.Errorf("%w: mux paths must be absolute", ErrInvalidMedia)
+	}
+	return nil
+}
 
+func (m *Muxer) execMux(ctx context.Context, bin, outPath string, buildArgs func(tmpPath string) []string) error {
 	timeout := m.timeout
 	if timeout <= 0 {
 		timeout = DefaultMuxTimeout
@@ -148,7 +384,7 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 	}()
 
 	// Pure argv list — never invoke a shell.
-	args := muxFFmpegArgs(videoPath, audioPath, tmpPath)
+	args := buildArgs(tmpPath)
 	cmd := exec.Command(bin, args...)
 	configureMuxCmd(cmd)
 	cmd.WaitDelay = DefaultMuxKillGrace
@@ -189,6 +425,116 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 		}
 		return runCtx.Err()
 	}
+}
+
+func normalizeVoiceoverOptions(opts MuxVoiceoverOptions) MuxVoiceoverOptions {
+	if math.IsNaN(opts.MaxTempo) || math.IsInf(opts.MaxTempo, 0) || opts.MaxTempo <= 0 {
+		opts.MaxTempo = defaultVoiceoverMaxTempo
+	} else if opts.MaxTempo < minVoiceoverMaxTempo {
+		opts.MaxTempo = minVoiceoverMaxTempo
+	} else if opts.MaxTempo > maxVoiceoverMaxTempo {
+		opts.MaxTempo = maxVoiceoverMaxTempo
+	}
+
+	if math.IsNaN(opts.TargetLUFS) || math.IsInf(opts.TargetLUFS, 0) || opts.TargetLUFS == 0 {
+		opts.TargetLUFS = defaultVoiceoverTargetLUFS
+	} else if opts.TargetLUFS < minVoiceoverTargetLUFS {
+		opts.TargetLUFS = minVoiceoverTargetLUFS
+	} else if opts.TargetLUFS > maxVoiceoverTargetLUFS {
+		opts.TargetLUFS = maxVoiceoverTargetLUFS
+	}
+
+	if opts.LeadInMS < 0 {
+		opts.LeadInMS = 0
+	} else if opts.LeadInMS > maxVoiceoverLeadInMS {
+		opts.LeadInMS = maxVoiceoverLeadInMS
+	}
+
+	return opts
+}
+
+func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time.Duration) string {
+	opts = normalizeVoiceoverOptions(opts)
+
+	var filters []string
+	var fadeFilter string
+
+	if opts.KeepVideoDuration && videoDur > 0 && audioDur > 0 {
+		videoSec := videoDur.Seconds()
+		audioSec := audioDur.Seconds()
+		leadInSec := float64(opts.LeadInMS) / 1000.0
+		availSec := videoSec - leadInSec - voiceoverSafetyMarginSec
+
+		appliedRatio := 1.0
+		if audioSec > availSec && availSec > voiceoverMinAvailSec {
+			ratio := audioSec / availSec
+			if ratio > opts.MaxTempo {
+				ratio = opts.MaxTempo
+			}
+			if ratio > voiceoverMinTempo {
+				filters = append(filters, fmt.Sprintf("atempo=%.2f", ratio))
+				appliedRatio = ratio
+			}
+		}
+
+		effectiveAudioSec := audioSec/appliedRatio + leadInSec
+		if effectiveAudioSec > videoSec {
+			fadeStart := videoSec - voiceoverFadeOutSec
+			if fadeStart < 0 {
+				fadeStart = 0
+			}
+			fadeFilter = fmt.Sprintf("afade=t=out:st=%.3f:d=0.35", fadeStart)
+		}
+	}
+
+	if opts.LeadInMS > 0 {
+		filters = append(filters, fmt.Sprintf("adelay=%d|%d", opts.LeadInMS, opts.LeadInMS))
+	}
+
+	if opts.Loudnorm {
+		filters = append(filters, fmt.Sprintf("highpass=f=80,loudnorm=I=%.1f:TP=-1.5:LRA=11", opts.TargetLUFS))
+	}
+
+	if opts.KeepVideoDuration && videoDur > 0 {
+		filters = append(filters, fmt.Sprintf("apad=whole_dur=%.3f", videoDur.Seconds()))
+	}
+
+	if fadeFilter != "" {
+		filters = append(filters, fadeFilter)
+	}
+
+	return strings.Join(filters, ",")
+}
+
+func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceoverOptions, videoDur, audioDur time.Duration) []string {
+	opts = normalizeVoiceoverOptions(opts)
+
+	args := []string{
+		"-y",
+		"-i", videoPath,
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-c:v", "copy",
+	}
+	if af := buildVoiceoverAudioFilter(opts, videoDur, audioDur); af != "" {
+		args = append(args, "-af", af)
+	}
+	args = append(args,
+		"-c:a", "aac",
+		"-profile:a", "aac_low",
+		"-b:a", "128k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-movflags", "+faststart",
+	)
+	if opts.KeepVideoDuration && videoDur > 0 {
+		args = append(args, "-t", fmt.Sprintf("%.3f", videoDur.Seconds()))
+	} else {
+		args = append(args, "-shortest")
+	}
+	args = append(args, outPath)
+	return args
 }
 
 // muxFFmpegArgs constructs the fixed ffmpeg argv list for muxing a video stream
