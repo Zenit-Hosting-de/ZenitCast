@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { ApiClient } from './api-client';
+import { ApiClient, ApiError, FETCH } from './api-client';
 import {
   AcceptIdeaResult,
   AccountTestResult,
@@ -67,6 +67,11 @@ import {
   GoogleOAuthStatus,
   Idea,
   IdeaStatus,
+  InsightsBreakdown,
+  InsightsExportFormat,
+  InsightsFilter,
+  InsightsOverview,
+  InsightsRecommendations,
   InstagramConnectItem,
   InstagramConnectResult,
   InstagramDiscoverySession,
@@ -131,6 +136,7 @@ const enc = encodeURIComponent;
 @Injectable({ providedIn: 'root' })
 export class Api {
   private readonly http = inject(ApiClient);
+  private readonly fetchFn = inject(FETCH);
 
   // Setup and auth
   setupStatus(signal?: AbortSignal): Promise<SetupStatus> {
@@ -737,6 +743,88 @@ export class Api {
       },
       signal,
     });
+  }
+  insightsOverview(filter: InsightsFilter = {}, signal?: AbortSignal): Promise<InsightsOverview> {
+    return this.http.get('/insights/overview', {
+      query: {
+        days: filter.days,
+        platform: filter.platform || undefined,
+      },
+      signal,
+    });
+  }
+  insightsBreakdown(filter: InsightsFilter = {}, signal?: AbortSignal): Promise<InsightsBreakdown> {
+    return this.http.get('/insights/breakdown', {
+      query: {
+        days: filter.days,
+        platform: filter.platform || undefined,
+      },
+      signal,
+    });
+  }
+  insightsRecommendations(
+    filter: InsightsFilter = {},
+    signal?: AbortSignal,
+  ): Promise<InsightsRecommendations> {
+    return this.http.get('/insights/recommendations', {
+      query: {
+        days: filter.days,
+        platform: filter.platform || undefined,
+      },
+      signal,
+    });
+  }
+  insightsExportUrl(format: InsightsExportFormat, filter: InsightsFilter = {}): string {
+    return this.http.url('/insights/export', {
+      format,
+      days: filter.days,
+      platform: filter.platform || undefined,
+    });
+  }
+  async exportInsights(
+    format: InsightsExportFormat,
+    filter: InsightsFilter = {},
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const url = this.insightsExportUrl(format, filter);
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        method: 'GET',
+        headers: {
+          Accept: format === 'csv' ? 'text/csv, application/json' : 'application/json',
+        },
+        credentials: 'include',
+        signal,
+      });
+    } catch (err) {
+      if (
+        err !== null &&
+        typeof err === 'object' &&
+        'name' in err &&
+        (err as { name?: unknown }).name === 'AbortError'
+      ) {
+        throw err;
+      }
+      throw new ApiError(0, 'network', 'Der Server ist nicht erreichbar. Prüfe deine Verbindung.');
+    }
+    if (!response.ok) {
+      let code = 'http_' + response.status;
+      let message = `Export fehlgeschlagen (HTTP ${response.status}).`;
+      try {
+        const payload = (await response.json()) as {
+          error?: { code?: string; message?: string };
+        };
+        if (payload?.error) {
+          code = payload.error.code ?? code;
+          message = payload.error.message ?? message;
+        }
+      } catch {
+        // Response body is not JSON; keep the fallback error message.
+      }
+      throw new ApiError(response.status, code, message);
+    }
+    return response.blob();
   }
   autopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
     return this.http.get('/autopilot/status', { signal });

@@ -4011,6 +4011,414 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           : [],
       });
     }
+    if (key === 'GET /insights/overview') {
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platformFilter = url.searchParams.get('platform') || undefined;
+      const isDiscord = platformFilter === 'discord';
+      const isMastodon = platformFilter === 'mastodon';
+      const posts = isDiscord ? 1 : isMastodon ? 6 : 12;
+      const reach = isDiscord ? 0 : isMastodon ? 14200 : 28400;
+      const impressions = isDiscord ? 0 : isMastodon ? 18500 : 36900;
+      const engagements = isDiscord ? 24 : isMastodon ? 980 : 2140;
+      const saves = isDiscord ? 0 : isMastodon ? 72 : 164;
+      const engagementRate = reach > 0 ? engagements / reach : 0;
+      return json(route, {
+        windowDays: days,
+        platform: platformFilter,
+        timezone: 'Europe/Berlin',
+        granularity: days > 90 ? 'week' : 'day',
+        generatedAt: NOW,
+        sampleSize: posts,
+        lowSampleWarning: posts < 5,
+        current: {
+          posts,
+          reach,
+          impressions,
+          likes: isDiscord ? 16 : isMastodon ? 520 : 1120,
+          comments: isDiscord ? 8 : isMastodon ? 110 : 240,
+          shares: isDiscord ? 0 : isMastodon ? 140 : 310,
+          saves,
+          clicks: isDiscord ? 0 : isMastodon ? 138 : 306,
+          engagements,
+          engagementRate,
+          avgScore: isDiscord ? 72.4 : isMastodon ? 86.2 : 84.5,
+        },
+        previous: {
+          posts: Math.max(1, posts - 2),
+          reach: Math.round(reach * 0.88),
+          impressions: Math.round(impressions * 0.9),
+          likes: isDiscord ? 12 : 950,
+          comments: isDiscord ? 5 : 210,
+          shares: isDiscord ? 0 : 260,
+          saves: isDiscord ? 0 : 130,
+          clicks: isDiscord ? 0 : 270,
+          engagements: Math.round(engagements * 0.85),
+          engagementRate: reach > 0 ? (engagements * 0.85) / (reach * 0.88) : 0,
+          avgScore: 79.1,
+        },
+        deltas: {
+          postsPct: 20.0,
+          reachPct: isDiscord ? undefined : 13.6,
+          impressionsPct: isDiscord ? undefined : 11.1,
+          engagementsPct: 17.6,
+          engagementRatePp: isDiscord ? undefined : 0.8,
+          savesPct: isDiscord ? undefined : 26.2,
+        },
+        topFormat: {
+          format: 'feed-4x5',
+          label: '4:5 Feed-Post',
+          model: 'gpt-image-2.6-sunburst',
+          posts: isDiscord ? 1 : isMastodon ? 4 : 7,
+          reach: isDiscord ? 0 : 16800,
+          impressions: isDiscord ? 0 : 21400,
+          engagements: isDiscord ? 24 : 1340,
+          avgScore: 88.4,
+          medianScore: 89.0,
+          avgEngagementRate: 0.079,
+          medianEngagementRate: 0.081,
+          avgReach: isDiscord ? 0 : 2400,
+          medianReach: isDiscord ? 0 : 2350,
+        },
+        series: [
+          {
+            date: '2026-12-03',
+            posts: 3,
+            reach: isDiscord ? 0 : 6200,
+            impressions: isDiscord ? 0 : 8100,
+            engagements: 460,
+            engagementRate: 0.074,
+            avgScore: 83.0,
+          },
+          {
+            date: '2026-12-05',
+            posts: 4,
+            reach: isDiscord ? 0 : 9400,
+            impressions: isDiscord ? 0 : 12000,
+            engagements: 720,
+            engagementRate: 0.077,
+            avgScore: 85.6,
+          },
+          {
+            date: '2026-12-07',
+            posts: 5,
+            reach: isDiscord ? 0 : 12800,
+            impressions: isDiscord ? 0 : 16800,
+            engagements: 960,
+            engagementRate: 0.075,
+            avgScore: 84.9,
+          },
+        ],
+      });
+    }
+    if (key === 'GET /insights/breakdown') {
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platformFilter = url.searchParams.get('platform') || undefined;
+      return json(route, {
+        windowDays: days,
+        platform: platformFilter,
+        timezone: 'Europe/Berlin',
+        generatedAt: NOW,
+        byFormat: [
+          {
+            format: 'feed-4x5',
+            label: '4:5 Feed-Post',
+            model: 'gpt-image-2.6-sunburst',
+            posts: 7,
+            reach: 16800,
+            impressions: 21400,
+            engagements: 1340,
+            avgScore: 88.4,
+            medianScore: 89.0,
+            avgEngagementRate: 0.079,
+            medianEngagementRate: 0.081,
+            avgReach: 2400,
+            medianReach: 2350,
+          },
+          {
+            format: 'live-chrome-reel',
+            label: 'Live-Chrome-Reel',
+            model: 'zenit-browser-reel-v1',
+            posts: 3,
+            reach: 7800,
+            impressions: 10200,
+            engagements: 560,
+            avgScore: 84.2,
+            medianScore: 85.0,
+            avgEngagementRate: 0.072,
+            medianEngagementRate: 0.074,
+            avgReach: 2600,
+            medianReach: 2550,
+          },
+          {
+            format: 'text',
+            label: 'Text-Post',
+            posts: 2,
+            reach: 3800,
+            impressions: 5300,
+            engagements: 240,
+            avgScore: 73.5,
+            medianScore: 73.5,
+            avgEngagementRate: 0.063,
+            medianEngagementRate: 0.063,
+            avgReach: 1900,
+            medianReach: 1900,
+          },
+        ],
+        byPillar: [
+          {
+            pillarId: 'produkt-spotlight',
+            pillarName: 'Produkt-Spotlight',
+            posts: 6,
+            sharePct: 50.0,
+            reach: 15400,
+            impressions: 19800,
+            engagements: 1210,
+            avgScore: 87.2,
+            medianScore: 88.0,
+            avgEngagementRate: 0.079,
+            medianEngagementRate: 0.082,
+          },
+          {
+            pillarId: 'praxistipps',
+            pillarName: 'Praxistipps & Architektur',
+            posts: 4,
+            sharePct: 33.3,
+            reach: 9200,
+            impressions: 12100,
+            engagements: 690,
+            avgScore: 83.4,
+            medianScore: 84.0,
+            avgEngagementRate: 0.075,
+            medianEngagementRate: 0.076,
+          },
+          {
+            pillarId: 'community',
+            pillarName: 'Community & Aktionen',
+            posts: 2,
+            sharePct: 16.7,
+            reach: 3800,
+            impressions: 5000,
+            engagements: 240,
+            avgScore: 76.5,
+            medianScore: 76.5,
+            avgEngagementRate: 0.063,
+            medianEngagementRate: 0.063,
+          },
+        ],
+        heatmap: [
+          {
+            weekday: 2,
+            hour: 9,
+            posts: 5,
+            avgScore: 89.4,
+            medianScore: 90.0,
+            avgEngagementRate: 0.084,
+            avgReach: 3100,
+          },
+          {
+            weekday: 4,
+            hour: 17,
+            posts: 4,
+            avgScore: 84.0,
+            medianScore: 84.5,
+            avgEngagementRate: 0.071,
+            avgReach: 2600,
+          },
+          {
+            weekday: 1,
+            hour: 13,
+            posts: 3,
+            avgScore: 79.2,
+            medianScore: 80.0,
+            avgEngagementRate: 0.062,
+            avgReach: 2100,
+          },
+        ],
+        pipelineHealth: {
+          totalPublications: 14,
+          publishedCount: 12,
+          failedCount: 1,
+          pendingCount: 1,
+          successRate: 12 / 14,
+          errorRate: 1 / 14,
+          avgMediaDurationMs: 4250,
+          mediaReadyCount: 11,
+          mediaFailedCount: 1,
+          mediaCostHints: [
+            { provider: 'openai', costHint: 'medium', count: 7 },
+            { provider: 'gemini', costHint: 'low', count: 4 },
+          ],
+          llmTotalCalls: 42,
+          llmSuccessRate: 0.952,
+          llmAvgDurationMs: 1840,
+          llmTotalCharsIn: 128400,
+          llmTotalCharsOut: 41200,
+        },
+      });
+    }
+    if (key === 'GET /insights/recommendations') {
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platformFilter = url.searchParams.get('platform') || undefined;
+      const allPosts = [
+        {
+          publicationId: 'pub-1',
+          draftId: 'draft-1',
+          platform: 'mastodon',
+          externalUrl: 'https://mastodon.example/@zenitcast/1',
+          publishedAt: '2026-12-06T08:00:00Z',
+          textSnippet: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
+          mediaKind: 'image',
+          format: 'feed-4x5',
+          formatLabel: '4:5 Feed-Post',
+          pillarId: 'produkt-spotlight',
+          pillarName: 'Produkt-Spotlight',
+          provider: 'openai',
+          model: 'gpt-image-2.6-sunburst',
+          hashtags: ['zenitcast', 'social'],
+          impressions: 5200,
+          reach: 4100,
+          likes: 210,
+          shares: 48,
+          comments: 29,
+          saves: 64,
+          clicks: 95,
+          score: 94.5,
+          engagementRate: 0.084,
+        },
+        {
+          publicationId: 'pub-2',
+          draftId: 'draft-1',
+          platform: 'bluesky',
+          externalUrl: 'https://bsky.app/profile/zenitcast/post/2',
+          publishedAt: '2026-12-04T16:00:00Z',
+          textSnippet: 'Kurzvideo: So beschleunigst du die Redaktionsplanung.',
+          mediaKind: 'video',
+          format: 'live-chrome-reel',
+          formatLabel: 'Live-Chrome-Reel',
+          pillarId: 'praxistipps',
+          pillarName: 'Praxistipps & Architektur',
+          provider: 'gemini',
+          model: 'veo-3.1-generate-preview',
+          hashtags: ['release', 'zenitcast'],
+          impressions: 3800,
+          reach: 3200,
+          likes: 150,
+          shares: 30,
+          comments: 18,
+          saves: 41,
+          clicks: 62,
+          score: 88.2,
+          engagementRate: 0.072,
+        },
+      ].filter((p) => !platformFilter || p.platform === platformFilter);
+      const flopPosts = [
+        {
+          publicationId: 'pub-flop-1',
+          draftId: 'draft-1',
+          platform: platformFilter || 'mastodon',
+          externalUrl: '',
+          publishedAt: '2026-12-02T21:00:00Z',
+          textSnippet: 'Kurzer Text-Hinweis zur nächtlichen Wartung.',
+          mediaKind: 'none',
+          format: 'text',
+          formatLabel: 'Text-Post',
+          pillarId: 'community',
+          pillarName: 'Community & Aktionen',
+          hashtags: [],
+          impressions: 900,
+          reach: 700,
+          likes: 12,
+          shares: 1,
+          comments: 2,
+          saves: 3,
+          clicks: 4,
+          score: 48.0,
+          engagementRate: 0.029,
+        },
+      ];
+      return json(route, {
+        windowDays: days,
+        platform: platformFilter,
+        generatedAt: NOW,
+        sampleSize: allPosts.length,
+        minRecommendedSample: 5,
+        lowSampleWarning: allPosts.length < 5,
+        items: allPosts.length
+          ? [
+              {
+                id: 'rec-format',
+                category: 'format',
+                severity: 'success',
+                title: '4:5 Feed-Post führt bei der Engagement-Rate',
+                detail:
+                  '4:5 Feed-Posts erzielen im Median 8,1 % Engagement-Rate und übertreffen Text-Posts deutlich.',
+                metric: '8,1 % Median',
+                sampleSize: 7,
+              },
+              {
+                id: 'rec-time',
+                category: 'timing',
+                severity: 'info',
+                title: 'Bestes Zeitfenster: Dienstag 08–12 Uhr',
+                detail:
+                  'Veröffentlichungen am Dienstagvormittag (Europe/Berlin) erreichen den höchsten Score.',
+                metric: 'Score 89,4',
+                sampleSize: 5,
+              },
+            ]
+          : [],
+        topPosts: allPosts,
+        flopPosts,
+        anomalies: allPosts.length
+          ? [
+              {
+                publicationId: 'pub-1',
+                draftId: 'draft-1',
+                platform: allPosts[0].platform,
+                format: '4:5 Feed-Post',
+                textSnippet: allPosts[0].textSnippet,
+                direction: 'high',
+                score: 94.5,
+                medianScore: 81.0,
+                ratio: 1.17,
+                publishedAt: allPosts[0].publishedAt,
+              },
+            ]
+          : [],
+      });
+    }
+    if (key === 'GET /insights/export') {
+      const format = url.searchParams.get('format') === 'json' ? 'json' : 'csv';
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platformFilter = url.searchParams.get('platform') || undefined;
+      if (format === 'json') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          headers: {
+            'Content-Disposition': `attachment; filename="insights-${days}d.json"`,
+          },
+          body: JSON.stringify({
+            windowDays: days,
+            platform: platformFilter,
+            generatedAt: NOW,
+            sampleSize: 12,
+          }),
+        });
+      }
+      const csv =
+        `\uFEFFSektion;Bezeichnung;Plattform;Reichweite;Engagement-Rate\r\n` +
+        `Übersicht;Letzte ${days} Tage;${platformFilter ?? 'Alle Plattformen'};28400;0.075\r\n` +
+        `Top-Post;pub-1;Mastodon;4100;0.084\r\n`;
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/csv; charset=utf-8',
+        headers: {
+          'Content-Disposition': `attachment; filename="insights-${days}d.csv"`,
+        },
+        body: csv,
+      });
+    }
     if (key === 'GET /autopilot/status') {
       return json(route, {
         ...state.autopilotStatus,

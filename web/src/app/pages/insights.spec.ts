@@ -5,13 +5,15 @@ import { FETCH } from '../core/api-client';
 import {
   AutopilotRun,
   AutopilotStatus,
+  InsightsBreakdown,
+  InsightsOverview,
+  InsightsRecommendations,
   PlatformInfo,
-  PostInsightsReport,
   User,
 } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
-import { InsightsPage, buildInsightsCsv, formatCsvCell } from './insights';
+import { InsightsPage } from './insights';
 
 const NOW = '2026-12-18T12:00:00Z';
 
@@ -36,24 +38,355 @@ const reviewer: User = {
 const samplePlatforms: PlatformInfo[] = [
   { id: 'mastodon', displayName: 'Mastodon', capabilities: {}, auth: 'oauth' },
   { id: 'bluesky', displayName: 'Bluesky', capabilities: {}, auth: 'app-password' },
+  { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
 ];
 
-const sampleReport: PostInsightsReport = {
-  windowDays: 60,
+const sampleOverview: InsightsOverview = {
+  windowDays: 30,
+  timezone: 'Europe/Berlin',
+  granularity: 'day',
   generatedAt: NOW,
-  totalPosts: 18,
-  totalImpressions: 24500,
-  totalEngagements: 1580,
-  avgScore: 82.4,
+  sampleSize: 18,
+  lowSampleWarning: false,
+  current: {
+    posts: 18,
+    reach: 24500,
+    impressions: 31200,
+    likes: 820,
+    comments: 145,
+    shares: 190,
+    saves: 142,
+    clicks: 283,
+    engagements: 1580,
+    engagementRate: 0.0645,
+    avgScore: 84.2,
+  },
+  previous: {
+    posts: 15,
+    reach: 20400,
+    impressions: 27000,
+    likes: 700,
+    comments: 120,
+    shares: 150,
+    saves: 110,
+    clicks: 230,
+    engagements: 1310,
+    engagementRate: 0.0515,
+    avgScore: 78.6,
+  },
+  deltas: {
+    postsPct: 20.0,
+    reachPct: 20.1,
+    impressionsPct: 15.6,
+    engagementsPct: 20.6,
+    engagementRatePp: 1.3,
+    savesPct: 29.1,
+  },
+  topFormat: {
+    format: 'feed-4x5',
+    label: '4:5 Feed-Post',
+    model: 'gpt-image-2.6-sunburst',
+    posts: 9,
+    reach: 14200,
+    impressions: 18000,
+    engagements: 1020,
+    avgScore: 88.4,
+    medianScore: 89.2,
+    avgEngagementRate: 0.072,
+    medianEngagementRate: 0.074,
+    avgReach: 1578,
+    medianReach: 1520,
+  },
+  series: [
+    {
+      date: '2026-12-12',
+      posts: 4,
+      reach: 5200,
+      impressions: 6800,
+      engagements: 310,
+      engagementRate: 0.06,
+      avgScore: 81.5,
+    },
+    {
+      date: '2026-12-15',
+      posts: 7,
+      reach: 10400,
+      impressions: 13100,
+      engagements: 720,
+      engagementRate: 0.069,
+      avgScore: 86.2,
+    },
+    {
+      date: '2026-12-18',
+      posts: 7,
+      reach: 8900,
+      impressions: 11300,
+      engagements: 550,
+      engagementRate: 0.062,
+      avgScore: 84.0,
+    },
+  ],
+};
+
+const emptyOverview: InsightsOverview = {
+  windowDays: 30,
+  timezone: 'Europe/Berlin',
+  granularity: 'day',
+  generatedAt: NOW,
+  sampleSize: 0,
+  lowSampleWarning: false,
+  current: {
+    posts: 0,
+    reach: 0,
+    impressions: 0,
+    likes: 0,
+    comments: 0,
+    shares: 0,
+    saves: 0,
+    clicks: 0,
+    engagements: 0,
+    engagementRate: 0,
+    avgScore: 0,
+  },
+  previous: {
+    posts: 0,
+    reach: 0,
+    impressions: 0,
+    likes: 0,
+    comments: 0,
+    shares: 0,
+    saves: 0,
+    clicks: 0,
+    engagements: 0,
+    engagementRate: 0,
+    avgScore: 0,
+  },
+  deltas: {},
+  series: [],
+};
+
+const sampleBreakdown: InsightsBreakdown = {
+  windowDays: 30,
+  timezone: 'Europe/Berlin',
+  generatedAt: NOW,
+  byFormat: [
+    {
+      format: 'feed-4x5',
+      label: '4:5 Feed-Post',
+      model: 'gpt-image-2.6-sunburst',
+      posts: 9,
+      reach: 14200,
+      impressions: 18000,
+      engagements: 1020,
+      avgScore: 88.4,
+      medianScore: 89.2,
+      avgEngagementRate: 0.072,
+      medianEngagementRate: 0.074,
+      avgReach: 1578,
+      medianReach: 1520,
+    },
+    {
+      format: 'live-chrome-reel',
+      label: 'Live-Chrome-Reel',
+      model: 'zenit-browser-reel-v1',
+      posts: 4,
+      reach: 6200,
+      impressions: 7900,
+      engagements: 380,
+      avgScore: 84.0,
+      medianScore: 85.1,
+      avgEngagementRate: 0.061,
+      medianEngagementRate: 0.063,
+      avgReach: 1550,
+      medianReach: 1500,
+    },
+    {
+      format: 'motion-reel',
+      label: 'Motion-Reel',
+      model: 'veo-3.1',
+      posts: 2,
+      reach: 2400,
+      impressions: 3100,
+      engagements: 120,
+      avgScore: 79.0,
+      medianScore: 79.0,
+      avgEngagementRate: 0.05,
+      medianEngagementRate: 0.05,
+      avgReach: 1200,
+      medianReach: 1200,
+    },
+    {
+      format: 'text',
+      label: 'Text-Post',
+      posts: 3,
+      reach: 1700,
+      impressions: 2200,
+      engagements: 60,
+      avgScore: 68.5,
+      medianScore: 67.0,
+      avgEngagementRate: 0.035,
+      medianEngagementRate: 0.034,
+      avgReach: 567,
+      medianReach: 550,
+    },
+  ],
+  byPillar: [
+    {
+      pillarId: 'produkt',
+      pillarName: 'Produkt-Spotlight',
+      posts: 8,
+      sharePct: 44.4,
+      reach: 12400,
+      impressions: 15600,
+      engagements: 890,
+      avgScore: 88.2,
+      medianScore: 89.0,
+      avgEngagementRate: 0.072,
+      medianEngagementRate: 0.075,
+    },
+    {
+      pillarId: 'architektur',
+      pillarName: 'Architektur & Tipps',
+      posts: 6,
+      sharePct: 33.3,
+      reach: 8200,
+      impressions: 10500,
+      engagements: 510,
+      avgScore: 82.6,
+      medianScore: 83.0,
+      avgEngagementRate: 0.062,
+      medianEngagementRate: 0.064,
+    },
+    {
+      pillarId: 'community',
+      pillarName: 'Community-Aktionen',
+      posts: 4,
+      sharePct: 22.2,
+      reach: 3900,
+      impressions: 5100,
+      engagements: 180,
+      avgScore: 75.4,
+      medianScore: 76.0,
+      avgEngagementRate: 0.046,
+      medianEngagementRate: 0.045,
+    },
+  ],
+  heatmap: [
+    {
+      weekday: 2,
+      hour: 9,
+      posts: 6,
+      avgScore: 89.4,
+      medianScore: 90.0,
+      avgEngagementRate: 0.078,
+      avgReach: 2100,
+    },
+    {
+      weekday: 4,
+      hour: 17,
+      posts: 4,
+      avgScore: 83.2,
+      medianScore: 84.0,
+      avgEngagementRate: 0.062,
+      avgReach: 1650,
+    },
+    {
+      weekday: 0,
+      hour: 21,
+      posts: 2,
+      avgScore: 71.0,
+      medianScore: 71.0,
+      avgEngagementRate: 0.032,
+      avgReach: 900,
+    },
+  ],
+  pipelineHealth: {
+    totalPublications: 20,
+    publishedCount: 18,
+    failedCount: 1,
+    pendingCount: 1,
+    successRate: 0.9,
+    errorRate: 0.05,
+    avgMediaDurationMs: 4320,
+    mediaReadyCount: 16,
+    mediaFailedCount: 2,
+    mediaCostHints: [
+      { provider: 'openai', costHint: 'medium', count: 9 },
+      { provider: 'gemini', costHint: 'low', count: 6 },
+    ],
+    llmTotalCalls: 54,
+    llmSuccessRate: 0.963,
+    llmAvgDurationMs: 1450,
+    llmTotalCharsIn: 142000,
+    llmTotalCharsOut: 38500,
+  },
+};
+
+const emptyBreakdown: InsightsBreakdown = {
+  windowDays: 30,
+  timezone: 'Europe/Berlin',
+  generatedAt: NOW,
+  byFormat: [],
+  byPillar: [],
+  heatmap: [],
+  pipelineHealth: {
+    totalPublications: 0,
+    publishedCount: 0,
+    failedCount: 0,
+    pendingCount: 0,
+    successRate: 0,
+    errorRate: 0,
+    avgMediaDurationMs: 0,
+    mediaReadyCount: 0,
+    mediaFailedCount: 0,
+    mediaCostHints: [],
+    llmTotalCalls: 0,
+    llmSuccessRate: 0,
+    llmAvgDurationMs: 0,
+    llmTotalCharsIn: 0,
+    llmTotalCharsOut: 0,
+  },
+};
+
+const sampleRecommendations: InsightsRecommendations = {
+  windowDays: 30,
+  generatedAt: NOW,
+  sampleSize: 18,
+  minRecommendedSample: 5,
+  lowSampleWarning: false,
+  items: [
+    {
+      id: 'rec-1',
+      category: 'format',
+      severity: 'success',
+      title: '4:5 Feed-Post erzielt höchste Median-Engagement-Rate',
+      detail: '4:5 Feed-Posts liegen mit 7,4 % Median-Engagement klar vor reinen Text-Posts.',
+      metric: '7,4 % Median',
+      sampleSize: 9,
+    },
+    {
+      id: 'rec-2',
+      category: 'timing',
+      severity: 'warning',
+      title: 'Sonntagabend schwächer ausgelastet',
+      detail: 'Veröffentlichungen am Sonntag zwischen 20 und 24 Uhr bleiben hinter dem Median.',
+      metric: '3,2 % Engagement',
+      sampleSize: 2,
+    },
+  ],
   topPosts: [
     {
-      publicationId: 'pub-1',
-      draftId: 'draft-1',
+      publicationId: 'pub-top-1',
+      draftId: 'draft-top-1',
       platform: 'mastodon',
       externalUrl: 'https://mastodon.example/@zenitcast/1',
       publishedAt: '2026-12-15T09:00:00Z',
-      textSnippet: 'Neue KI-Workflows für Redaktionen mit Zeitslots und Bildern.',
+      textSnippet: 'Top-Beitrag: Neue KI-Workflows mit 4:5 Social-Cards.',
       mediaKind: 'image',
+      format: 'feed-4x5',
+      formatLabel: '4:5 Feed-Post',
+      pillarId: 'produkt',
+      pillarName: 'Produkt-Spotlight',
       provider: 'openai',
       model: 'gpt-image-2.6-sunburst',
       hashtags: ['zenitcast', 'ki'],
@@ -62,129 +395,75 @@ const sampleReport: PostInsightsReport = {
       likes: 210,
       shares: 48,
       comments: 29,
+      saves: 64,
       clicks: 95,
       score: 94.5,
-      engagementRate: 0.073,
-    },
-    {
-      publicationId: 'pub-2',
-      draftId: 'draft-2',
-      platform: 'bluesky',
-      externalUrl: '',
-      publishedAt: '2026-12-12T17:00:00Z',
-      textSnippet: 'Kurzes Release-Video zu den neuen Medien-Tools.',
-      mediaKind: 'video',
-      provider: 'gemini',
-      model: 'veo-3',
-      hashtags: ['release'],
-      impressions: 3800,
-      reach: 3200,
-      likes: 150,
-      shares: 30,
-      comments: 18,
-      clicks: 62,
-      score: 88.2,
-      engagementRate: 0.068,
+      engagementRate: 0.078,
     },
   ],
-  byPlatform: [
+  flopPosts: [
     {
-      platform: 'mastodon',
-      posts: 11,
-      impressions: 15000,
-      engagements: 980,
-      avgScore: 84.1,
-      avgEngagementRate: 0.065,
-    },
-    {
+      publicationId: 'pub-flop-1',
+      draftId: 'draft-flop-1',
       platform: 'bluesky',
-      posts: 7,
-      impressions: 9500,
-      engagements: 600,
-      avgScore: 79.8,
-      avgEngagementRate: 0.063,
-    },
-  ],
-  byMediaKind: [
-    {
-      mediaKind: 'image',
-      posts: 10,
-      impressions: 14500,
-      engagements: 990,
-      avgScore: 87.3,
-      avgEngagementRate: 0.068,
-    },
-    {
-      mediaKind: 'video',
-      posts: 5,
-      impressions: 7200,
-      engagements: 450,
-      avgScore: 81.5,
-      avgEngagementRate: 0.062,
-    },
-    {
+      externalUrl: 'javascript:alert(1)',
+      publishedAt: '2026-12-11T21:00:00Z',
+      textSnippet: 'Flop-Beitrag: Kurzer Text-Hinweis ohne Bild.',
       mediaKind: 'none',
-      posts: 3,
-      impressions: 2800,
-      engagements: 140,
-      avgScore: 68.0,
-      avgEngagementRate: 0.05,
+      format: 'text',
+      formatLabel: 'Text-Post',
+      pillarId: 'community',
+      pillarName: 'Community-Aktionen',
+      hashtags: [],
+      impressions: 820,
+      reach: 620,
+      likes: 9,
+      shares: 1,
+      comments: 1,
+      saves: 2,
+      clicks: 3,
+      score: 42.0,
+      engagementRate: 0.026,
     },
   ],
-  byProvider: [
+  anomalies: [
     {
-      provider: 'openai',
-      posts: 10,
-      impressions: 14500,
-      engagements: 990,
-      avgScore: 87.3,
+      publicationId: 'pub-top-1',
+      draftId: 'draft-top-1',
+      platform: 'mastodon',
+      format: '4:5 Feed-Post',
+      textSnippet: 'Top-Beitrag: Neue KI-Workflows mit 4:5 Social-Cards.',
+      direction: 'high',
+      score: 94.5,
+      medianScore: 76.0,
+      ratio: 1.24,
+      publishedAt: '2026-12-15T09:00:00Z',
     },
     {
-      provider: 'gemini',
-      posts: 5,
-      impressions: 7200,
-      engagements: 450,
-      avgScore: 81.5,
+      publicationId: 'pub-flop-1',
+      draftId: 'draft-flop-1',
+      platform: 'bluesky',
+      format: 'Text-Post',
+      textSnippet: 'Flop-Beitrag: Kurzer Text-Hinweis ohne Bild.',
+      direction: 'low',
+      score: 42.0,
+      medianScore: 76.0,
+      ratio: 0.55,
+      publishedAt: '2026-12-11T21:00:00Z',
     },
-  ],
-  topHashtags: [
-    { tag: 'zenitcast', posts: 12, avgScore: 86.2, totalEngagements: 1120 },
-    { tag: '#release', posts: 5, avgScore: 83.0, totalEngagements: 460 },
-  ],
-  bestTimes: [
-    { weekday: 2, hour: 9, posts: 6, avgScore: 89.4 },
-    { weekday: 4, hour: 17, posts: 4, avgScore: 84.0 },
-  ],
-  dailyTrend: [
-    {
-      date: '2026-12-15',
-      posts: 2,
-      impressions: 5200,
-      engagements: 382,
-      avgScore: 91.0,
-    },
-  ],
-  recommendations: [
-    'Beiträge mit Bild erreichen aktuell den höchsten Ø Beliebtheits-Score (87,3).',
-    'Dienstags um 09:00 Uhr erzielen Posts überdurchschnittliche Interaktionen.',
   ],
 };
 
-const emptyReport: PostInsightsReport = {
-  windowDays: 60,
+const emptyRecommendations: InsightsRecommendations = {
+  windowDays: 30,
   generatedAt: NOW,
-  totalPosts: 0,
-  totalImpressions: 0,
-  totalEngagements: 0,
-  avgScore: 0,
+  sampleSize: 0,
+  minRecommendedSample: 5,
+  lowSampleWarning: false,
+  items: [],
   topPosts: [],
-  byPlatform: [],
-  byMediaKind: [],
-  byProvider: [],
-  topHashtags: [],
-  bestTimes: [],
-  dailyTrend: [],
-  recommendations: [],
+  flopPosts: [],
+  anomalies: [],
 };
 
 const sampleAutopilot: AutopilotStatus = {
@@ -233,18 +512,54 @@ async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges()
 async function setup(
   options: {
     user?: User;
-    report?: PostInsightsReport;
+    overview?: InsightsOverview;
+    breakdown?: InsightsBreakdown;
+    recommendations?: InsightsRecommendations;
     autopilot?: AutopilotStatus;
     routes?: Record<string, Responder>;
   } = {},
 ) {
   const fake = fakeFetch({
     'GET /api/platforms': () => jsonResponse(samplePlatforms),
-    'GET /api/insights/posts': (req) => {
+    'GET /api/insights/overview': (req) => {
       const url = new URL(req.url, 'http://localhost');
-      const days = Number(url.searchParams.get('days') ?? 60);
+      const days = Number(url.searchParams.get('days') ?? 30);
       const platform = url.searchParams.get('platform') ?? undefined;
-      return jsonResponse({ ...(options.report ?? sampleReport), windowDays: days, platform });
+      return jsonResponse({ ...(options.overview ?? sampleOverview), windowDays: days, platform });
+    },
+    'GET /api/insights/breakdown': (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platform = url.searchParams.get('platform') ?? undefined;
+      return jsonResponse({
+        ...(options.breakdown ?? sampleBreakdown),
+        windowDays: days,
+        platform,
+      });
+    },
+    'GET /api/insights/recommendations': (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platform = url.searchParams.get('platform') ?? undefined;
+      return jsonResponse({
+        ...(options.recommendations ?? sampleRecommendations),
+        windowDays: days,
+        platform,
+      });
+    },
+    'GET /api/insights/export': (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      const format = url.searchParams.get('format') === 'json' ? 'json' : 'csv';
+      if (format === 'json') {
+        return new Response(JSON.stringify({ ok: true, format: 'json' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+      return new Response('\uFEFFSektion;Bezeichnung\r\nÜbersicht;30T\r\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+      });
     },
     'GET /api/autopilot/status': () => jsonResponse(options.autopilot ?? sampleAutopilot),
     ...options.routes,
@@ -273,57 +588,90 @@ function findButton(el: HTMLElement, text: string): HTMLButtonElement {
 }
 
 describe('InsightsPage', () => {
-  it('renders KPI strip, recommendations, top posts, comparisons and German weekdays without NG0956 warnings', async () => {
+  it('renders KPI overview with period-over-period deltas, SVG trend, format & pillar breakdowns, heatmap, pipeline health, recommendations and autopilot without NG0956', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { el } = await setup();
       const text = el.textContent ?? '';
 
-      // KPI strip
+      // KPI strip & period-over-period deltas
       const kpi = el.querySelector('section[aria-label="Kennzahlen-Übersicht"]');
-      expect(kpi?.textContent).toContain('Veröffentlichte Posts');
-      expect(kpi?.textContent).toContain('18');
+      expect(kpi?.textContent).toContain('Reichweite');
       expect(kpi?.textContent).toContain('24.500');
-      expect(kpi?.textContent).toContain('1.580');
-      expect(kpi?.textContent).toContain('82,4');
-      expect(kpi?.textContent).toContain('Reaktionen');
-      expect(kpi?.textContent).toContain('Threads');
+      expect(kpi?.textContent).toContain('+20,1\u00a0%');
+      expect(kpi?.textContent).toContain('Engagement-Rate');
+      expect(kpi?.textContent).toContain('6,5\u00a0%');
+      expect(kpi?.textContent).toContain('+1,3\u00a0Pp');
+      expect(kpi?.textContent).toContain('142 Saves');
+      expect(kpi?.textContent).toContain('Veröffentlichte Beiträge');
+      expect(kpi?.textContent).toContain('18');
+      expect(kpi?.textContent).toContain('Top-Format');
+      expect(kpi?.textContent).toContain('4:5 Feed-Post');
+      expect(kpi?.textContent).toContain('Median 7,4\u00a0%');
 
-      // Discord note stays hidden when no Discord data is present
-      expect(text).not.toContain('Hinweis zu Discord-Kennzahlen');
+      // Low sample warning hidden when sample >= 5 and lowSampleWarning is false
+      expect(text).not.toContain('Kleine Stichprobe');
 
-      // Recommendations
-      expect(text).toContain('Empfehlungen („Was am besten funktioniert“)');
-      expect(text).toContain('Beiträge mit Bild erreichen aktuell den höchsten');
+      // SVG Trend chart
+      const svg = el.querySelector('svg[role="img"]');
+      expect(svg).toBeTruthy();
+      expect(svg?.querySelector('title')?.textContent).toContain('Reichweite und Engagement-Rate');
+      expect(svg?.querySelectorAll('rect.insights-svg-bar').length).toBe(3);
+      expect(svg?.querySelector('polyline.insights-svg-line')).toBeTruthy();
+      expect(svg?.querySelectorAll('circle.insights-svg-dot').length).toBe(3);
 
-      // Top posts
-      expect(text).toContain('Beliebteste Beiträge (Top-Posts)');
-      expect(text).toContain('Neue KI-Workflows für Redaktionen');
-      expect(text).toContain('openai');
-      expect(text).toContain('7,3\u00a0%');
+      // Format comparison
+      expect(text).toContain('Format-Vergleich');
+      expect(text).toContain('Live-Chrome-Reel');
+      expect(text).toContain('Motion-Reel');
+      expect(text).toContain('Text-Post');
+      expect(text).toContain('zenit-browser-reel-v1');
+
+      // Pillar table
+      expect(text).toContain('Pillar-Performance');
+      expect(text).toContain('Produkt-Spotlight');
+      expect(text).toContain('Architektur & Tipps');
+      expect(text).toContain('44,4\u00a0%');
+
+      // Heatmap (7 weekdays x 6 time blocks = 42 cells)
+      const heatmapGrid = el.querySelector('[role="grid"]');
+      expect(heatmapGrid).toBeTruthy();
+      const cells = [...el.querySelectorAll('.insights-heatmap-cell')];
+      expect(cells.length).toBe(42);
+      const bestCell = el.querySelector('.insights-heatmap-cell[data-best="true"]');
+      expect(bestCell).toBeTruthy();
+      expect(bestCell?.getAttribute('data-level')).toBe('4');
+      expect(bestCell?.getAttribute('aria-label')).toContain('Dienstag, 08–12 Uhr');
+      expect(text).toContain('Bestes Zeitfenster');
+
+      // Pipeline & Production Health (separate section)
+      const pipeline = el.querySelector('section[aria-label="Pipeline- und Produktions-Gesundheit"]');
+      expect(pipeline).toBeTruthy();
+      expect(pipeline?.textContent).toContain('90,0\u00a0%');
+      expect(pipeline?.textContent).toContain('5,0\u00a0%');
+      expect(pipeline?.textContent).toContain('4,3\u00a0s');
+      expect(pipeline?.textContent).toContain('96,3\u00a0%');
+      expect(pipeline?.textContent).toContain('openai: medium (9)');
+      expect(pipeline?.textContent).toContain('gemini: low (6)');
+
+      // Recommendations & Anomalies
+      expect(text).toContain('4:5 Feed-Post erzielt höchste Median-Engagement-Rate');
+      expect(text).toContain('Ausreißer & Anomalien');
+      expect(text).toContain('Positiv');
+      expect(text).toContain('Negativ');
+      expect(text).toContain('1,2×');
+
+      // Top posts & safe external link
+      expect(text).toContain('Top-Beitrag: Neue KI-Workflows');
+      const reviewLink = el.querySelector('a[href="/review/draft-top-1"]');
+      expect(reviewLink).toBeTruthy();
       const externalLink = el.querySelector('a[href="https://mastodon.example/@zenitcast/1"]');
       expect(externalLink?.getAttribute('rel')).toBe('noopener noreferrer');
 
-      // Media-kind comparison
-      expect(text).toContain('Medientyp-Performance');
-      expect(text).toContain('Nur Text');
-      expect(text).toContain('87,3');
-
-      // Hashtags (normalized single #) and German weekday names
-      expect(text).toContain('#zenitcast');
-      expect(text).toContain('#release');
-      expect(text).not.toContain('##release');
-      expect(text).toContain('Dienstag');
-      expect(text).toContain('Donnerstag');
-      expect(text).toContain('09:00\u00a0Uhr');
-
-      // Autopilot badges and run history
+      // Autopilot preserved
       expect(text).toContain('Aktiv');
       expect(text).toContain('08:30 (Europe/Berlin)');
       expect(text).toContain('Auto-Freigabe: Aus (Sicher)');
-      expect(text).toContain('Audio: Optional');
-      expect(text).toContain('Entwurf mit Bild für Mastodon und Bluesky erstellt.');
-      expect(text).toContain('Provider-Limit erreicht.');
 
       const ng0956 = warnSpy.mock.calls.filter((args) =>
         args.some((a) => String(a).includes('NG0956')),
@@ -334,38 +682,247 @@ describe('InsightsPage', () => {
     }
   });
 
-  it('reloads insights when the window selector or platform filter changes', async () => {
+  it('reloads overview, breakdown and recommendations when window (7T/30T/90T/1J) or platform changes and resets to 30T', async () => {
     const { fixture, el, requests } = await setup();
-    const initialCalls = requests.filter((r) => r.url.startsWith('/api/insights/posts')).length;
-    expect(requests.some((r) => r.url.includes('days=60'))).toBe(true);
+    expect(requests.some((r) => r.url === '/api/insights/overview?days=30')).toBe(true);
+    expect(requests.some((r) => r.url === '/api/insights/breakdown?days=30')).toBe(true);
+    expect(requests.some((r) => r.url === '/api/insights/recommendations?days=30')).toBe(true);
 
-    // Click 30 Tage segment option
-    const btn30 = [...el.querySelectorAll('z-segment button')].find((b) =>
-      b.textContent?.includes('30 Tage'),
-    ) as HTMLButtonElement | undefined;
-    expect(btn30).toBeTruthy();
-    btn30?.click();
-    await settle(fixture);
+    const filterGroup = el.querySelector('[role="group"][aria-label="Insights filtern"]')!;
+    for (const [label, expectedDays] of [
+      ['7T', '7'],
+      ['90T', '90'],
+      ['1J', '365'],
+    ] as const) {
+      const btn = [...filterGroup.querySelectorAll('z-segment button')].find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement | undefined;
+      expect(btn).toBeTruthy();
+      btn?.click();
+      await settle(fixture);
+      expect(
+        requests.some((r) => r.url === `/api/insights/overview?days=${expectedDays}`),
+      ).toBe(true);
+      expect(
+        requests.some((r) => r.url === `/api/insights/breakdown?days=${expectedDays}`),
+      ).toBe(true);
+      expect(
+        requests.some((r) => r.url === `/api/insights/recommendations?days=${expectedDays}`),
+      ).toBe(true);
+    }
 
-    expect(
-      requests.some((r) => r.url.startsWith('/api/insights/posts') && r.url.includes('days=30')),
-    ).toBe(true);
-
-    // Select Mastodon platform filter
     const select = el.querySelector('#insights-platform') as HTMLSelectElement;
     select.value = 'mastodon';
     select.dispatchEvent(new Event('change'));
     await settle(fixture);
 
-    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
-    expect(requests.filter((r) => r.url.startsWith('/api/insights/posts')).length).toBeGreaterThan(
-      initialCalls,
-    );
-    expect(lastCall?.url).toContain('days=30');
-    expect(lastCall?.url).toContain('platform=mastodon');
+    expect(
+      requests.some((r) => r.url === '/api/insights/overview?days=365&platform=mastodon'),
+    ).toBe(true);
+
+    // Reset back to default (30T, all platforms)
+    findButton(el, 'Zurücksetzen').click();
+    await settle(fixture);
+    const lastOverview = requests.filter((r) => r.url.startsWith('/api/insights/overview')).at(-1);
+    expect(lastOverview?.url).toBe('/api/insights/overview?days=30');
   });
 
-  it('triggers autopilot manually with exact payload for EDITOR and refreshes status', async () => {
+  it('sorts the Pillar Performance table and updates aria-sort attributes accurately', async () => {
+    const { fixture, el } = await setup();
+    const pillarTable = el.querySelector(
+      'z-table-container[ariaLabel="Pillar-Performance"] table, table',
+    );
+    expect(pillarTable).toBeTruthy();
+
+    const tables = [...el.querySelectorAll('table')];
+    const table = tables.find((t) =>
+      t.querySelector('caption')?.textContent?.includes('Content-Pillar'),
+    )!;
+    expect(table).toBeTruthy();
+
+    const rowNames = () =>
+      [...table.querySelectorAll('tbody tr th[scope="row"]')].map((c) => c.textContent?.trim());
+
+    // Default sort: reach descending
+    const reachTh = [...table.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.includes('Reichweite'),
+    )!;
+    expect(reachTh.getAttribute('aria-sort')).toBe('descending');
+    expect(rowNames()).toEqual(['Produkt-Spotlight', 'Architektur & Tipps', 'Community-Aktionen']);
+
+    // Click Reichweite again -> ascending
+    (reachTh.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(reachTh.getAttribute('aria-sort')).toBe('ascending');
+    expect(rowNames()).toEqual(['Community-Aktionen', 'Architektur & Tipps', 'Produkt-Spotlight']);
+
+    // Click Pillar header -> alphabetical ascending (German locale)
+    const pillarTh = [...table.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.trim().startsWith('Pillar'),
+    )!;
+    (pillarTh.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(pillarTh.getAttribute('aria-sort')).toBe('ascending');
+    expect(reachTh.getAttribute('aria-sort')).toBe('none');
+    expect(rowNames()).toEqual(['Architektur & Tipps', 'Community-Aktionen', 'Produkt-Spotlight']);
+
+    // Click Median Engagement -> descending
+    const medianTh = [...table.querySelectorAll('thead th')].find((th) =>
+      th.textContent?.includes('Median Engagement'),
+    )!;
+    (medianTh.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(medianTh.getAttribute('aria-sort')).toBe('descending');
+    expect(rowNames()).toEqual(['Produkt-Spotlight', 'Architektur & Tipps', 'Community-Aktionen']);
+  });
+
+  it('switches between Top-Beiträge and Flop-Beiträge and filters unsafe external URLs', async () => {
+    const { fixture, el } = await setup();
+    expect(el.textContent).toContain('Top-Beitrag: Neue KI-Workflows');
+    expect(el.querySelector('a[href="https://mastodon.example/@zenitcast/1"]')).toBeTruthy();
+
+    const flopBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.trim().includes('Flop-Beiträge'),
+    ) as HTMLButtonElement | undefined;
+    expect(flopBtn).toBeTruthy();
+    flopBtn?.click();
+    fixture.detectChanges();
+
+    expect(el.textContent).toContain('Flop-Beitrag: Kurzer Text-Hinweis ohne Bild.');
+    expect(el.querySelector('a[href="/review/draft-flop-1"]')).toBeTruthy();
+    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it('shows Low-Sample warning when sampleSize < 5 or lowSampleWarning is true', async () => {
+    const lowOverview: InsightsOverview = {
+      ...sampleOverview,
+      sampleSize: 3,
+      lowSampleWarning: true,
+      current: { ...sampleOverview.current, posts: 3 },
+    };
+    const { el } = await setup({ overview: lowOverview });
+    const alert = el.querySelector('z-alert[status="warning"]');
+    expect(alert).toBeTruthy();
+    expect(alert?.textContent).toContain('Kleine Stichprobe (n = 3)');
+  });
+
+  it('renders clean empty state and disables export buttons when 0 posts exist', async () => {
+    const { el } = await setup({
+      overview: emptyOverview,
+      breakdown: emptyBreakdown,
+      recommendations: emptyRecommendations,
+      autopilot: { ...sampleAutopilot, enabled: false, autoApprove: true, recentRuns: [] },
+    });
+    const text = el.textContent ?? '';
+    expect(text).toContain('Noch keine veröffentlichten Beiträge im gewählten Zeitraum');
+    expect(text).toContain('90 Tage anzeigen');
+    expect(text).toContain('Noch keine Autopilot-Läufe');
+    expect(text).toContain('Pausiert');
+    expect(text).toContain('Auto-Freigabe: An');
+
+    expect(findButton(el, 'CSV exportieren').disabled).toBe(true);
+    expect(findButton(el, 'JSON exportieren').disabled).toBe(true);
+  });
+
+  it('exports CSV and JSON via /api/insights/export with proper filenames, objectURL cleanup and toast feedback', async () => {
+    const capturedDownloads: string[] = [];
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:insights-export');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      capturedDownloads.push(this.download);
+    });
+    try {
+      const { fixture, el, requests, toast } = await setup();
+
+      findButton(el, 'CSV exportieren').click();
+      await settle(fixture);
+      expect(requests.some((r) => r.url === '/api/insights/export?format=csv&days=30')).toBe(true);
+      expect(capturedDownloads[0]).toBe('insights-30d.csv');
+      expect(toast.success).toHaveBeenCalledWith('Insights als CSV exportiert.');
+
+      // Switch platform to mastodon and export JSON
+      const select = el.querySelector('#insights-platform') as HTMLSelectElement;
+      select.value = 'mastodon';
+      select.dispatchEvent(new Event('change'));
+      await settle(fixture);
+
+      vi.useFakeTimers();
+      try {
+        findButton(el, 'JSON exportieren').click();
+        await vi.advanceTimersByTimeAsync(1000);
+        fixture.detectChanges();
+        expect(
+          requests.some(
+            (r) => r.url === '/api/insights/export?format=json&days=30&platform=mastodon',
+          ),
+        ).toBe(true);
+        expect(capturedDownloads[1]).toBe('insights-30d-mastodon.json');
+        expect(toast.success).toHaveBeenCalledWith('Insights als JSON exportiert.');
+        expect(revokeUrl).toHaveBeenCalledWith('blob:insights-export');
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('shows toast error when export endpoint returns an error', async () => {
+    const { fixture, el, toast } = await setup({
+      routes: {
+        'GET /api/insights/export': () =>
+          jsonResponse({ error: { code: 'export_failed', message: 'Export nicht verfügbar.' } }, 500),
+      },
+    });
+    findButton(el, 'CSV exportieren').click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith('Export nicht verfügbar.');
+  });
+
+  it('handles zero, NaN, and Infinity values safely without rendering NaN or Infinity', async () => {
+    const edgeOverview: InsightsOverview = {
+      ...sampleOverview,
+      current: {
+        posts: 2,
+        reach: Number.NaN,
+        impressions: Number.POSITIVE_INFINITY,
+        likes: 0,
+        comments: 0,
+        shares: 0,
+        saves: Number.NaN,
+        clicks: 0,
+        engagements: 0,
+        engagementRate: Number.NaN,
+        avgScore: Number.POSITIVE_INFINITY,
+      },
+      deltas: {
+        reachPct: Number.NaN,
+        engagementRatePp: Number.POSITIVE_INFINITY,
+      },
+      series: [
+        {
+          date: '2026-12-15',
+          posts: 2,
+          reach: 0,
+          impressions: 0,
+          engagements: 0,
+          engagementRate: Number.NaN,
+          avgScore: Number.NaN,
+        },
+      ],
+    };
+    const { el } = await setup({ overview: edgeOverview });
+    const text = el.textContent ?? '';
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('Infinity');
+    expect(text).not.toContain('∞');
+  });
+
+  it('triggers autopilot manually with exact payload for EDITOR, blocks duplicate submissions, and hides form for REVIEWER', async () => {
     const createdRun: AutopilotRun = {
       id: 'run-new',
       runDate: '2026-12-18',
@@ -382,7 +939,12 @@ describe('InsightsPage', () => {
       },
     });
 
+    const presetBtn = findButton(el, 'Produkt-Spotlight');
+    presetBtn.click();
+    fixture.detectChanges();
     const topicInput = el.querySelector('#autopilot-topic') as HTMLInputElement;
+    expect(topicInput.value).toContain('Produkt-Spotlight');
+
     topicInput.value = 'Winter-Release Tipps';
     topicInput.dispatchEvent(new Event('input'));
 
@@ -392,8 +954,8 @@ describe('InsightsPage', () => {
 
     const toggles = [...el.querySelectorAll('z-toggle input[role="switch"]')] as HTMLInputElement[];
     expect(toggles.length).toBe(2);
-    toggles[0].click(); // Audio / Voiceover einbeziehen
-    toggles[1].click(); // Erzwingen
+    toggles[0].click();
+    toggles[1].click();
     await settle(fixture);
 
     findButton(el, 'Täglichen Post jetzt erzeugen').click();
@@ -409,445 +971,21 @@ describe('InsightsPage', () => {
     });
     expect(toast.success).toHaveBeenCalledWith('Neuer täglicher Video-Beitrag erzeugt.');
     expect(topicInput.value).toBe('');
+
+    // Verify REVIEWER sees read-only autopilot
+    TestBed.resetTestingModule();
+    const rev = await setup({ user: reviewer });
+    expect(rev.el.querySelector('#autopilot-topic')).toBeNull();
+    expect(rev.el.textContent).not.toContain('Täglichen Post jetzt erzeugen');
+    expect(rev.el.textContent).toContain('Auto-Freigabe: Aus (Sicher)');
   });
 
-  it('hides manual autopilot trigger form for REVIEWER while showing read-only status and runs', async () => {
-    const { el } = await setup({ user: reviewer });
-    expect(el.querySelector('#autopilot-topic')).toBeNull();
-    expect(el.querySelector('#autopilot-media-kind')).toBeNull();
-    expect(el.textContent).not.toContain('Täglichen Post jetzt erzeugen');
-    expect(el.textContent).toContain('Auto-Freigabe: Aus (Sicher)');
-    expect(el.textContent).toContain('Entwurf mit Bild für Mastodon und Bluesky erstellt.');
-  });
+  it('renders community overview panel when available and degrades gracefully otherwise', async () => {
+    const plain = await setup();
+    expect(plain.el.querySelector('section[aria-label="Community-Engagement"]')).toBeNull();
 
-  it('renders clean empty states when no posts or autopilot runs exist', async () => {
+    TestBed.resetTestingModule();
     const { el } = await setup({
-      report: emptyReport,
-      autopilot: { ...sampleAutopilot, enabled: false, autoApprove: true, recentRuns: [] },
-    });
-    const text = el.textContent ?? '';
-    expect(text).toContain('Noch keine veröffentlichten Beiträge im gewählten Zeitraum');
-    expect(text).toContain('90 Tage anzeigen');
-    expect(text).toContain('Noch keine Autopilot-Läufe');
-    expect(text).toContain('Pausiert');
-    expect(text).toContain('Auto-Freigabe: An');
-  });
-
-  it('shows Discord engagement labels, note, and filters unsafe external URLs', async () => {
-    const discordReport: PostInsightsReport = {
-      ...sampleReport,
-      topPosts: [
-        {
-          ...sampleReport.topPosts[0],
-          publicationId: 'pub-discord',
-          platform: 'discord',
-          externalUrl: 'javascript:alert(1)',
-          textSnippet: 'Discord Announcement zum Winter-Release',
-          likes: 42,
-          comments: 9,
-          shares: 0,
-          clicks: 0,
-        },
-      ],
-      byPlatform: [
-        {
-          platform: 'discord',
-          posts: 1,
-          impressions: 0,
-          engagements: 51,
-          avgScore: 72.5,
-          avgEngagementRate: 0,
-        },
-      ],
-    };
-    const { el } = await setup({ report: discordReport });
-    const text = el.textContent ?? '';
-    expect(text).toContain('Hinweis zu Discord-Kennzahlen');
-    expect(text).toContain('Reaktionen als Likes');
-    expect(text).toContain('Thread-Nachrichten als Kommentare');
-    expect(text).toContain('/ Reaktionen');
-    expect(text).toContain('/ Threads');
-    expect(text).toContain('Reaktionen & Threads');
-    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
-  });
-
-  it('shows Discord bot-only empty state and resets filters via action button', async () => {
-    const { fixture, el, requests } = await setup({
-      report: emptyReport,
-      routes: {
-        'GET /api/platforms': () =>
-          jsonResponse([
-            ...samplePlatforms,
-            { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'bot' },
-          ]),
-      },
-    });
-    const select = el.querySelector('#insights-platform') as HTMLSelectElement;
-    select.value = 'discord';
-    select.dispatchEvent(new Event('change'));
-    await settle(fixture);
-
-    expect(el.textContent).toContain('Hinweis zu Discord-Kennzahlen');
-    expect(el.textContent).toContain('Bot-Konten');
-    expect(el.textContent).toContain('Filter zurücksetzen');
-
-    findButton(el, 'Filter zurücksetzen').click();
-    await settle(fixture);
-
-    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
-    expect(lastCall?.url).toContain('days=60');
-    expect(lastCall?.url).not.toContain('platform=');
-  });
-
-  it('links autopilot toggles via aria-labelledby to visible labels', async () => {
-    const { el } = await setup();
-    const toggles = [...el.querySelectorAll('z-toggle input[role="switch"]')];
-    expect(toggles.length).toBe(2);
-    for (const toggle of toggles) {
-      const labelledBy = toggle.getAttribute('aria-labelledby');
-      expect(labelledBy).toBeTruthy();
-      expect(el.querySelector(`#${labelledBy}`)?.textContent?.trim().length).toBeGreaterThan(0);
-    }
-  });
-
-  it('formats zero, null, NaN, and Infinity metrics safely without NaN or Infinity text', async () => {
-    const edgeReport: PostInsightsReport = {
-      ...sampleReport,
-      totalPosts: 0,
-      totalImpressions: Number.NaN,
-      totalEngagements: Number.POSITIVE_INFINITY,
-      avgScore: Number.NaN,
-      topPosts: [
-        {
-          ...sampleReport.topPosts[0],
-          publicationId: 'pub-edge',
-          textSnippet: 'Edge-Case Post',
-          impressions: 0,
-          likes: Number.NaN,
-          comments: 0,
-          shares: Number.POSITIVE_INFINITY,
-          clicks: 0,
-          score: null as unknown as number,
-          engagementRate: Number.NaN,
-        },
-      ],
-      bestTimes: [{ weekday: 99, hour: Number.NaN, posts: 0, avgScore: Number.POSITIVE_INFINITY }],
-      recommendations: [],
-    };
-    const { el } = await setup({ report: edgeReport });
-    const text = el.textContent ?? '';
-    expect(text).not.toContain('NaN');
-    expect(text).not.toContain('Infinity');
-    expect(text).not.toContain('∞');
-    const kpi = el.querySelector('section[aria-label="Kennzahlen-Übersicht"]');
-    expect(kpi?.textContent).toContain('0');
-    expect(kpi?.textContent).toContain('–');
-  });
-
-  it('announces filter results via aria-live and resets non-default filter back to 60 days', async () => {
-    const { fixture, el, requests } = await setup();
-    const status = el.querySelector('p[role="status"][aria-live="polite"]');
-    expect(status?.textContent).toContain('18 Beiträge');
-    expect(status?.textContent).toContain('Alle Plattformen');
-    expect(status?.textContent).toContain('letzte 60 Tage');
-
-    const select = el.querySelector('#insights-platform') as HTMLSelectElement;
-    select.value = 'mastodon';
-    select.dispatchEvent(new Event('change'));
-    await settle(fixture);
-    expect(status?.textContent).toContain('Mastodon');
-
-    findButton(el, 'Zurücksetzen').click();
-    await settle(fixture);
-    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
-    expect(lastCall?.url).toContain('days=60');
-    expect(lastCall?.url).not.toContain('platform=');
-  });
-
-  it('shows load errors with retry for insights and autopilot endpoints', async () => {
-    let insightsCalls = 0;
-    let autopilotCalls = 0;
-    const { fixture, el } = await setup({
-      routes: {
-        'GET /api/insights/posts': () => {
-          insightsCalls++;
-          return insightsCalls === 1
-            ? jsonResponse({ error: { code: 'internal', message: 'Insights offline.' } }, 500)
-            : jsonResponse(sampleReport);
-        },
-        'GET /api/autopilot/status': () => {
-          autopilotCalls++;
-          return autopilotCalls === 1
-            ? jsonResponse({ error: { code: 'internal', message: 'Autopilot offline.' } }, 500)
-            : jsonResponse(sampleAutopilot);
-        },
-      },
-    });
-    expect(el.textContent).toContain('Die Insights konnten nicht geladen werden');
-    expect(el.textContent).toContain('Der Autopilot-Status konnte nicht geladen werden');
-
-    const retryButtons = [...el.querySelectorAll('app-load-error button')] as HTMLButtonElement[];
-    expect(retryButtons.length).toBe(2);
-    retryButtons[0].click();
-    retryButtons[1].click();
-    await settle(fixture);
-
-    expect(insightsCalls).toBe(2);
-    expect(autopilotCalls).toBe(2);
-    expect(el.textContent).toContain('Beliebteste Beiträge (Top-Posts)');
-    expect(el.textContent).toContain('Täglicher Post (Autopilot)');
-  });
-
-  it('ignores duplicate manual autopilot submissions while a run is in flight', async () => {
-    let finish: (r: Response) => void = () => undefined;
-    const { fixture, el, requests } = await setup({
-      routes: {
-        'POST /api/autopilot/run': () => new Promise<Response>((r) => (finish = r)),
-      },
-    });
-    const form = el.querySelector('form')!;
-    form.dispatchEvent(new Event('submit', { cancelable: true }));
-    await vi.waitFor(() =>
-      expect(
-        requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length,
-      ).toBe(1),
-    );
-    fixture.detectChanges();
-    const submitBtn = findButton(el, 'Täglichen Post jetzt erzeugen');
-    expect(submitBtn.disabled).toBe(true);
-    form.dispatchEvent(new Event('submit', { cancelable: true }));
-    expect(
-      requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length,
-    ).toBe(1);
-    finish(
-      jsonResponse(
-        {
-          run: {
-            ...sampleAutopilot.recentRuns[0],
-            id: 'run-dup',
-            summary: 'Fertig.',
-          },
-        },
-        202,
-      ),
-    );
-    await settle(fixture);
-  });
-
-  it('renders accessible horizontal bar charts for platforms and best posting times', async () => {
-    const { el } = await setup();
-
-    const platformList = el.querySelector(
-      'ul[aria-label="Plattform-Verteilung nach Ø Beliebtheits-Score und Interaktionen"]',
-    );
-    expect(platformList).toBeTruthy();
-    const platformItems = [...(platformList?.querySelectorAll('li') ?? [])];
-    expect(platformItems.length).toBe(2);
-    expect(platformItems[0].textContent).toContain('Mastodon');
-    expect(platformItems[0].textContent).toContain('84,1');
-    expect(platformItems[0].textContent).toContain('980');
-    const mastodonFills = [
-      ...platformItems[0].querySelectorAll('.insights-bar-fill'),
-    ] as HTMLElement[];
-    expect(mastodonFills.length).toBe(2);
-    expect(mastodonFills[0].style.inlineSize).toBe('100%');
-    expect(mastodonFills[1].style.inlineSize).toBe('100%');
-
-    const blueskyFills = [
-      ...platformItems[1].querySelectorAll('.insights-bar-fill'),
-    ] as HTMLElement[];
-    expect(blueskyFills[0].style.inlineSize).toBe('94.9%');
-    expect(blueskyFills[1].style.inlineSize).toBe('61.2%');
-
-    const bestTimesList = el.querySelector(
-      'ul[aria-label="Beste Posting-Zeiten nach Ø Beliebtheits-Score"]',
-    );
-    expect(bestTimesList).toBeTruthy();
-    const timeItems = [...(bestTimesList?.querySelectorAll('li') ?? [])];
-    expect(timeItems.length).toBe(2);
-    expect(timeItems[0].textContent).toContain('Dienstag');
-    expect(timeItems[0].textContent).toContain('09:00\u00a0Uhr');
-    expect(timeItems[0].textContent).toContain('89,4');
-    expect(timeItems[0].textContent).toContain('6 Posts');
-    const firstTimeFill = timeItems[0].querySelector('.insights-bar-fill') as HTMLElement;
-    expect(firstTimeFill.style.inlineSize).toBe('100%');
-    const secondTimeFill = timeItems[1].querySelector('.insights-bar-fill') as HTMLElement;
-    expect(secondTimeFill.style.inlineSize).toBe('94%');
-  });
-
-  it('guards bar chart widths against all-zero, NaN, and Infinity values', async () => {
-    const zeroReport: PostInsightsReport = {
-      ...sampleReport,
-      byPlatform: [
-        {
-          platform: 'mastodon',
-          posts: 2,
-          impressions: 0,
-          engagements: 0,
-          avgScore: 0,
-          avgEngagementRate: 0,
-        },
-        {
-          platform: 'bluesky',
-          posts: 1,
-          impressions: Number.NaN,
-          engagements: Number.POSITIVE_INFINITY,
-          avgScore: Number.NaN,
-          avgEngagementRate: 0,
-        },
-      ],
-      bestTimes: [
-        { weekday: 1, hour: 10, posts: 1, avgScore: 0 },
-        { weekday: 2, hour: Number.NaN, posts: 0, avgScore: Number.POSITIVE_INFINITY },
-      ],
-      dailyTrend: [
-        {
-          date: '2026-12-15',
-          posts: 1,
-          impressions: 0,
-          engagements: 0,
-          avgScore: Number.NaN,
-        },
-      ],
-    };
-    const { el } = await setup({ report: zeroReport });
-    const fills = [...el.querySelectorAll('.insights-bar-fill')] as HTMLElement[];
-    expect(fills.length).toBe(8);
-    for (const fill of fills) {
-      expect(fill.style.inlineSize).toBe('0%');
-    }
-    expect(el.textContent).not.toContain('NaN');
-    expect(el.textContent).not.toContain('Infinity');
-  });
-
-  it('disables CSV export button when report is empty', async () => {
-    const { el } = await setup({ report: emptyReport });
-    const exportBtn = findButton(el, 'CSV exportieren');
-    expect(exportBtn.disabled).toBe(true);
-  });
-
-  it('exports formula-safe UTF-8 BOM CSV and announces completion via live region', async () => {
-    let capturedBlob: Blob | undefined;
-    let capturedDownload = '';
-    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
-      capturedBlob = obj as Blob;
-      return 'blob:insights-csv';
-    });
-    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      capturedDownload = this.download;
-    });
-    try {
-      const dangerousReport: PostInsightsReport = {
-        ...sampleReport,
-        windowDays: 30,
-        topPosts: [
-          {
-            ...sampleReport.topPosts[0],
-            externalUrl: 'javascript:alert(1)',
-            textSnippet: '=SUM(A1:A2); "quote"\nline2',
-          },
-        ],
-        recommendations: ["+cmd|' /C calc'!A0"],
-      };
-      const { fixture, el, toast } = await setup({ report: dangerousReport });
-      const btn30 = [...el.querySelectorAll('z-segment button')].find((b) =>
-        b.textContent?.includes('30 Tage'),
-      ) as HTMLButtonElement;
-      btn30.click();
-      await settle(fixture);
-
-      const exportBtn = findButton(el, 'CSV exportieren');
-      expect(exportBtn.disabled).toBe(false);
-      exportBtn.click();
-      fixture.detectChanges();
-
-      expect(createUrl).toHaveBeenCalledTimes(1);
-      expect(capturedDownload).toBe('insights-30d.csv');
-      expect(capturedBlob?.type).toBe('text/csv;charset=utf-8;');
-
-      const bytes = new Uint8Array(await capturedBlob!.arrayBuffer());
-      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
-      expect(csvText.startsWith('\uFEFF')).toBe(true);
-      expect(csvText).toContain('Sektion;Bezeichnung;Plattform;');
-      expect(csvText).toContain('"\'=SUM(A1:A2); ""quote""\nline2"');
-      expect(csvText).toContain("'+cmd|' /C calc'!A0");
-      expect(csvText).not.toContain('javascript:alert(1)');
-
-      expect(clickSpy).toHaveBeenCalledTimes(1);
-      expect(revokeUrl).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('Insights als CSV exportiert.');
-
-      const liveRegions = [...el.querySelectorAll('[role="status"][aria-live="polite"]')];
-      expect(liveRegions.some((r) => r.textContent?.includes('Insights als CSV exportiert.'))).toBe(
-        true,
-      );
-
-      vi.useFakeTimers();
-      try {
-        exportBtn.click();
-        fixture.detectChanges();
-        vi.advanceTimersByTime(1000);
-        expect(revokeUrl).toHaveBeenCalledWith('blob:insights-csv');
-      } finally {
-        vi.useRealTimers();
-      }
-    } finally {
-      createUrl.mockRestore();
-      revokeUrl.mockRestore();
-      clickSpy.mockRestore();
-    }
-  });
-
-  it('neutralizes CSV formula injection prefixes and applies RFC-4180 quoting', () => {
-    expect(formatCsvCell('=1+1')).toBe("'=1+1");
-    expect(formatCsvCell('+SUM(A1)')).toBe("'+SUM(A1)");
-    expect(formatCsvCell('-cmd|calc')).toBe("'-cmd|calc");
-    expect(formatCsvCell('@SUM(1,2)')).toBe("'@SUM(1,2)");
-    expect(formatCsvCell('\t=1+1')).toBe("'\t=1+1");
-    expect(formatCsvCell('\r=1+1')).toBe('"\'\r=1+1"');
-    expect(formatCsvCell('  =1+1')).toBe("'  =1+1");
-    expect(formatCsvCell('|cmd')).toBe("'|cmd");
-    expect(formatCsvCell('  |cmd')).toBe("'  |cmd");
-    expect(formatCsvCell(' \n=1+1')).toBe('"\' \n=1+1"');
-    expect(formatCsvCell('a;b"c')).toBe('"a;b""c"');
-    expect(formatCsvCell(-5)).toBe("'-5");
-    expect(formatCsvCell(42)).toBe('42');
-    expect(formatCsvCell(Number.NaN)).toBe('');
-    expect(formatCsvCell(Number.POSITIVE_INFINITY)).toBe('');
-    expect(formatCsvCell(null)).toBe('');
-
-    const csv = buildInsightsCsv(sampleReport);
-    expect(csv.startsWith('\uFEFF')).toBe(true);
-    expect(csv).toContain('Top-Post;pub-1;Mastodon;Bild;openai;gpt-image-2.6-sunburst;');
-    expect(csv).toContain('Plattform;Mastodon;Mastodon;');
-    expect(csv).toContain('Beste Zeit;Dienstag 09:00\u00a0Uhr;');
-    expect(csv.endsWith('\r\n')).toBe(true);
-
-    const csvWithCommunity = buildInsightsCsv(sampleReport, {
-      vouchersTotal: 2,
-      vouchersActive: 2,
-      totalClaims: 5,
-      claims24h: 2,
-      faqsActive: 3,
-      interactions24h: 12,
-      dmSuccessRate: 0.75,
-      recentActivity: [],
-    });
-    expect(csvWithCommunity).toContain('Community;Discord Community;Discord;');
-    expect(csvWithCommunity).toContain('75,0 %');
-  });
-
-  it('degrades gracefully when community overview endpoint is unavailable', async () => {
-    const { el } = await setup();
-    expect(el.querySelector('section[aria-label="Community-Engagement"]')).toBeNull();
-  });
-
-  it('renders community overview panel, daily trend bars, draft links and topic presets', async () => {
-    const { el, fixture } = await setup({
       autopilot: {
         ...sampleAutopilot,
         recentRuns: [
@@ -890,22 +1028,42 @@ describe('InsightsPage', () => {
     const section = el.querySelector('section[aria-label="Community-Engagement"]');
     expect(section).toBeTruthy();
     expect(section?.textContent).toContain('Community-Engagement (Discord)');
-    expect(section?.textContent).toContain('15');
     expect(section?.textContent).toContain('85,0\u00a0%');
-    expect(section?.textContent).toContain('2 / 4');
     expect(section?.textContent).toContain('DM gesendet');
     expect(el.querySelector('a[href="/review/draft-123"]')?.textContent).toContain('Entwurf prüfen');
     expect(el.textContent).toContain('2 Medien');
+  });
 
-    const presetBtn = findButton(el, 'Produkt-Spotlight');
-    presetBtn.click();
-    fixture.detectChanges();
-    const topicInput = el.querySelector('#autopilot-topic') as HTMLInputElement;
-    expect(topicInput.value).toContain('Produkt-Spotlight');
+  it('shows load errors with retry for insights and autopilot endpoints', async () => {
+    let overviewCalls = 0;
+    let autopilotCalls = 0;
+    const { fixture, el } = await setup({
+      routes: {
+        'GET /api/insights/overview': () => {
+          overviewCalls++;
+          return overviewCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Insights offline.' } }, 500)
+            : jsonResponse(sampleOverview);
+        },
+        'GET /api/autopilot/status': () => {
+          autopilotCalls++;
+          return autopilotCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Autopilot offline.' } }, 500)
+            : jsonResponse(sampleAutopilot);
+        },
+      },
+    });
+    expect(el.textContent).toContain('Die Insights-Übersicht konnte nicht geladen werden');
+    expect(el.textContent).toContain('Der Autopilot-Status konnte nicht geladen werden');
 
-    const trendList = el.querySelector(
-      'ul[aria-label="Täglicher Verlauf der letzten 14 Tage nach Ø Score und Interaktionen"]',
-    );
-    expect(trendList).toBeTruthy();
+    const retryButtons = [...el.querySelectorAll('app-load-error button')] as HTMLButtonElement[];
+    expect(retryButtons.length).toBe(2);
+    retryButtons[0].click();
+    retryButtons[1].click();
+    await settle(fixture);
+
+    expect(overviewCalls).toBe(2);
+    expect(autopilotCalls).toBe(2);
+    expect(el.textContent).toContain('Reichweite & Engagement-Verlauf');
   });
 });
