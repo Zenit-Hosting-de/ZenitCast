@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -287,7 +288,9 @@ func (c *Connector) refreshSessionExcluding(ctx context.Context, s *session, sta
 		// fails; the in-memory rotation cache bridges until the next save.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_ = c.onRefresh(rctx, s.acc, res)
+		if rerr := c.onRefresh(rctx, s.acc, res); rerr != nil {
+			slog.Error("x oauth refresh persist failed", "account_id", s.acc.ID, "err", rerr)
+		}
 	}
 	return nil
 }

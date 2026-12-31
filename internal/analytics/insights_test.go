@@ -289,11 +289,11 @@ func TestAnalyzePosts_AggregationsAndRecommendations(t *testing.T) {
 		t.Fatalf("unexpected #ai hashtag stats: found=%v %+v", foundAI, aiTag)
 	}
 
-	// BestTimes: Wednesday 10:00 UTC merges the UTC and CET (+01:00) rows (avg score 53, 2 posts).
+	// BestTimes: Wednesday 10:00 UTC (11:00 Europe/Berlin CET) merges the UTC and CET (+01:00) rows (avg score 53, 2 posts).
 	if len(report.BestTimes) != 3 {
 		t.Fatalf("len(BestTimes) = %d, want 3", len(report.BestTimes))
 	}
-	if report.BestTimes[0].Weekday != int(time.Wednesday) || report.BestTimes[0].Hour != 10 || report.BestTimes[0].Posts != 2 {
+	if report.BestTimes[0].Weekday != int(time.Wednesday) || report.BestTimes[0].Hour != 11 || report.BestTimes[0].Posts != 2 {
 		t.Fatalf("unexpected BestTimes[0]: %+v", report.BestTimes[0])
 	}
 
@@ -316,7 +316,7 @@ func TestAnalyzePosts_AggregationsAndRecommendations(t *testing.T) {
 	if !strings.Contains(joined, "mastodon") {
 		t.Fatalf("expected platform recommendation mentioning mastodon, got:\n%s", joined)
 	}
-	if !strings.Contains(joined, "Mittwoch um 10:00 Uhr") {
+	if !strings.Contains(joined, "Mittwoch um 11:00 Uhr") {
 		t.Fatalf("expected German weekday/hour slot recommendation, got:\n%s", joined)
 	}
 	if !strings.Contains(joined, "Top-Hashtags:") {
@@ -758,10 +758,10 @@ func TestAnalyzePosts_UTCBucketingSingularHashtagAndTextOnlyRecommendation(t *te
 
 	report := AnalyzePosts(rows, 30, "", 10, now)
 
-	// All 3 rows must land in Wednesday 10:00 UTC.
+	// All 3 rows must land in Wednesday 11:00 Europe/Berlin (10:00 UTC in December CET).
 	if len(report.BestTimes) != 1 || report.BestTimes[0].Weekday != int(time.Wednesday) ||
-		report.BestTimes[0].Hour != 10 || report.BestTimes[0].Posts != 3 {
-		t.Fatalf("expected single UTC bucket Wed 10:00 with 3 posts, got %+v", report.BestTimes)
+		report.BestTimes[0].Hour != 11 || report.BestTimes[0].Posts != 3 {
+		t.Fatalf("expected single Europe/Berlin bucket Wed 11:00 with 3 posts, got %+v", report.BestTimes)
 	}
 
 	// Single hashtag uses singular "Top-Hashtag:" wording.

@@ -398,6 +398,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("autopilot", func() error { return ignoreCanceled(autopilotSvc.Run(ctx)) })
 	g.go_("discord-notify", func() error { draftNotifier.run(ctx); return nil })
 	g.go_("community-backend-sync", func() error { return ignoreCanceled(communitySvc.RunBackendSync(ctx)) })
+	g.go_("oauth-refresh", func() error {
+		return ignoreCanceled(runOAuthRefreshLoop(ctx, st, vault, registry, log))
+	})
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {
 			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})
