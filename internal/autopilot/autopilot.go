@@ -328,6 +328,10 @@ func (s *Service) tickOnce(ctx context.Context) error {
 		iterNow := s.now()
 		res, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, iterNow, runDate)
 		if err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				s.logger.Debug("autopilot: scheduled run slot already active", "run_date", runDate)
+				return nil
+			}
 			return err
 		}
 		if res.Status == domain.AutopilotRunSkipped {

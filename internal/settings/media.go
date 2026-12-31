@@ -402,6 +402,8 @@ func (c *MediaConfig) applyDefaults() {
 		if !slices.Contains(c.Routing.AudioTTS, "piper") {
 			c.Routing.AudioTTS = append(c.Routing.AudioTTS, "piper")
 		}
+	} else if p := c.Providers["piper"]; p.Enabled && !slices.Contains(c.Routing.AudioTTS, "piper") {
+		c.Routing.AudioTTS = append(c.Routing.AudioTTS, "piper")
 	}
 	for id, p := range c.Providers {
 		if p.TimeoutSeconds <= 0 {

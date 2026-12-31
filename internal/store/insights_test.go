@@ -448,14 +448,14 @@ func TestAutopilotRunCRUDAndGuards(t *testing.T) {
 		t.Fatalf("HasScheduledAutopilotRunOnDate(%s) = false while running, want true", runDate)
 	}
 
-	// Duplicate scheduled running/completed run on the same date must conflict.
+	// Duplicate scheduled running run on the same date must conflict (single active runner per day).
 	dup := &domain.AutopilotRun{
 		RunDate: runDate,
 		Trigger: domain.AutopilotTriggerSchedule,
 		Status:  domain.AutopilotRunRunning,
 	}
 	if err := s.CreateAutopilotRun(c, dup); !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("duplicate scheduled run = %v, want ErrConflict", err)
+		t.Fatalf("duplicate scheduled running run = %v, want ErrConflict", err)
 	}
 
 	// Manual run on the same date is allowed.
@@ -514,6 +514,56 @@ func TestAutopilotRunCRUDAndGuards(t *testing.T) {
 	must(t, err)
 	if got.IdeaID != nil || got.PostID != nil {
 		t.Fatalf("expected IdeaID and PostID nil after deleting idea, got idea=%v post=%v", got.IdeaID, got.PostID)
+	}
+}
+
+func TestAutopilotRunMultipleScheduledCompletedSameDay(t *testing.T) {
+	s := storetest.New(t)
+	c := t.Context()
+	runDate := "2026-12-31"
+	t0 := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+	fin1 := t0.Add(time.Minute)
+
+	first := &domain.AutopilotRun{
+		RunDate:     runDate,
+		Trigger:     domain.AutopilotTriggerSchedule,
+		Status:      domain.AutopilotRunRunning,
+		TriggeredBy: "scheduler",
+		StartedAt:   t0,
+	}
+	must(t, s.CreateAutopilotRun(c, first))
+
+	// Concurrent second running scheduled run must still conflict.
+	if err := s.CreateAutopilotRun(c, &domain.AutopilotRun{
+		RunDate: runDate,
+		Trigger: domain.AutopilotTriggerSchedule,
+		Status:  domain.AutopilotRunRunning,
+	}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("concurrent scheduled running run = %v, want ErrConflict", err)
+	}
+
+	first.Status = domain.AutopilotRunCompleted
+	first.FinishedAt = &fin1
+	must(t, s.UpdateAutopilotRun(c, first))
+
+	// After the first completes, a second scheduled run on the same date must succeed (maxPostsPerDay >= 2).
+	second := &domain.AutopilotRun{
+		RunDate:     runDate,
+		Trigger:     domain.AutopilotTriggerSchedule,
+		Status:      domain.AutopilotRunRunning,
+		TriggeredBy: "scheduler",
+		StartedAt:   t0.Add(2 * time.Minute),
+	}
+	must(t, s.CreateAutopilotRun(c, second))
+	fin2 := t0.Add(3 * time.Minute)
+	second.Status = domain.AutopilotRunCompleted
+	second.FinishedAt = &fin2
+	must(t, s.UpdateAutopilotRun(c, second))
+
+	cnt, err := s.CountCompletedAutopilotRunsOnDate(c, runDate)
+	must(t, err)
+	if cnt != 2 {
+		t.Fatalf("CountCompletedAutopilotRunsOnDate(%s) = %d, want 2", runDate, cnt)
 	}
 }
 

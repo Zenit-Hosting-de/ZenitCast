@@ -928,6 +928,21 @@ func TestMediaLegacyBackwardCompatibilityAndPiperDefaults(t *testing.T) {
 		t.Fatalf("explicitDisabled config failed validation: %v", err)
 	}
 
+	// Enabled piper missing from routing.audioTts must be appended as local fallback.
+	enabledMissingRoute := MediaConfig{
+		Providers: map[string]MediaProviderConfig{
+			"elevenlabs": {Enabled: true, TimeoutSeconds: 120},
+			"piper":      {Enabled: true, DefaultAudioModel: DefaultPiperVoiceID, DefaultVoiceID: DefaultPiperVoiceID, TimeoutSeconds: 120},
+		},
+		Routing: MediaRoutingConfig{
+			AudioTTS: []string{"elevenlabs", "openai"},
+		},
+	}
+	enabledMissingRoute.applyDefaults()
+	if !slices.Equal(enabledMissingRoute.Routing.AudioTTS, []string{"elevenlabs", "openai", "piper"}) {
+		t.Errorf("enabledMissingRoute routing.audioTts = %v, want [elevenlabs openai piper]", enabledMissingRoute.Routing.AudioTTS)
+	}
+
 	// Empty config with nil providers and nil routing.audioTts must not panic and must validate after applyDefaults.
 	var empty MediaConfig
 	empty.applyDefaults()

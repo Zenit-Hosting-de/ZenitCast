@@ -297,6 +297,43 @@ func TestDailyScheduleIdempotent(t *testing.T) {
 	}
 }
 
+type conflictRunStore struct {
+	memRunStore
+}
+
+func (c *conflictRunStore) CreateAutopilotRun(context.Context, *domain.AutopilotRun) error {
+	return store.ErrConflict
+}
+
+func TestScheduledTickHandlesConflictGracefully(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 31, 10, 0)
+	rs := &conflictRunStore{}
+	planner := &fakePlanner{}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:        true,
+				DailyTime:      "09:00",
+				Timezone:       "Europe/Berlin",
+				LookbackDays:   60,
+				MaxPostsPerDay: 2,
+			}
+		},
+		Store:   rs,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce on ErrConflict = %v, want nil (no spam warning)", err)
+	}
+	if got := planner.callCount(); got != 0 {
+		t.Fatalf("planner called %d times on ErrConflict, want 0", got)
+	}
+}
+
 func TestDisabledSkipsSchedule(t *testing.T) {
 	now := mustBerlin(t, 2026, time.December, 18, 12, 0)
 	store := &memRunStore{}

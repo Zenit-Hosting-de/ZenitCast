@@ -209,6 +209,14 @@ func (r *Registry) Resolve(kind string, explicitProvider string, audioMode strin
 		candidates = append(candidates, p)
 	}
 
+	if len(candidates) == 0 && explicit == "" && kind == KindAudio {
+		mode := strings.ToLower(strings.TrimSpace(audioMode))
+		if mode == "" || mode == AudioTTS {
+			if p, ok := providersCopy["piper"]; ok && supportsRequest(p, kind, isI2V) {
+				candidates = append(candidates, p)
+			}
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("%w: no provider available for %s", ErrNotConfigured, kind)
 	}

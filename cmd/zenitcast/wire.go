@@ -1447,30 +1447,7 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		}
 	}
 
-	if req.Kind == domain.MediaKindVideo {
-		return []uuid.UUID{res.Asset.ID}, nil
-	}
-
-	ids := []uuid.UUID{res.Asset.ID}
-	if req.IncludeAudio && req.Kind != domain.MediaKindAudio {
-		audioPrompt := strings.TrimSpace(sugg.VoiceoverScript)
-		if audioPrompt == "" {
-			audioPrompt = strings.TrimSpace(sugg.Prompt)
-		}
-		if audioPrompt == "" {
-			audioPrompt = draftPrompt
-		}
-		if audioPrompt != "" {
-			if audioRes, err := m.media.Generate(ctx, req.DraftID, media.GenerateInput{
-				Kind:      domain.MediaKindAudio,
-				Prompt:    audioPrompt,
-				AudioMode: domain.AudioModeTTS,
-			}, req.Actor); err == nil {
-				ids = append(ids, audioRes.Asset.ID)
-			}
-		}
-	}
-	return ids, nil
+	return []uuid.UUID{res.Asset.ID}, nil
 }
 
 func fallbackVoiceoverText(spec *card.Spec, draftPrompt, suggestedVO string) string {
