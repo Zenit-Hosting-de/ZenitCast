@@ -428,7 +428,10 @@ func (c *cdpClient) Close() error {
 					c.readCancel()
 				}
 				err = c.conn.CloseNow()
-				<-closeDone
+				// Do not block on <-closeDone here: under load coder/websocket's graceful
+				// close handshake can still wait up to its internal 5s timeout even after
+				// CloseNow(). Because closeDone is buffered (len 1), the goroutine exits
+				// without leaking once Close returns.
 			}
 		}
 		if c.readCancel != nil {
