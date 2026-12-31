@@ -96,6 +96,7 @@ import {
   MediaPatch,
   MediaPromptRequest,
   MediaPromptSuggestion,
+  MediaProviderAccountInfo,
   MediaProviderTestResult,
   MediaSettingsResponse,
   MediaVoice,
@@ -678,6 +679,9 @@ export class Api {
   }
   mediaProviderVoices(id: string, signal?: AbortSignal): Promise<{ voices: MediaVoice[] }> {
     return this.http.get(`/media/providers/${enc(id)}/voices`, { signal });
+  }
+  mediaProviderAccount(id: string, signal?: AbortSignal): Promise<MediaProviderAccountInfo> {
+    return this.http.get(`/media/providers/${enc(id)}/account`, { signal });
   }
   mcpServers(signal?: AbortSignal): Promise<{ servers: MCPServerStatus[] }> {
     return this.http.get('/mcp/servers', { signal });

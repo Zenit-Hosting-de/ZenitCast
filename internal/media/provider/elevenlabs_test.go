@@ -410,3 +410,77 @@ func TestElevenLabsVoicePresetsAndAutoLanguageCode(t *testing.T) {
 		}
 	})
 }
+
+func TestElevenLabsFetchAccountInfo(t *testing.T) {
+	const fullKey = "xi-full-key-123"
+	const scopedKey = "xi-scoped-key-456"
+	const badKey = "xi-invalid-key-789"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("xi-api-key")
+		switch r.URL.Path {
+		case "/v1/user/subscription":
+			switch key {
+			case fullKey:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"tier":                            "creator",
+					"status":                          "active",
+					"character_count":                 1600,
+					"character_limit":                 100000,
+					"next_character_count_reset_unix": 1798761600,
+					"voice_limit":                     30,
+				})
+			case scopedKey:
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"detail":"missing user_read permission"}`))
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"detail":"invalid api key ` + key + `"}`))
+			}
+		case "/v1/voices":
+			if key == fullKey || key == scopedKey {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"voices": []map[string]any{
+						{"voice_id": "v-de", "name": "Lukas", "labels": map[string]string{"language": "de"}},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"detail":"invalid api key ` + key + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Full key returns tier, quota, remaining chars, and next reset time.
+	pFull := NewElevenLabs(ProviderConfig{BaseURL: srv.URL + "/v1", APIKey: fullKey}, WithHTTPClient(srv.Client()))
+	info, err := pFull.FetchAccountInfo(context.Background())
+	if err != nil {
+		t.Fatalf("full key FetchAccountInfo: %v", err)
+	}
+	if !info.Connected || info.ScopedKey || info.Tier != "creator" || info.Status != "active" || info.RemainingChars != 98400 || info.CharacterLimit != 100000 || info.VoiceLimit != 30 || info.NextResetAt == nil {
+		t.Fatalf("unexpected full account info: %+v", info)
+	}
+
+	// 2. Scoped key (403 on subscription, 200 on voices) falls back cleanly.
+	pScoped := NewElevenLabs(ProviderConfig{BaseURL: srv.URL + "/v1", APIKey: scopedKey}, WithHTTPClient(srv.Client()))
+	infoScoped, err := pScoped.FetchAccountInfo(context.Background())
+	if err != nil {
+		t.Fatalf("scoped key FetchAccountInfo: %v", err)
+	}
+	if !infoScoped.Connected || !infoScoped.ScopedKey || infoScoped.Status != "active" {
+		t.Fatalf("unexpected scoped account info: %+v", infoScoped)
+	}
+
+	// 3. Invalid key returns redacted error (never echoes key).
+	pBad := NewElevenLabs(ProviderConfig{BaseURL: srv.URL + "/v1", APIKey: badKey}, WithHTTPClient(srv.Client()))
+	_, err = pBad.FetchAccountInfo(context.Background())
+	if err == nil {
+		t.Fatal("expected error for invalid key")
+	}
+	if strings.Contains(err.Error(), badKey) {
+		t.Fatalf("error leaked API key: %v", err)
+	}
+}

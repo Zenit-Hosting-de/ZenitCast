@@ -227,6 +227,24 @@ type VoiceLister interface {
 	ListVoices(ctx context.Context) ([]Voice, error)
 }
 
+// AccountInfo reports non-secret subscription and quota details for a connected provider account.
+type AccountInfo struct {
+	Connected      bool
+	ScopedKey      bool
+	Tier           string
+	Status         string
+	CharacterCount int
+	CharacterLimit int
+	RemainingChars int
+	NextResetAt    *time.Time
+	VoiceLimit     int
+}
+
+// AccountInfoFetcher is implemented by providers that expose account/quota status.
+type AccountInfoFetcher interface {
+	FetchAccountInfo(ctx context.Context) (AccountInfo, error)
+}
+
 // ProviderError wraps an error from a provider with its ID and HTTP status code.
 // Message is always redacted before storage so secrets cannot leak.
 type ProviderError struct {

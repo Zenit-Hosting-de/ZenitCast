@@ -3604,6 +3604,34 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         models,
       });
     }
+    if ((m = path.match(/^\/media\/providers\/([^/]+)\/account$/)) && method === 'GET') {
+      const provider = state.mediaProviders.find((p) => p.id === m![1]);
+      if (!provider) {
+        return error(route, 404, 'not_found', 'Provider nicht gefunden.');
+      }
+      if (m[1] !== 'elevenlabs') {
+        return error(
+          route,
+          422,
+          'not_supported',
+          'Dieser Anbieter liefert keine Kontostatus-Details.',
+        );
+      }
+      if (!provider.configured) {
+        return json(route, { provider: 'elevenlabs', connected: false });
+      }
+      return json(route, {
+        provider: 'elevenlabs',
+        connected: true,
+        tier: 'creator',
+        status: 'active',
+        characterCount: 1600,
+        characterLimit: 100000,
+        remainingChars: 98400,
+        nextResetAt: '2027-01-31T00:00:00Z',
+        voiceLimit: 30,
+      });
+    }
     if ((m = path.match(/^\/media\/providers\/([^/]+)\/voices$/)) && method === 'GET') {
       if (m[1] === 'piper') {
         return json(route, {

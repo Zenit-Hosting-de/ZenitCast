@@ -230,6 +230,11 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 		},
 		{
 			method:  http.MethodGet,
+			path:    "/api/media/providers/elevenlabs/account",
+			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
+		},
+		{
+			method:  http.MethodGet,
 			path:    "/api/media/tts/piper/status",
 			allowed: []domain.Role{domain.RoleReviewer, domain.RoleEditor, domain.RoleAdmin},
 		},

@@ -162,6 +162,7 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/media/providers/{id}/key", admin, s.deleteMediaProviderKey)
 	s.handle("POST /api/media/providers/{id}/test", admin, s.testMediaProvider)
 	s.handle("GET /api/media/providers/{id}/voices", anyUser, s.listMediaVoices)
+	s.handle("GET /api/media/providers/{id}/account", anyUser, s.mediaProviderAccount)
 	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
 	s.handle("POST /api/mcp/servers/{id}/probe", admin, s.probeMCPServer)
 	s.handle("PUT /api/mcp/servers/{id}/secret", admin, s.putMCPSecret)

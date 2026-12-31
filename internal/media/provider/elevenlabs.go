@@ -3,12 +3,14 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // DefaultElevenLabsBaseURL is the default ElevenLabs API endpoint.
@@ -138,6 +140,62 @@ func (p *ElevenLabs) TestConnection(ctx context.Context) (string, []string, erro
 		return "api-key", nil, err
 	}
 	return "api-key", p.Capabilities().Models[KindAudio], nil
+}
+
+// FetchAccountInfo retrieves non-secret subscription and character quota details from
+// /v1/user/subscription. For scoped API keys without user_read permission (HTTP 401/403),
+// it verifies connectivity via /v1/voices and reports Connected=true, ScopedKey=true.
+func (p *ElevenLabs) FetchAccountInfo(ctx context.Context) (AccountInfo, error) {
+	baseURL, err := p.ready()
+	if err != nil {
+		return AccountInfo{}, err
+	}
+	secrets := p.secrets()
+	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet,
+		baseURL+"/v1/user/subscription", p.headers("application/json"), nil, 2<<20, secrets...)
+	if err != nil {
+		var perr *ProviderError
+		if errors.As(err, &perr) && (perr.StatusCode == http.StatusUnauthorized || perr.StatusCode == http.StatusForbidden) {
+			if _, verr := p.ListVoices(ctx); verr == nil {
+				return AccountInfo{
+					Connected: true,
+					ScopedKey: true,
+					Status:    "active",
+				}, nil
+			}
+		}
+		return AccountInfo{}, err
+	}
+	var resp struct {
+		Tier           string `json:"tier"`
+		Status         string `json:"status"`
+		CharacterCount int    `json:"character_count"`
+		CharacterLimit int    `json:"character_limit"`
+		NextResetUnix  int64  `json:"next_character_count_reset_unix"`
+		VoiceLimit     int    `json:"voice_limit"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return AccountInfo{}, newProviderError(p.ID(), 0, "invalid subscription JSON response", ErrInvalidResponse, secrets...)
+	}
+	remaining := resp.CharacterLimit - resp.CharacterCount
+	if remaining < 0 {
+		remaining = 0
+	}
+	var nextReset *time.Time
+	if resp.NextResetUnix > 0 {
+		t := time.Unix(resp.NextResetUnix, 0).UTC()
+		nextReset = &t
+	}
+	return AccountInfo{
+		Connected:      true,
+		Tier:           strings.TrimSpace(resp.Tier),
+		Status:         strings.TrimSpace(resp.Status),
+		CharacterCount: resp.CharacterCount,
+		CharacterLimit: resp.CharacterLimit,
+		RemainingChars: remaining,
+		NextResetAt:    nextReset,
+		VoiceLimit:     resp.VoiceLimit,
+	}, nil
 }
 
 func (p *ElevenLabs) resolveFallbackVoiceID(ctx context.Context) (string, error) {

@@ -240,6 +240,20 @@ type MediaProviderTestResult struct {
 	Models    []string `json:"models,omitempty"`
 }
 
+// MediaProviderAccountInfo reports non-secret account and quota metadata for a connected provider.
+type MediaProviderAccountInfo struct {
+	Provider       string     `json:"provider"`
+	Connected      bool       `json:"connected"`
+	ScopedKey      bool       `json:"scopedKey,omitempty"`
+	Tier           string     `json:"tier,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	CharacterCount int        `json:"characterCount,omitempty"`
+	CharacterLimit int        `json:"characterLimit,omitempty"`
+	RemainingChars int        `json:"remainingChars,omitempty"`
+	NextResetAt    *time.Time `json:"nextResetAt,omitempty"`
+	VoiceLimit     int        `json:"voiceLimit,omitempty"`
+}
+
 // MCPToolInfo describes one tool exposed by an MCP server.
 type MCPToolInfo struct {
 	Name        string          `json:"name"`

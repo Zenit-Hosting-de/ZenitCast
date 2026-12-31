@@ -697,6 +697,20 @@ export interface MediaProviderTestResult {
   models?: string[];
 }
 
+/** Result of GET /api/media/providers/{id}/account. */
+export interface MediaProviderAccountInfo {
+  provider: string;
+  connected: boolean;
+  scopedKey?: boolean;
+  tier?: string;
+  status?: string;
+  characterCount?: number;
+  characterLimit?: number;
+  remainingChars?: number;
+  nextResetAt?: string;
+  voiceLimit?: number;
+}
+
 export type MediaProviderAuthType = 'api-key' | 'oauth' | 'cli' | 'none';
 
 /** Direct media generation provider metadata from GET /api/media/capabilities. */

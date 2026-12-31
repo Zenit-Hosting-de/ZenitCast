@@ -879,6 +879,26 @@ func (s *Server) listMediaVoices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"voices": voices})
 }
 
+func (s *Server) mediaProviderAccount(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMedia(w, r)
+	if svc == nil {
+		return
+	}
+	id, err := s.mediaProviderID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), mediaProviderTestTimeout)
+	defer cancel()
+	info, err := svc.ProviderAccountInfo(ctx, id)
+	if err != nil {
+		s.mediaFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
 func (s *Server) mediaStorageStatus(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireMediaStorage(w, r)
 	if svc == nil {

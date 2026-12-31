@@ -2730,6 +2730,56 @@ func (s *Service) ListVoices(ctx context.Context, providerID string) ([]domain.M
 	return out, nil
 }
 
+// ProviderAccountInfo returns non-secret account and quota metadata for providers that support it.
+// If no API key is stored yet, it returns Connected=false without an error.
+func (s *Service) ProviderAccountInfo(ctx context.Context, providerID string) (domain.MediaProviderAccountInfo, error) {
+	providerID = strings.ToLower(strings.TrimSpace(providerID))
+	res := domain.MediaProviderAccountInfo{Provider: providerID}
+	if providerID != "elevenlabs" {
+		return res, fmt.Errorf("%w: provider %q does not expose account info", provider.ErrNotSupported, providerID)
+	}
+	cfg := s.config()
+	pc, ok := cfg.Providers[providerID]
+	if !ok {
+		return res, fmt.Errorf("%w: unknown provider %q", provider.ErrNotConfigured, providerID)
+	}
+	var apiKey string
+	if s.opts.Secrets != nil {
+		k, err := s.opts.Secrets.MediaProviderKey(ctx, providerID)
+		if err != nil {
+			return res, fmt.Errorf("media: load provider key: %w", err)
+		}
+		apiKey = strings.TrimSpace(k)
+	}
+	if apiKey == "" {
+		return res, nil
+	}
+	p, err := s.buildProvider(providerID, pc, apiKey)
+	if err != nil {
+		return res, err
+	}
+	af, ok := p.(provider.AccountInfoFetcher)
+	if !ok {
+		return res, fmt.Errorf("%w: provider %q does not expose account info", provider.ErrNotSupported, providerID)
+	}
+	info, err := af.FetchAccountInfo(ctx)
+	if err != nil {
+		return res, &redactedError{msg: redactSecrets(err.Error(), apiKey), raw: err}
+	}
+	return domain.MediaProviderAccountInfo{
+		Provider:       providerID,
+		Connected:      info.Connected,
+		ScopedKey:      info.ScopedKey,
+		Tier:           info.Tier,
+		Status:         info.Status,
+		CharacterCount: info.CharacterCount,
+		CharacterLimit: info.CharacterLimit,
+		RemainingChars: info.RemainingChars,
+		NextResetAt:    info.NextResetAt,
+		VoiceLimit:     info.VoiceLimit,
+	}, nil
+}
+
 func (s *Service) piperManager() *provider.PiperManager {
 	s.piperMu.Lock()
 	defer s.piperMu.Unlock()

@@ -57,6 +57,7 @@ type MediaService interface {
 	PatchAsset(ctx context.Context, id uuid.UUID, patch media.AssetPatch) (*domain.MediaAsset, error)
 	DeleteAsset(ctx context.Context, id uuid.UUID) error
 	ListVoices(ctx context.Context, providerID string) ([]domain.MediaVoice, error)
+	ProviderAccountInfo(ctx context.Context, providerID string) (domain.MediaProviderAccountInfo, error)
 	ListMCPServers(ctx context.Context) []domain.MCPServerStatus
 	ProbeMCPServer(ctx context.Context, serverID string) (domain.MCPServerStatus, error)
 	RecentLogs(limit int) []domain.MediaActivityEntry

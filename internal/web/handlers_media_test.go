@@ -29,23 +29,24 @@ import (
 )
 
 type fakeMediaService struct {
-	caps      media.CapabilitiesResponse
-	suggest   domain.MediaPromptSuggestion
-	genRes    media.GenerateJobResult
-	uploaded  *domain.MediaAsset
-	assets    []domain.MediaAsset
-	openAsset *domain.MediaAsset
-	openBytes []byte
-	openInfo  os.FileInfo
-	voices    []domain.MediaVoice
-	servers   []domain.MCPServerStatus
-	probed    domain.MCPServerStatus
-	logs      []domain.MediaActivityEntry
-	subCh     chan domain.MediaActivityEntry
-	subNil    bool
-	unsubFn   func()
-	testRes   domain.MediaProviderTestResult
-	err       error
+	caps        media.CapabilitiesResponse
+	suggest     domain.MediaPromptSuggestion
+	genRes      media.GenerateJobResult
+	uploaded    *domain.MediaAsset
+	assets      []domain.MediaAsset
+	openAsset   *domain.MediaAsset
+	openBytes   []byte
+	openInfo    os.FileInfo
+	voices      []domain.MediaVoice
+	accountInfo domain.MediaProviderAccountInfo
+	servers     []domain.MCPServerStatus
+	probed      domain.MCPServerStatus
+	logs        []domain.MediaActivityEntry
+	subCh       chan domain.MediaActivityEntry
+	subNil      bool
+	unsubFn     func()
+	testRes     domain.MediaProviderTestResult
+	err         error
 
 	lastUploadKind     domain.MediaKind
 	lastUploadAlt      string
@@ -156,6 +157,17 @@ func (f *fakeMediaService) DeleteAsset(_ context.Context, id uuid.UUID) error {
 
 func (f *fakeMediaService) ListVoices(context.Context, string) ([]domain.MediaVoice, error) {
 	return f.voices, f.err
+}
+
+func (f *fakeMediaService) ProviderAccountInfo(_ context.Context, providerID string) (domain.MediaProviderAccountInfo, error) {
+	if f.err != nil {
+		return domain.MediaProviderAccountInfo{Provider: providerID}, f.err
+	}
+	res := f.accountInfo
+	if res.Provider == "" {
+		res.Provider = providerID
+	}
+	return res, nil
 }
 
 func (f *fakeMediaService) ListMCPServers(context.Context) []domain.MCPServerStatus {
@@ -467,8 +479,9 @@ func TestMediaErrorMapping(t *testing.T) {
 
 func TestMediaAndMCPProbeResponseAndValidation(t *testing.T) {
 	fake := &fakeMediaService{
-		probed: domain.MCPServerStatus{ID: "fal", Healthy: true, Tools: []domain.MCPToolInfo{{Name: "gen_img", Kind: domain.MediaKindImage, Allowed: true}}},
-		voices: []domain.MediaVoice{{ID: "v1", Name: "Alice"}},
+		probed:      domain.MCPServerStatus{ID: "fal", Healthy: true, Tools: []domain.MCPToolInfo{{Name: "gen_img", Kind: domain.MediaKindImage, Allowed: true}}},
+		voices:      []domain.MediaVoice{{ID: "v1", Name: "Alice"}},
+		accountInfo: domain.MediaProviderAccountInfo{Provider: "elevenlabs", Connected: true, Tier: "creator", Status: "active", CharacterCount: 1600, CharacterLimit: 100000, RemainingChars: 98400, VoiceLimit: 30},
 	}
 	s := newTestMediaServer(fake)
 
@@ -476,6 +489,12 @@ func TestMediaAndMCPProbeResponseAndValidation(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/providers/elevenlabs/voices", nil, domain.RoleReviewer))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Alice"`) {
 		t.Fatalf("voices = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/providers/elevenlabs/account", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"creator"`) || !strings.Contains(rec.Body.String(), `"remainingChars":98400`) {
+		t.Fatalf("account = %d %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
