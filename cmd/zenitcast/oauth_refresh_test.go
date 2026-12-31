@@ -54,8 +54,8 @@ type fakeRefresherConnector struct {
 	exp *time.Time
 }
 
-func (f *fakeRefresherConnector) Platform() string                  { return domain.PlatformX }
-func (f *fakeRefresherConnector) Capabilities() publish.Capabilities { return publish.Capabilities{} }
+func (f *fakeRefresherConnector) Platform() string                             { return domain.PlatformX }
+func (f *fakeRefresherConnector) Capabilities() publish.Capabilities           { return publish.Capabilities{} }
 func (f *fakeRefresherConnector) Validate(publish.PostContent) []publish.Issue { return nil }
 func (f *fakeRefresherConnector) Publish(context.Context, publish.Account, publish.PostContent, string) (publish.PublishResult, error) {
 	return publish.PublishResult{}, nil
