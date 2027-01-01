@@ -113,6 +113,10 @@ spec:
             - name: ZENITCAST_CHROME_CDP_URL
               value: {{ printf "http://%s:9222" (include "zenitcast.chromeFullname" .) | quote }}
             {{- end }}
+            {{- with (include "zenitcast.goMemLimit" .) }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:

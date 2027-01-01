@@ -447,7 +447,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `redis.image` | `"docker.io/valkey/valkey:8-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7"` | Valkey image, pinned by digest. |
 | `storageClass` | `""` | StorageClass of all volumes. Empty: cluster default. |
 | `app.replicaCount` | `1` | App replicas (the app can be scaled; the worker always runs once). |
-| `app.resources` | `{"requests":{"cpu":"100m","memory":"256Mi"},"limits":{"memory":"1Gi"}}` | App resources. |
+| `app.resources` | `{"requests":{"cpu":"100m","memory":"256Mi"},"limits":{"memory":"2Gi"}}` | App resources. |
 | `app.publishMaxLateness` | `""` | How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h). |
 | `app.pdb.enabled` | `false` | Create a PodDisruptionBudget (`policy/v1`) for the app (only when `app.replicaCount > 1`). |
 | `app.pdb.minAvailable` | `null` | Minimum available app pods (integer or percentage; mutually exclusive with `maxUnavailable`; effective default `1` in template when neither is set). |

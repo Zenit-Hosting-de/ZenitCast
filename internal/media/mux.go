@@ -557,6 +557,7 @@ func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceo
 		)
 		args := []string{
 			"-y",
+			"-filter_complex_threads", "1",
 			"-i", videoPath,
 			"-i", audioPath,
 			"-i", bedPath,
@@ -564,6 +565,7 @@ func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceo
 			"-map", "0:v:0",
 			"-map", "[aout]",
 			"-c:v", "copy",
+			"-threads", "2",
 			"-c:a", "aac",
 			"-profile:a", "aac_low",
 			"-b:a", "128k",
@@ -582,11 +584,13 @@ func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceo
 
 	args := []string{
 		"-y",
+		"-filter_threads", "1",
 		"-i", videoPath,
 		"-i", audioPath,
 		"-map", "0:v:0",
 		"-map", "1:a:0",
 		"-c:v", "copy",
+		"-threads", "2",
 	}
 	if af := buildVoiceoverAudioFilter(opts, videoDur, audioDur); af != "" {
 		args = append(args, "-af", af)
@@ -679,6 +683,7 @@ func muxFFmpegArgs(videoPath, audioPath, outPath string) []string {
 		"-map", "0:v:0",
 		"-map", "1:a:0",
 		"-c:v", "copy",
+		"-threads", "2",
 		"-c:a", "aac",
 		"-profile:a", "aac_low",
 		"-b:a", "128k",

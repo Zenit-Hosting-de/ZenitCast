@@ -89,6 +89,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
       {{- end }}
 {{- end }}
 
+{{/* Derive GOMEMLIMIT (~70% of limits.memory) for Go pods that spawn ffmpeg side-processes. */}}
+{{- define "zenitcast.goMemLimit" -}}
+{{- $lim := toString (dig "limits" "memory" "" .Values.app.resources) | trim -}}
+{{- if regexMatch "^[0-9]+Gi$" $lim -}}
+{{- $mib := mul (atoi (trimSuffix "Gi" $lim)) 1024 -}}
+{{- $soft := int (div (mul $mib 7) 10) -}}
+{{- if gt $soft 64 -}}
+{{- printf "%dMiB" $soft -}}
+{{- end -}}
+{{- else if regexMatch "^[0-9]+Mi$" $lim -}}
+{{- $mib := atoi (trimSuffix "Mi" $lim) -}}
+{{- $soft := int (div (mul $mib 7) 10) -}}
+{{- if gt $soft 64 -}}
+{{- printf "%dMiB" $soft -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/* Env shared by app and worker. */}}
 {{- define "zenitcast.commonEnv" -}}
 - name: ZENITCAST_REDIS_PREFIX

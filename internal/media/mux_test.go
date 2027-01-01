@@ -210,9 +210,11 @@ func TestMuxVoiceoverAudioFilterChain(t *testing.T) {
 			joined := strings.Join(args, " ")
 
 			for _, req := range []string{
+				"-filter_threads 1",
 				"-map 0:v:0",
 				"-map 1:a:0",
 				"-c:v copy",
+				"-threads 2",
 				"-c:a aac",
 				"-profile:a aac_low",
 				"-b:a 128k",

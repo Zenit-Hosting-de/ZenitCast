@@ -168,14 +168,12 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	hookFrames, screenFrames, outroFrames, totalFrames := computeBrowserReelFrames(len(validScreens), fadeFrames, opts.TargetDurationSecs)
 	totalDur := float64(totalFrames) / float64(reelFPS)
 
-	// Prepare static Hook and Outro canvases.
+	// Prepare static Hook canvas now; Outro is built just before the final
+	// transition to keep peak live heap ~8.3 MB lower during browser scrolling.
 	hookCanvas := newReelCanvas(p, accent, spec.BackgroundImage)
 	drawReelChrome(hookCanvas, m, spec, theme, p, fs, accent, 0, totalScenes)
 	drawReelHookScene(hookCanvas, m, spec, p, fs, accent)
-
-	outroCanvas := newReelCanvas(p, accent, spec.BackgroundImage)
-	drawReelProgressBar(outroCanvas, m, p, accent, totalScenes-1, totalScenes)
-	drawReelOutroScene(outroCanvas, m, spec, theme, p, fs, accent)
+	var outroCanvas *image.RGBA
 
 	// Prepare browser walkthrough geometry. When lower-third voiceover captions
 	// are active, lift the bottom edge cleanly above the 1368..1438 caption bar
@@ -344,16 +342,6 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	for i := 0; i < len(validScreens) && writeErr == nil; i++ {
 		ps := prevScreen
 		prevScreen = nil
-		var nextPS *preparedScreen
-		if i < len(validScreens)-1 {
-			if err := encCtx.Err(); err != nil {
-				releasePrepared(ps)
-				writeErr = err
-				break
-			}
-			nextPS = prepare(i+1, validScreens[i+1])
-			validScreens[i+1].Image = nil
-		}
 
 		innerFrames := max(1, screenFrames[i]-2*fadeFrames)
 		holdTop := max(1, int(math.Round(0.45*reelFPS)))
@@ -408,10 +396,22 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 			frameIdx++
 		}
 
-		// Release intermediate buffers before transition; only lastPix is needed now.
+		// Release intermediate buffers before preparing the next screen or Outro
+		// so only ps.lastPix (~8.3 MB) overlaps with the next screen's allocations.
 		ps.base = nil
 		ps.scaled = nil
 		ps.firstPix = nil
+
+		var nextPS *preparedScreen
+		if writeErr == nil && i < len(validScreens)-1 {
+			if err := encCtx.Err(); err != nil {
+				releasePrepared(ps)
+				writeErr = err
+				break
+			}
+			nextPS = prepare(i+1, validScreens[i+1])
+			validScreens[i+1].Image = nil
+		}
 
 		// Transition to next screen or Outro.
 		if nextPS != nil {
@@ -422,7 +422,10 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 				writeErr = writeBuf(frameBuf)
 				frameIdx++
 			}
-		} else {
+		} else if writeErr == nil {
+			outroCanvas = newReelCanvas(p, accent, spec.BackgroundImage)
+			drawReelProgressBar(outroCanvas, m, p, accent, totalScenes-1, totalScenes)
+			drawReelOutroScene(outroCanvas, m, spec, theme, p, fs, accent)
 			for f := 0; f < fadeFrames && writeErr == nil; f++ {
 				t := easeInOutCubic(float64(f+1) / float64(fadeFrames+1))
 				blendFrames(frameBuf, ps.lastPix.Pix, outroCanvas.Pix, t)
