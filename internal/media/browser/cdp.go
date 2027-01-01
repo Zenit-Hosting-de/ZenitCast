@@ -413,26 +413,13 @@ func (c *cdpClient) Close() error {
 	c.once.Do(func() {
 		c.failAll(errors.New("cdp client closed"))
 		if c.conn != nil {
-			// Attempt a brief graceful close, then cancel readCtx and force-close
-			// via CloseNow so a dead or unresponsive remote peer cannot hang Close().
-			closeDone := make(chan error, 1)
-			go func() {
-				closeDone <- c.conn.Close(websocket.StatusNormalClosure, "done")
-			}()
-			timer := time.NewTimer(500 * time.Millisecond)
-			select {
-			case err = <-closeDone:
-				timer.Stop()
-			case <-timer.C:
-				if c.readCancel != nil {
-					c.readCancel()
-				}
-				err = c.conn.CloseNow()
-				// Do not block on <-closeDone here: under load coder/websocket's graceful
-				// close handshake can still wait up to its internal 5s timeout even after
-				// CloseNow(). Because closeDone is buffered (len 1), the goroutine exits
-				// without leaking once Close returns.
+			// Cancel readCtx first and force-close immediately via CloseNow() so a dead
+			// or unresponsive peer cannot stall Close() on coder/websocket's internal
+			// 5s graceful close handshake lock.
+			if c.readCancel != nil {
+				c.readCancel()
 			}
+			err = c.conn.CloseNow()
 		}
 		if c.readCancel != nil {
 			c.readCancel()

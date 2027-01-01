@@ -441,6 +441,11 @@ func RenderBrowserReelWithOptions(ctx context.Context, spec Spec, theme Theme, s
 	prevScreen = nil
 
 	// 3. Outro hold (with smooth 30fps top progress bar).
+	if writeErr == nil && outroCanvas == nil {
+		outroCanvas = newReelCanvas(p, accent, spec.BackgroundImage)
+		drawReelProgressBar(outroCanvas, m, p, accent, totalScenes-1, totalScenes)
+		drawReelOutroScene(outroCanvas, m, spec, theme, p, fs, accent)
+	}
 	outroHold := max(1, outroFrames-fadeFrames)
 	for f := 0; f < outroHold && writeErr == nil; f++ {
 		copy(renderBuf.Pix, outroCanvas.Pix)
