@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 type fakeDraftWaitStore struct {
@@ -230,6 +233,8 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 			AltText:            "Alt",
 			AttachAudioAssetID: &audioID,
 			MuxWithVideo:       true,
+			VoiceoverScript:    "Hallo Zenit!",
+			ReelAudioMode:      settings.ReelAudioModeVoiceoverBed,
 		},
 		videoParams,
 	)
@@ -247,6 +252,9 @@ func TestBuildSocialCardFallbackInput(t *testing.T) {
 	}
 	if !videoFB.MuxWithVideo {
 		t.Fatalf("video fallback MuxWithVideo = false, want true")
+	}
+	if videoFB.VoiceoverScript != "Hallo Zenit!" || videoFB.ReelAudioMode != settings.ReelAudioModeVoiceoverBed {
+		t.Fatalf("video fallback did not propagate voiceover fields: script=%q mode=%q", videoFB.VoiceoverScript, videoFB.ReelAudioMode)
 	}
 
 	videoNoAudioFB := m.buildSocialCardFallbackInput(
@@ -388,6 +396,101 @@ func TestWaitForAudioAssetStatus(t *testing.T) {
 		}
 		if got == nil || got.Status != domain.MediaStatusReady {
 			t.Fatalf("got %+v, want READY", got)
+		}
+	})
+}
+
+type fakeMediaWaitStore struct {
+	mu       sync.Mutex
+	polls    int
+	asset    domain.MediaAsset
+	draft    domain.PlatformDraft
+	draftErr error
+	onPoll   func(poll int, s *fakeMediaWaitStore)
+}
+
+func (f *fakeMediaWaitStore) GetMediaAsset(_ context.Context, _ uuid.UUID) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.polls++
+	if f.onPoll != nil {
+		f.onPoll(f.polls, f)
+	}
+	cp := f.asset
+	return &cp, nil
+}
+
+func (f *fakeMediaWaitStore) GetDraft(_ context.Context, _ uuid.UUID) (*domain.PlatformDraft, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.draftErr != nil {
+		return nil, f.draftErr
+	}
+	cp := f.draft
+	return &cp, nil
+}
+
+func TestMediaWaitTimeoutAndStatusSync(t *testing.T) {
+	if got := mediaWaitTimeout(domain.MediaKindVideo); got != 210*time.Second {
+		t.Fatalf("video wait timeout = %v, want 210s", got)
+	}
+	if got := mediaWaitTimeout(domain.MediaKindImage); got != 90*time.Second {
+		t.Fatalf("image wait timeout = %v, want 90s", got)
+	}
+
+	t.Run("waits until draft.Media is populated even if Selected is true", func(t *testing.T) {
+		draftID := uuid.New()
+		assetID := uuid.New()
+		st := &fakeMediaWaitStore{
+			asset: domain.MediaAsset{ID: assetID, DraftID: draftID, Status: domain.MediaStatusReady, Selected: true},
+			draft: domain.PlatformDraft{ID: draftID, Media: nil},
+			onPoll: func(poll int, s *fakeMediaWaitStore) {
+				if poll >= 3 {
+					s.draft.Media = json.RawMessage(`[{"assetId":"` + assetID.String() + `"}]`)
+				}
+			},
+		}
+		got, err := waitForMediaAssetStatus(context.Background(), st, draftID, assetID, 5*time.Millisecond, time.Second)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got == nil || got.Status != domain.MediaStatusReady {
+			t.Fatalf("got %+v, want READY", got)
+		}
+		if st.polls < 3 {
+			t.Fatalf("expected waitForMediaAssetStatus to keep polling until draft.Media synced, polls=%d", st.polls)
+		}
+	})
+
+	t.Run("returns immediately when draft is deleted", func(t *testing.T) {
+		draftID := uuid.New()
+		assetID := uuid.New()
+		st := &fakeMediaWaitStore{
+			asset:    domain.MediaAsset{ID: assetID, DraftID: draftID, Status: domain.MediaStatusReady, Selected: true},
+			draftErr: store.ErrNotFound,
+		}
+		start := time.Now()
+		_, err := waitForMediaAssetStatus(context.Background(), st, draftID, assetID, 5*time.Millisecond, time.Second)
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("expected store.ErrNotFound, got %v", err)
+		}
+		if time.Since(start) > 200*time.Millisecond {
+			t.Fatalf("expected immediate return on deleted draft, took %s", time.Since(start))
+		}
+	})
+
+	t.Run("returns timeout error when asset remains generating", func(t *testing.T) {
+		draftID := uuid.New()
+		assetID := uuid.New()
+		st := &fakeMediaWaitStore{
+			asset: domain.MediaAsset{ID: assetID, DraftID: draftID, Status: domain.MediaStatusGenerating},
+		}
+		got, err := waitForMediaAssetStatus(context.Background(), st, draftID, assetID, 5*time.Millisecond, 30*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded, got %v", err)
+		}
+		if got == nil || got.Status != domain.MediaStatusGenerating {
+			t.Fatalf("unexpected asset: %+v", got)
 		}
 	})
 }

@@ -407,6 +407,18 @@ func TestValidateTargetURLBlocksSSRF(t *testing.T) {
 	if err := validateTargetURL(ctx, "https://evil.example/page", []string{"zenit-hosting.de"}, false, false); err == nil {
 		t.Errorf("expected disallowed host to be blocked")
 	}
+	// DNS lookup failure/timeout must fail closed when !allowPrivate && len(allowedHosts)==0.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := validateTargetURL(canceledCtx, "https://example.invalid/page", nil, false, false); err == nil {
+		t.Errorf("expected DNS lookup failure with no allowlist and !allowPrivate to fail closed")
+	}
+	if err := validateTargetURL(canceledCtx, "https://example.invalid/page", []string{"example.invalid"}, false, false); err != nil {
+		t.Errorf("expected DNS lookup failure with matching allowedHosts to pass through, got %v", err)
+	}
+	if err := validateTargetURL(canceledCtx, "https://example.invalid/page", nil, true, false); err != nil {
+		t.Errorf("expected DNS lookup failure with allowPrivate=true to pass through, got %v", err)
+	}
 }
 
 func TestComputePerURLBudgetBounds(t *testing.T) {

@@ -1454,7 +1454,12 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	}
 
 	started := time.Now()
-	ctx := s.baseCtx
+	jobTimeout := 2 * time.Minute
+	if muxOnly || req.Kind == domain.MediaKindVideo {
+		jobTimeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(s.baseCtx, jobTimeout)
+	defer cancel()
 	if _, err := s.st.UpdateMediaAssetStatus(ctx, asset.ID, domain.MediaStatusGenerating, ""); err != nil {
 		msg := redactSecrets(err.Error())
 		s.log.Warn("mark media asset generating failed", "assetId", asset.ID, "err", msg)

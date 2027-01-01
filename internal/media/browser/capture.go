@@ -616,14 +616,18 @@ func validateTargetURL(ctx context.Context, rawURL string, allowedHosts []string
 	resCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupNetIP(resCtx, "ip", host)
-	if err == nil {
-		for _, addr := range addrs {
-			if allowLoopbackForTest && addr.IsLoopback() {
-				continue
-			}
-			if err := netguard.Check(netip.AddrPortFrom(addr, 443), !allowPrivate); err != nil {
-				return fmt.Errorf("browser: host %q resolved to blocked address: %w", host, err)
-			}
+	if err != nil {
+		if !allowPrivate && len(allowedHosts) == 0 {
+			return fmt.Errorf("browser: host %q lookup failed: %w", host, err)
+		}
+		return nil
+	}
+	for _, addr := range addrs {
+		if allowLoopbackForTest && addr.IsLoopback() {
+			continue
+		}
+		if err := netguard.Check(netip.AddrPortFrom(addr, 443), !allowPrivate); err != nil {
+			return fmt.Errorf("browser: host %q resolved to blocked address: %w", host, err)
 		}
 	}
 	return nil

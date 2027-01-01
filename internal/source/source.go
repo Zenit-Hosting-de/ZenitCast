@@ -140,7 +140,7 @@ type RegistryOptions struct {
 }
 
 // DefaultRegistry returns a registry with the built-in plugins (rss,
-// manual, changelog, status, offers, context) and default options.
+// manual, changelog, status, offers, context, sitemap) and default options.
 func DefaultRegistry() *Registry { return NewDefaultRegistry(RegistryOptions{}) }
 
 // NewDefaultRegistry returns a registry with the built-in plugins.
@@ -153,6 +153,7 @@ func NewDefaultRegistry(o RegistryOptions) *Registry {
 		NewStatus(h),
 		NewOffers(h),
 		NewContextFeed(h),
+		NewSitemap(h),
 	)
 }
 

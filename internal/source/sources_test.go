@@ -69,7 +69,7 @@ func eqIDs(t *testing.T, label string, items []ItemDraft, want ...string) {
 
 func TestDefaultRegistryTypes(t *testing.T) {
 	r := DefaultRegistry()
-	want := "changelog,context,manual,offers,rss,status"
+	want := "changelog,context,manual,offers,rss,sitemap,status"
 	if got := strings.Join(r.Types(), ","); got != want {
 		t.Fatalf("types %q, want %q", got, want)
 	}

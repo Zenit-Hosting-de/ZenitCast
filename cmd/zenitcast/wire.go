@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -803,10 +804,17 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 				notes += " Aktuelle Live-Fakten aus dem Kontext-Feed: " + joined + "."
 			}
 		}
+		var recentDrafts []store.DraftWithContext
 		if recent, rerr := p.st.ListDrafts(ctx, store.DraftFilter{Limit: 12}); rerr == nil && len(recent) > 0 {
+			recentDrafts = recent
+		}
+		if srcFacts := formatRecentSourceItemsForAutopilot(ctx, p.st, now, recentDrafts, 15); srcFacts != "" {
+			notes += " " + srcFacts
+		}
+		if len(recentDrafts) > 0 {
 			var prevTopics []string
 			seen := map[string]bool{}
-			for _, dwc := range recent {
+			for _, dwc := range recentDrafts {
 				if len(req.Platforms) > 0 && !slices.Contains(req.Platforms, dwc.Platform) {
 					continue
 				}
@@ -1046,6 +1054,136 @@ func sanitizeContextURLForAutopilot(raw string) string {
 	}
 }
 
+func isAutopilotFactSourceType(typ string) bool {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case source.TypeRSS, source.TypeChangelog, source.TypeSitemap, source.TypeOffers:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatRecentSourceItemsForAutopilot(ctx context.Context, st *store.Store, now time.Time, recentDrafts []store.DraftWithContext, maxItems int) string {
+	if st == nil || maxItems <= 0 {
+		return ""
+	}
+	sources, err := st.ListSources(ctx)
+	if err != nil || len(sources) == 0 {
+		return ""
+	}
+	cutoff := now.AddDate(0, 0, -30)
+	draftTexts := make([]string, 0, len(recentDrafts))
+	for _, d := range recentDrafts {
+		if t := strings.ToLower(strings.TrimSpace(d.Text)); t != "" {
+			draftTexts = append(draftTexts, t)
+		}
+	}
+	isDupDraft := func(title, rawURL string) bool {
+		normURL := strings.ToLower(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
+		normTitle := strings.ToLower(strings.TrimSpace(title))
+		for _, dt := range draftTexts {
+			if normURL != "" && strings.Contains(dt, normURL) {
+				return true
+			}
+			if len([]rune(normTitle)) >= 18 && strings.Contains(dt, normTitle) {
+				return true
+			}
+		}
+		return false
+	}
+
+	type candidate struct {
+		srcName string
+		item    domain.SourceItem
+		at      time.Time
+	}
+	var candidates []candidate
+	seenURL := map[string]bool{}
+	seenTitle := map[string]bool{}
+	for _, src := range sources {
+		if !src.Enabled || !isAutopilotFactSourceType(src.Type) {
+			continue
+		}
+		items, ierr := st.ListSourceItems(ctx, src.ID, maxItems)
+		if ierr != nil {
+			continue
+		}
+		for _, it := range items {
+			at := it.CreatedAt
+			if it.PublishedAt != nil && !it.PublishedAt.IsZero() {
+				at = *it.PublishedAt
+			}
+			if at.Before(cutoff) {
+				continue
+			}
+			title := strings.TrimSpace(it.Title)
+			itemURL := strings.TrimSpace(it.URL)
+			if title == "" && itemURL == "" {
+				continue
+			}
+			if isDupDraft(title, itemURL) {
+				continue
+			}
+			uk := strings.ToLower(strings.TrimRight(itemURL, "/"))
+			tk := strings.ToLower(title)
+			if (uk != "" && seenURL[uk]) || (tk != "" && seenTitle[tk]) {
+				continue
+			}
+			if uk != "" {
+				seenURL[uk] = true
+			}
+			if tk != "" {
+				seenTitle[tk] = true
+			}
+			candidates = append(candidates, candidate{srcName: strings.TrimSpace(src.Name), item: it, at: at})
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		if a.at.After(b.at) {
+			return -1
+		}
+		if b.at.After(a.at) {
+			return 1
+		}
+		return 0
+	})
+	if len(candidates) > maxItems {
+		candidates = candidates[:maxItems]
+	}
+
+	var parts []string
+	for _, c := range candidates {
+		piece := sanitizeContextForAutopilot(strings.TrimSpace(c.item.Title))
+		if sum := sanitizeContextForAutopilot(strings.TrimSpace(c.item.Summary)); sum != "" {
+			if r := []rune(sum); len(r) > 140 {
+				sum = strings.TrimSpace(string(r[:139])) + "…"
+			}
+			if piece != "" {
+				piece += ": " + sum
+			} else {
+				piece = sum
+			}
+		}
+		if u := sanitizeContextURLForAutopilot(strings.TrimSpace(c.item.URL)); u != "" {
+			piece += " (" + u + ")"
+		}
+		if piece != "" {
+			parts = append(parts, piece)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, " | ")
+	if r := []rune(joined); len(r) > 1800 {
+		joined = strings.TrimSpace(string(r[:1799])) + "…"
+	}
+	return "Aktuelle verifizierte Meldungen aus aktiven Quellen (letzte 30 Tage): " + joined + "."
+}
+
 type autopilotMedia struct {
 	st        *store.Store
 	media     *media.Service
@@ -1126,31 +1264,62 @@ func (m *autopilotMedia) AttachDailyMedia(ctx context.Context, draftID uuid.UUID
 	})
 }
 
-func (m *autopilotMedia) waitForMediaAsset(ctx context.Context, draftID, assetID uuid.UUID, timeout time.Duration) (*domain.MediaAsset, error) {
-	if m.st == nil {
+func mediaWaitTimeout(kind domain.MediaKind) time.Duration {
+	if kind == domain.MediaKindVideo {
+		return 210 * time.Second
+	}
+	return 90 * time.Second
+}
+
+func formatMediaWaitFailure(asset *domain.MediaAsset, waitErr error) string {
+	if asset != nil && strings.TrimSpace(asset.Error) != "" {
+		return asset.Error
+	}
+	if waitErr != nil {
+		if asset != nil && asset.Status != "" {
+			return fmt.Sprintf("status=%s: %v", asset.Status, waitErr)
+		}
+		return waitErr.Error()
+	}
+	if asset != nil && asset.Status != "" {
+		return fmt.Sprintf("status=%s (nicht bereit)", asset.Status)
+	}
+	return "unbekannter Fehler"
+}
+
+type mediaAssetWaitStore interface {
+	GetMediaAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, error)
+	GetDraft(ctx context.Context, id uuid.UUID) (*domain.PlatformDraft, error)
+}
+
+func waitForMediaAssetStatus(ctx context.Context, st mediaAssetWaitStore, draftID, assetID uuid.UUID, pollEvery, timeout time.Duration) (*domain.MediaAsset, error) {
+	if st == nil {
 		return nil, nil
+	}
+	if pollEvery <= 0 {
+		pollEvery = 500 * time.Millisecond
 	}
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	ticker := time.NewTicker(500 * time.Millisecond)
+	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 
 	for {
-		asset, err := m.st.GetMediaAsset(waitCtx, assetID)
+		asset, err := st.GetMediaAsset(waitCtx, assetID)
 		if err != nil {
 			return nil, err
 		}
 		switch asset.Status {
 		case domain.MediaStatusReady:
-			// Give SyncDraftMedia a brief moment to persist onto platform_draft.media.
-			if d, derr := m.st.GetDraft(waitCtx, draftID); derr == nil && len(d.Media) > 0 {
-				return asset, nil
-			}
-			// Asset is ready; allow one more tick for draft sync before continuing.
-			if asset.Selected {
+			d, derr := st.GetDraft(waitCtx, draftID)
+			if derr != nil {
+				if errors.Is(derr, store.ErrNotFound) {
+					return asset, derr
+				}
+			} else if len(d.Media) > 0 {
 				return asset, nil
 			}
 		case domain.MediaStatusFailed:
@@ -1158,13 +1327,17 @@ func (m *autopilotMedia) waitForMediaAsset(ctx context.Context, draftID, assetID
 		}
 		select {
 		case <-waitCtx.Done():
-			if asset.Status == domain.MediaStatusReady {
-				return asset, nil
-			}
 			return asset, waitCtx.Err()
 		case <-ticker.C:
 		}
 	}
+}
+
+func (m *autopilotMedia) waitForMediaAsset(ctx context.Context, draftID, assetID uuid.UUID, timeout time.Duration) (*domain.MediaAsset, error) {
+	if m.st == nil {
+		return nil, nil
+	}
+	return waitForMediaAssetStatus(ctx, m.st, draftID, assetID, 500*time.Millisecond, timeout)
 }
 
 func (m *autopilotMedia) socialCardAspectRatio(platform string) string {
@@ -1427,26 +1600,30 @@ func (m *autopilotMedia) AttachDailyMediaWithOptions(ctx context.Context, req au
 		return nil, err
 	}
 
-	primaryAsset, werr := m.waitForMediaAsset(ctx, req.DraftID, res.Asset.ID, 90*time.Second)
+	primaryAsset, werr := m.waitForMediaAsset(ctx, req.DraftID, res.Asset.ID, mediaWaitTimeout(req.Kind))
 	if werr != nil && ctx.Err() != nil {
 		return nil, werr
 	}
-	if primaryAsset != nil && primaryAsset.Status == domain.MediaStatusFailed {
+	if werr != nil || primaryAsset == nil || primaryAsset.Status != domain.MediaStatusReady {
 		if shouldRunSocialCardFallback(req.Kind, prefProvider, genIn.Provider) {
 			fbRes, fbErr := runCardFallback()
 			if fbErr != nil {
 				return nil, fbErr
 			}
-			fbAsset, fbWaitErr := m.waitForMediaAsset(ctx, req.DraftID, fbRes.Asset.ID, 60*time.Second)
+			fbKind := req.Kind
+			if fbKind != domain.MediaKindVideo {
+				fbKind = domain.MediaKindImage
+			}
+			fbAsset, fbWaitErr := m.waitForMediaAsset(ctx, req.DraftID, fbRes.Asset.ID, mediaWaitTimeout(fbKind))
 			if fbWaitErr != nil && ctx.Err() != nil {
 				return nil, fbWaitErr
 			}
-			if fbAsset != nil && fbAsset.Status == domain.MediaStatusFailed {
-				return nil, fmt.Errorf("social-card fallback fehlgeschlagen: %s", fbAsset.Error)
+			if fbWaitErr != nil || fbAsset == nil || fbAsset.Status != domain.MediaStatusReady {
+				return nil, fmt.Errorf("social-card fallback fehlgeschlagen: %s", formatMediaWaitFailure(fbAsset, fbWaitErr))
 			}
 			res = fbRes
 		} else {
-			return nil, fmt.Errorf("mediengenerierung fehlgeschlagen: %s", primaryAsset.Error)
+			return nil, fmt.Errorf("mediengenerierung fehlgeschlagen: %s", formatMediaWaitFailure(primaryAsset, werr))
 		}
 	}
 
@@ -1565,10 +1742,18 @@ func (m *autopilotMedia) buildSocialCardFallbackInput(
 		AspectRatio: fbAspect,
 		Params:      params,
 	}
-	if fbKind == domain.MediaKindVideo && genIn.AttachAudioAssetID != nil {
-		id := *genIn.AttachAudioAssetID
-		fb.AttachAudioAssetID = &id
-		fb.MuxWithVideo = true
+	if fbKind == domain.MediaKindVideo {
+		if genIn.AttachAudioAssetID != nil {
+			id := *genIn.AttachAudioAssetID
+			fb.AttachAudioAssetID = &id
+			fb.MuxWithVideo = true
+		}
+		if strings.TrimSpace(genIn.VoiceoverScript) != "" {
+			fb.VoiceoverScript = genIn.VoiceoverScript
+		}
+		if strings.TrimSpace(genIn.ReelAudioMode) != "" {
+			fb.ReelAudioMode = genIn.ReelAudioMode
+		}
 	}
 	if fb.Prompt == "" {
 		fb.Prompt = genIn.Prompt
@@ -2132,11 +2317,13 @@ func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *se
 			}
 		}
 		if mediaSvc != nil {
-			if n, err := mediaSvc.RecoverStuckJobs(ctx, mediaStuckJobAge); err != nil && ctx.Err() == nil {
+			recoverCtx, recoverCancel := context.WithTimeout(ctx, 30*time.Second)
+			if n, err := mediaSvc.RecoverStuckJobs(recoverCtx, mediaStuckJobAge); err != nil && ctx.Err() == nil {
 				log.Warn("recover stuck media jobs", "err", err)
 			} else if n > 0 {
 				log.Info("recovered stuck media jobs", "count", n)
 			}
+			recoverCancel()
 			if n, err := mediaSvc.CleanupExpired(ctx, time.Now()); err != nil && ctx.Err() == nil {
 				log.Warn("cleanup expired media", "err", err)
 			} else if n > 0 {

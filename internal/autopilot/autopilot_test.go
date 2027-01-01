@@ -1805,3 +1805,39 @@ func TestAutopilotZeroMediaAssetsNotCountedAsVisualRun(t *testing.T) {
 		t.Fatalf("expected SelectedMediaKind=none on 0 media assets, got %q", run.SelectedMediaKind)
 	}
 }
+
+func TestAutopilotExplicitPreferredMediaKindRespectedWithMaxPostsPerDay2(t *testing.T) {
+	for _, pref := range []string{"image", "none"} {
+		t.Run("preferred_"+pref, func(t *testing.T) {
+			now := mustBerlin(t, 2026, time.December, 30, 10, 0)
+			st := &memRunStore{}
+			planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+			media := &fakeMedia{assets: []uuid.UUID{uuid.New()}}
+
+			svc := New(Options{
+				Config: func() Config {
+					return Config{
+						Enabled:            true,
+						DailyTime:          "09:00",
+						Timezone:           "Europe/Berlin",
+						MaxPostsPerDay:     2,
+						PreferredMediaKind: pref,
+					}
+				},
+				Store:   st,
+				Planner: planner,
+				Media:   media,
+				Logger:  discardLogger(),
+				Now:     func() time.Time { return now },
+			})
+
+			run, err := svc.RunNow(context.Background(), RunRequest{}, "tester")
+			if err != nil {
+				t.Fatalf("RunNow failed: %v", err)
+			}
+			if run.SelectedMediaKind != pref {
+				t.Fatalf("expected SelectedMediaKind=%q when MaxPostsPerDay=2, got %q", pref, run.SelectedMediaKind)
+			}
+		})
+	}
+}

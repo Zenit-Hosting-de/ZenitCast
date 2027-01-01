@@ -103,6 +103,13 @@ const FALLBACK_RSS: JsonSchema = {
   required: ['url'],
   properties: { url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' } },
 };
+/** Used when GET /api/sources/types fails or returns no schema for sitemap. */
+const FALLBACK_SITEMAP: JsonSchema = {
+  title: 'XML-Sitemap',
+  type: 'object',
+  required: ['url'],
+  properties: { url: { type: 'string', title: 'Sitemap-Adresse', pattern: '^https?://\\S+$' } },
+};
 /** Source types that accept a write-only access key (sent as Bearer token, https only). */
 const KEY_TYPES = new Set(['context']);
 /** Where the context feed format is documented. */
@@ -120,6 +127,7 @@ type KeyMode = 'keep' | 'replace' | 'remove';
 
 const FALLBACK_TYPES: SourceType[] = [
   { type: 'rss', schema: FALLBACK_RSS },
+  { type: 'sitemap', schema: FALLBACK_SITEMAP },
   { type: 'manual', schema: { title: 'Manuell', type: 'object' } },
 ];
 
@@ -567,19 +575,31 @@ export class SourceDialog {
 
 /** The server's types, or the fallbacks; rss without schema gets the built-in fields. */
 function withFallbacks(types: SourceType[] | null, current?: string): SourceType[] {
-  const list = (types?.length ? types : FALLBACK_TYPES).map((t) =>
-    t.type === 'rss' && !t.schema?.properties
-      ? {
-          ...t,
-          schema: {
-            ...FALLBACK_RSS,
-            ...t.schema,
-            properties: FALLBACK_RSS.properties,
-            required: ['url'],
-          },
-        }
-      : t,
-  );
+  const list = (types?.length ? types : FALLBACK_TYPES).map((t) => {
+    if (t.type === 'rss' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_RSS,
+          ...t.schema,
+          properties: FALLBACK_RSS.properties,
+          required: ['url'],
+        },
+      };
+    }
+    if (t.type === 'sitemap' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_SITEMAP,
+          ...t.schema,
+          properties: FALLBACK_SITEMAP.properties,
+          required: ['url'],
+        },
+      };
+    }
+    return t;
+  });
   if (current && !list.some((t) => t.type === current)) {
     list.push({ type: current });
   }

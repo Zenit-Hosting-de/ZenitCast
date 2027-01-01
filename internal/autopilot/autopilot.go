@@ -544,7 +544,11 @@ func (s *Service) executeLocked(
 	// Post each day — unless FormatMixCapped requires rotating away from an
 	// over-represented format (>70%).
 	forcedDailyKind := ""
-	if !formatCapActive && cfg.MaxPostsPerDay >= 2 && strings.TrimSpace(req.MediaKind) == "" && recentLoaded {
+	if !formatCapActive &&
+		cfg.MaxPostsPerDay >= 2 &&
+		strings.TrimSpace(req.MediaKind) == "" &&
+		strings.EqualFold(strings.TrimSpace(cfg.PreferredMediaKind), "auto") &&
+		recentLoaded {
 		todayVideo, todayImage := 0, 0
 		for _, r := range recentRuns {
 			if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
