@@ -69,7 +69,7 @@ const (
 		"instagram_basic,instagram_content_publish,instagram_manage_insights,business_management"
 	DefaultContainerPollInterval = 2 * time.Second
 	DefaultContainerPollAttempts = 10
-	DefaultContainerPollTimeout  = 2 * time.Minute
+	DefaultContainerPollTimeout  = 45 * time.Second
 )
 
 // Account targets.

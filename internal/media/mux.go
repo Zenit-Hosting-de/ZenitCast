@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -81,10 +82,145 @@ func WithMuxTimeout(d time.Duration) MuxerOption {
 	}
 }
 
+// LoudnormMeasurement holds EBU R128 loudness stats returned by ffmpeg's
+// loudnorm pass-1 analysis for optional 2-pass linear normalization.
+type LoudnormMeasurement struct {
+	InputI       string `json:"input_i"`
+	InputTP      string `json:"input_tp"`
+	InputLRA     string `json:"input_lra"`
+	InputThresh  string `json:"input_thresh"`
+	TargetOffset string `json:"target_offset"`
+}
+
+func (lm *LoudnormMeasurement) valid() bool {
+	if lm == nil {
+		return false
+	}
+	for _, raw := range []string{lm.InputI, lm.InputTP, lm.InputLRA, lm.InputThresh, lm.TargetOffset} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return false
+		}
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseLoudnormMeasurement(stderr string) (*LoudnormMeasurement, bool) {
+	idx := strings.LastIndex(stderr, `"input_i"`)
+	if idx < 0 {
+		return nil, false
+	}
+	start := strings.LastIndexByte(stderr[:idx], '{')
+	if start < 0 {
+		return nil, false
+	}
+	end := strings.IndexByte(stderr[idx:], '}')
+	if end < 0 {
+		return nil, false
+	}
+	blob := stderr[start : idx+end+1]
+	var lm LoudnormMeasurement
+	if err := json.Unmarshal([]byte(blob), &lm); err != nil {
+		return nil, false
+	}
+	lm.InputI = strings.TrimSpace(lm.InputI)
+	lm.InputTP = strings.TrimSpace(lm.InputTP)
+	lm.InputLRA = strings.TrimSpace(lm.InputLRA)
+	lm.InputThresh = strings.TrimSpace(lm.InputThresh)
+	lm.TargetOffset = strings.TrimSpace(lm.TargetOffset)
+	if !lm.valid() {
+		return nil, false
+	}
+	return &lm, true
+}
+
+// MeasureLoudnorm runs ffmpeg loudnorm pass-1 analysis on audioPath and
+// returns parsed EBU R128 measurements suitable for 2-pass linear loudnorm.
+func (m *Muxer) MeasureLoudnorm(ctx context.Context, audioPath string, opts MuxVoiceoverOptions) (*LoudnormMeasurement, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateAbsoluteMediaPath(audioPath); err != nil {
+		return nil, err
+	}
+	bin := m.resolvePath()
+	if bin == "" {
+		return nil, ErrFFmpegUnavailable
+	}
+
+	opts = normalizeVoiceoverOptions(opts)
+	lra := "11"
+	preChain := "highpass=f=80"
+	if opts.StudioPolish {
+		lra = "9"
+		preChain = "highpass=f=80,lowpass=f=15000,acompressor=threshold=-18dB:ratio=2.2:attack=12:release=140:makeup=1.5"
+	}
+	filter := fmt.Sprintf("%s,loudnorm=I=%.1f:TP=-1.5:LRA=%s:print_format=json", preChain, opts.TargetLUFS, lra)
+
+	timeout := DefaultProbeTimeout
+	if m.timeout > 0 && m.timeout < timeout {
+		timeout = m.timeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	args := []string{
+		"-y", "-hide_banner", "-nostats",
+		"-filter_threads", "1",
+		"-i", audioPath,
+		"-af", filter,
+		"-f", "null", "-",
+	}
+	cmd := exec.Command(bin, args...)
+	configureMuxCmd(cmd)
+	cmd.WaitDelay = DefaultMuxKillGrace
+
+	stderr := newTailBuffer(maxMuxStderrBytes)
+	cmd.Stderr = stderr
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("media: start ffmpeg loudnorm measure: %w", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			tail := strings.TrimSpace(stderr.String())
+			if tail != "" {
+				return nil, fmt.Errorf("media: ffmpeg loudnorm measure failed: %w: %s", err, tail)
+			}
+			return nil, fmt.Errorf("media: ffmpeg loudnorm measure failed: %w", err)
+		}
+		lm, ok := parseLoudnormMeasurement(stderr.String())
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid loudnorm measurement output", ErrInvalidMedia)
+		}
+		return lm, nil
+	case <-runCtx.Done():
+		killMuxProcess(cmd, waitCh, DefaultMuxKillGrace)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("media: ffmpeg loudnorm measure timed out after %s: %w", timeout, runCtx.Err())
+		}
+		return nil, runCtx.Err()
+	}
+}
+
 // MuxVoiceoverOptions controls broadcast-grade voiceover mastering when muxing
 // a video stream with an external speech track.
 type MuxVoiceoverOptions struct {
 	Loudnorm          bool
+	TwoPassLoudnorm   bool
 	StudioPolish      bool
 	LeadInMS          int
 	MaxTempo          float64
@@ -353,8 +489,18 @@ func (m *Muxer) MuxVoiceover(ctx context.Context, videoPath, audioPath, outPath 
 		}
 	}
 
+	var meas *LoudnormMeasurement
+	if opts.Loudnorm && opts.TwoPassLoudnorm {
+		if lm, merr := m.MeasureLoudnorm(ctx, audioPath, opts); merr == nil && lm.valid() {
+			meas = lm
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
 	return m.execMux(ctx, bin, outPath, func(tmpPath string) []string {
-		return muxVoiceoverFFmpegArgs(videoPath, audioPath, tmpPath, opts, videoDur, audioDur)
+		return muxVoiceoverFFmpegArgsWithMeasurement(videoPath, audioPath, tmpPath, opts, videoDur, audioDur, meas)
 	})
 }
 
@@ -480,6 +626,19 @@ func normalizeVoiceoverOptions(opts MuxVoiceoverOptions) MuxVoiceoverOptions {
 }
 
 func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time.Duration) string {
+	return buildVoiceoverAudioFilterWithMeasurement(opts, videoDur, audioDur, nil)
+}
+
+func formatLoudnormFilter(targetLUFS float64, lra string, meas *LoudnormMeasurement) string {
+	base := fmt.Sprintf("loudnorm=I=%.1f:TP=-1.5:LRA=%s", targetLUFS, lra)
+	if meas.valid() {
+		return fmt.Sprintf("%s:measured_I=%s:measured_TP=%s:measured_LRA=%s:measured_thresh=%s:offset=%s:linear=true",
+			base, meas.InputI, meas.InputTP, meas.InputLRA, meas.InputThresh, meas.TargetOffset)
+	}
+	return base
+}
+
+func buildVoiceoverAudioFilterWithMeasurement(opts MuxVoiceoverOptions, videoDur, audioDur time.Duration, meas *LoudnormMeasurement) string {
 	opts = normalizeVoiceoverOptions(opts)
 
 	var filters []string
@@ -520,10 +679,10 @@ func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time
 	if opts.StudioPolish {
 		filters = append(filters, "highpass=f=80,lowpass=f=15000,acompressor=threshold=-18dB:ratio=2.2:attack=12:release=140:makeup=1.5")
 		if opts.Loudnorm {
-			filters = append(filters, fmt.Sprintf("loudnorm=I=%.1f:TP=-1.5:LRA=9", opts.TargetLUFS))
+			filters = append(filters, formatLoudnormFilter(opts.TargetLUFS, "9", meas))
 		}
 	} else if opts.Loudnorm {
-		filters = append(filters, fmt.Sprintf("highpass=f=80,loudnorm=I=%.1f:TP=-1.5:LRA=11", opts.TargetLUFS))
+		filters = append(filters, "highpass=f=80,"+formatLoudnormFilter(opts.TargetLUFS, "11", meas))
 	}
 
 	if opts.KeepVideoDuration && videoDur > 0 {
@@ -538,10 +697,14 @@ func buildVoiceoverAudioFilter(opts MuxVoiceoverOptions, videoDur, audioDur time
 }
 
 func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceoverOptions, videoDur, audioDur time.Duration) []string {
+	return muxVoiceoverFFmpegArgsWithMeasurement(videoPath, audioPath, outPath, opts, videoDur, audioDur, nil)
+}
+
+func muxVoiceoverFFmpegArgsWithMeasurement(videoPath, audioPath, outPath string, opts MuxVoiceoverOptions, videoDur, audioDur time.Duration, meas *LoudnormMeasurement) []string {
 	opts = normalizeVoiceoverOptions(opts)
 
 	if bedPath := strings.TrimSpace(opts.BedPath); bedPath != "" {
-		voChain := buildVoiceoverAudioFilter(opts, videoDur, audioDur)
+		voChain := buildVoiceoverAudioFilterWithMeasurement(opts, videoDur, audioDur, meas)
 		if voChain == "" {
 			voChain = "anull"
 		}
@@ -592,7 +755,7 @@ func muxVoiceoverFFmpegArgs(videoPath, audioPath, outPath string, opts MuxVoiceo
 		"-c:v", "copy",
 		"-threads", "2",
 	}
-	if af := buildVoiceoverAudioFilter(opts, videoDur, audioDur); af != "" {
+	if af := buildVoiceoverAudioFilterWithMeasurement(opts, videoDur, audioDur, meas); af != "" {
 		args = append(args, "-af", af)
 	}
 	args = append(args,

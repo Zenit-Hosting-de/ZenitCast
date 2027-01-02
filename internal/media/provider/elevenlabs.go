@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +23,23 @@ const defaultElevenLabsOutputFormat = "mp3_44100_128"
 
 var elevenLabsLangCodeRe = regexp.MustCompile(`^[a-z]{2}$`)
 
+const maxElevenLabsAutoVoiceCacheEntries = 256
+
+var (
+	elevenLabsAutoVoiceMu    sync.Mutex
+	elevenLabsAutoVoiceCache = make(map[string]string)
+)
+
+func elevenLabsAutoVoiceCacheKey(baseURL, apiKey string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(apiKey)))
+	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "\x00" + hex.EncodeToString(sum[:])
+}
+
 // ElevenLabs implements optional TTS, SFX, and voice listing via xi-api-key.
 type ElevenLabs struct {
 	cfg        ProviderConfig
 	client     *http.Client
 	normalizer func(string) string
-
-	voiceMu         sync.Mutex
-	cachedAutoVoice string
 }
 
 // SetTextNormalizer installs an optional speech text normalizer invoked on
@@ -198,10 +209,11 @@ func (p *ElevenLabs) FetchAccountInfo(ctx context.Context) (AccountInfo, error) 
 	}, nil
 }
 
-func (p *ElevenLabs) resolveFallbackVoiceID(ctx context.Context) (string, error) {
-	p.voiceMu.Lock()
-	cached := p.cachedAutoVoice
-	p.voiceMu.Unlock()
+func (p *ElevenLabs) resolveFallbackVoiceID(ctx context.Context, baseURL string) (string, error) {
+	cacheKey := elevenLabsAutoVoiceCacheKey(baseURL, p.cfg.APIKey)
+	elevenLabsAutoVoiceMu.Lock()
+	cached := elevenLabsAutoVoiceCache[cacheKey]
+	elevenLabsAutoVoiceMu.Unlock()
 	if cached != "" {
 		return cached, nil
 	}
@@ -235,9 +247,12 @@ func (p *ElevenLabs) resolveFallbackVoiceID(ctx context.Context) (string, error)
 	if picked == "" {
 		return "", fmt.Errorf("%w: elevenlabs account has no usable voice_id", ErrNotConfigured)
 	}
-	p.voiceMu.Lock()
-	p.cachedAutoVoice = picked
-	p.voiceMu.Unlock()
+	elevenLabsAutoVoiceMu.Lock()
+	if len(elevenLabsAutoVoiceCache) >= maxElevenLabsAutoVoiceCacheEntries {
+		clear(elevenLabsAutoVoiceCache)
+	}
+	elevenLabsAutoVoiceCache[cacheKey] = picked
+	elevenLabsAutoVoiceMu.Unlock()
 	return picked, nil
 }
 
@@ -264,7 +279,7 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 		}
 	}
 	if voiceID == "" {
-		resolved, err := p.resolveFallbackVoiceID(ctx)
+		resolved, err := p.resolveFallbackVoiceID(ctx, baseURL)
 		if err != nil {
 			return Output{}, err
 		}

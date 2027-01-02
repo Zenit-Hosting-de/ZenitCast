@@ -420,10 +420,17 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
+	guard, err := publish.BeginAttemptGuard(ctx, c.now,
+		"Der vorherige Sendeversuch an X hat möglicherweise bereits funktioniert. Prüfe das Konto vor einem erneuten Senden.")
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
 	var resp struct {
 		Data tweet `json:"data"`
 	}
-	if _, err := c.do(ctx, s, http.MethodPost, "/2/tweets", map[string]string{"text": text}, &resp); err != nil {
+	_, err = c.do(guard.TraceContext(ctx), s, http.MethodPost, "/2/tweets", map[string]string{"text": text}, &resp)
+	guard.Finish(ctx, err)
+	if err != nil {
 		var pe *publish.Error
 		if errors.As(err, &pe) && pe.Status == http.StatusForbidden && strings.Contains(strings.ToLower(pe.Message), "duplicate") {
 			if at, ok := publish.AttemptFrom(ctx); !ok || at.Number > 1 {

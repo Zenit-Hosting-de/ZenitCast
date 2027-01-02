@@ -19,6 +19,9 @@ const (
 	// (default for Reels so social platforms can attach native trending audio
 	// without background hum or clicks).
 	ReelAudioSilent ReelAudioMode = "silent"
+	// ReelAudioNone renders a video-only MP4 (-an) without writing or encoding
+	// a throwaway silent AAC track when an inline voiceover mux immediately follows.
+	ReelAudioNone ReelAudioMode = "none"
 	// ReelAudioAmbient muxes a gentle, click-free harmonic chord pad (>= 220 Hz)
 	// with raised-cosine fades.
 	ReelAudioAmbient ReelAudioMode = "ambient"
@@ -60,7 +63,7 @@ func normalizeReelAudioOptions(opts ReelAudioOptions) (ReelAudioOptions, error) 
 		opts.Mode = ReelAudioSilent
 	}
 	switch opts.Mode {
-	case ReelAudioSilent, ReelAudioAmbient, ReelAudioVoiceoverBed:
+	case ReelAudioSilent, ReelAudioNone, ReelAudioAmbient, ReelAudioVoiceoverBed:
 		if opts.Mode == ReelAudioVoiceoverBed {
 			// Bed ducking runs via media.Muxer after rendering; keep base render clean.
 			opts.Mode = ReelAudioSilent
@@ -84,6 +87,8 @@ func prepareReelAudio(tmpDir string, totalDur float64, opts ReelAudioOptions) (a
 		return "", false, err
 	}
 	switch norm.Mode {
+	case ReelAudioNone:
+		return "", false, nil
 	case ReelAudioSilent:
 		audioPath = filepath.Join(tmpDir, "silence.wav")
 		if err := writeSilenceWAV(audioPath, totalDur); err != nil {
@@ -419,9 +424,13 @@ func reelFFmpegArgsWithAudio(audioPath, outPath string, isVoiceover bool) []stri
 		"-s", fmt.Sprintf("%dx%d", reelWidth, reelHeight),
 		"-r", fps,
 		"-i", "pipe:0",
-		"-i", audioPath,
-		"-map", "0:v:0",
-		"-map", "1:a:0",
+	}
+	if audioPath != "" {
+		args = append(args, "-i", audioPath, "-map", "0:v:0", "-map", "1:a:0")
+	} else {
+		args = append(args, "-map", "0:v:0")
+	}
+	args = append(args,
 		"-vf", "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
 		"-c:v", "libx264",
 		"-preset", "veryfast",
@@ -440,6 +449,10 @@ func reelFFmpegArgsWithAudio(audioPath, outPath string, isVoiceover bool) []stri
 		"-bufsize", "16M",
 		"-threads", "1",
 		"-x264-params", "threads=1:rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2:keyint=60:min-keyint=30:open-gop=0",
+	)
+	if audioPath == "" {
+		args = append(args, "-an", "-movflags", "+faststart", outPath)
+		return args
 	}
 	if isVoiceover {
 		args = append(args, "-af", "apad")

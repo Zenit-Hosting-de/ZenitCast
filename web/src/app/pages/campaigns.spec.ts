@@ -975,4 +975,167 @@ describe('CampaignsPage actions', () => {
     )!;
     expect(exportBtn.disabled).toBe(true);
   });
+
+  it('paginates CSV export using limit=200 until all posts are collected', async () => {
+    const makePost = (i: number) => ({
+      publication: {
+        id: `p${i}`,
+        draftId: `d${i}`,
+        platform: 'mastodon',
+        status: 'PUBLISHED' as const,
+        publishedAt: '2026-12-01T10:00:00Z',
+      },
+      draftText: `Export post ${i}`,
+      ideaTitle: '',
+    });
+    const exportQueries: string[] = [];
+    let capturedBlob: Blob | undefined;
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return 'blob:export';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      const fake = fakeFetch({
+        'GET /api/campaigns': () => jsonResponse([campaign]),
+        'GET /api/campaigns/c1/report': (req) => {
+          const url = new URL(req.url, 'http://x');
+          const offset = Number(url.searchParams.get('offset') ?? 0);
+          const limit = Number(url.searchParams.get('limit') ?? 50);
+          if (limit === 200) {
+            exportQueries.push(url.search);
+          }
+          const remaining = Math.max(0, 250 - offset);
+          const count = Math.min(limit, remaining);
+          return jsonResponse({
+            campaign,
+            byPlatform: [
+              {
+                platform: 'mastodon',
+                posts: 250,
+                impressions: 250,
+                clicks: 10,
+                likes: 5,
+                shares: 1,
+                comments: 0,
+              },
+            ],
+            posts: Array.from({ length: count }, (_, i) => makePost(offset + i)),
+            totalPosts: 250,
+            offset,
+            limit,
+          });
+        },
+      });
+      TestBed.configureTestingModule({
+        providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+      });
+      TestBed.inject(Session).user.set(editor);
+      const fixture = TestBed.createComponent(CampaignsPage);
+      await settle(fixture);
+      const el = fixture.nativeElement as HTMLElement;
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Auswertung'))!
+        .click();
+      await settle(fixture);
+
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Bericht als CSV')!
+        .click();
+      await vi.waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+      await settle(fixture);
+
+      expect(exportQueries).toEqual(['?offset=0&limit=200', '?offset=200&limit=200']);
+      const text = await capturedBlob!.text();
+      expect(text).toContain('Export post 0');
+      expect(text).toContain('Export post 249');
+      expect(el.textContent).not.toContain('CSV-Export unvollständig');
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('shows a visible warning when paginated CSV export fails partway through', async () => {
+    const makePost = (i: number) => ({
+      publication: {
+        id: `p${i}`,
+        draftId: `d${i}`,
+        platform: 'mastodon',
+        status: 'PUBLISHED' as const,
+        publishedAt: '2026-12-01T10:00:00Z',
+      },
+      draftText: `Partial post ${i}`,
+      ideaTitle: '',
+    });
+    let capturedBlob: Blob | undefined;
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return 'blob:partial';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      const fake = fakeFetch({
+        'GET /api/campaigns': () => jsonResponse([campaign]),
+        'GET /api/campaigns/c1/report': (req) => {
+          const url = new URL(req.url, 'http://x');
+          const offset = Number(url.searchParams.get('offset') ?? 0);
+          const limit = Number(url.searchParams.get('limit') ?? 50);
+          if (limit === 200 && offset === 200) {
+            return jsonResponse({ error: { code: 'internal', message: 'Timeout.' } }, 500);
+          }
+          const count = Math.min(limit, 250 - offset);
+          return jsonResponse({
+            campaign,
+            byPlatform: [
+              {
+                platform: 'mastodon',
+                posts: 250,
+                impressions: 250,
+                clicks: 10,
+                likes: 5,
+                shares: 1,
+                comments: 0,
+              },
+            ],
+            posts: Array.from({ length: count }, (_, i) => makePost(offset + i)),
+            totalPosts: 250,
+            offset,
+            limit,
+          });
+        },
+      });
+      TestBed.configureTestingModule({
+        providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+      });
+      TestBed.inject(Session).user.set(editor);
+      const fixture = TestBed.createComponent(CampaignsPage);
+      await settle(fixture);
+      const el = fixture.nativeElement as HTMLElement;
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Auswertung'))!
+        .click();
+      await settle(fixture);
+
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Bericht als CSV')!
+        .click();
+      await vi.waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+      await settle(fixture);
+
+      expect(el.textContent).toContain('CSV-Export unvollständig');
+      expect(el.textContent).toContain('200 von 250 Posts');
+      const text = await capturedBlob!.text();
+      expect(text).toContain('Partial post 0');
+      expect(text).toContain('Partial post 199');
+      expect(text).not.toContain('Partial post 200');
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
 });

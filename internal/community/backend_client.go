@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 const (
 	maxBackendResponseBytes = 2 << 20 // 2 MiB
 	defaultBackendTimeout   = 10 * time.Second
+	maxBackendRedirects     = 10
 )
 
 // ExternalCampaign represents campaign metadata/Eckdaten returned by the
@@ -56,13 +58,52 @@ type ExternalIssueResponse struct {
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
 }
 
+func sameBackendOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func stripBackendAuthOnCrossOriginRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if next != nil {
+			if err := next(req, via); err != nil {
+				return err
+			}
+		}
+		if len(via) >= maxBackendRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxBackendRedirects)
+		}
+		if len(via) > 0 && (!sameBackendOrigin(via[0].URL, req.URL) || !sameBackendOrigin(via[len(via)-1].URL, req.URL)) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Proxy-Authorization")
+			req.Header.Del("Cookie")
+			req.Header.Del("X-ZenitCast-Key")
+		}
+		return nil
+	}
+}
+
+func withBackendRedirectGuard(client *http.Client) *http.Client {
+	if client == nil {
+		return defaultBackendHTTPClient(defaultBackendTimeout, false)
+	}
+	cp := *client
+	cp.CheckRedirect = stripBackendAuthOnCrossOriginRedirect(client.CheckRedirect)
+	return &cp
+}
+
 func defaultBackendHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	if timeout <= 0 {
 		timeout = defaultBackendTimeout
 	}
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		return &http.Client{Timeout: timeout}
+		return &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: stripBackendAuthOnCrossOriginRedirect(nil),
+		}
 	}
 	tr := netguard.CloneTransport(base)
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
@@ -70,8 +111,9 @@ func defaultBackendHTTPClient(timeout time.Duration, allowPrivate bool) *http.Cl
 		return netguard.Check(ap, !allowPrivate)
 	})
 	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: stripBackendAuthOnCrossOriginRedirect(nil),
 	}
 }
 
@@ -93,9 +135,7 @@ func FetchBackendCampaigns(ctx context.Context, client *http.Client, baseURL, ap
 	if !isValidHTTPURL(cleanBase) {
 		return nil, errors.New("backend baseUrl ist keine gültige http/https-URL")
 	}
-	if client == nil {
-		client = defaultBackendHTTPClient(defaultBackendTimeout, false)
-	}
+	client = withBackendRedirectGuard(client)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanBase+"/campaigns", nil)
 	if err != nil {
@@ -159,9 +199,7 @@ func IssueBackendVoucher(ctx context.Context, client *http.Client, baseURL, apiK
 	if !isValidHTTPURL(cleanBase) {
 		return ExternalIssueResponse{}, errors.New("backend baseUrl ist keine gültige http/https-URL")
 	}
-	if client == nil {
-		client = defaultBackendHTTPClient(defaultBackendTimeout, false)
-	}
+	client = withBackendRedirectGuard(client)
 
 	rawReq, err := json.Marshal(in)
 	if err != nil {

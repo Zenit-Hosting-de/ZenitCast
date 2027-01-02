@@ -124,6 +124,23 @@ func (v *Vault) UpdateCredentials(ctx context.Context, id uuid.UUID, credentials
 	})
 }
 
+// UpdateCredentialsIfUnchanged replaces the stored credentials of an account
+// only while its stored ciphertext still equals oldEnc (compare-and-swap) and
+// marks it connected atomically. It returns store.ErrNotFound when the account
+// was changed or deleted meanwhile.
+func (v *Vault) UpdateCredentialsIfUnchanged(ctx context.Context, id uuid.UUID, credentials json.RawMessage, expiresAt *time.Time, oldEnc []byte) error {
+	sealed, err := v.kr.Seal(credentials, accountAAD(id))
+	if err != nil {
+		return err
+	}
+	return v.st.WithTx(ctx, func(q *store.Store) error {
+		if err := q.ReplaceAccountCredentialsIfUnchanged(ctx, id, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion, expiresAt, oldEnc); err != nil {
+			return err
+		}
+		return q.SetPlatformAccountStatus(ctx, id, AccountConnected)
+	})
+}
+
 // Credentials decrypts the credentials of acc.
 func (v *Vault) Credentials(acc *domain.PlatformAccount) (json.RawMessage, error) {
 	if len(acc.CredentialsEnc) == 0 {

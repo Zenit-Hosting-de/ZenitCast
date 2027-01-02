@@ -357,7 +357,8 @@
       "additionalProperties": false
     },
     "timezone": {
-      "type": "string"
+      "type": "string",
+      "description": "Time zone of app and worker pods (IANA name, e.g. Europe/Berlin). Empty: UTC."
     },
     "logLevel": {
       "type": "string",

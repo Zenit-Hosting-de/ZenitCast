@@ -639,8 +639,15 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if v := strings.TrimSpace(s.settings.FlairText); v != "" {
 		form.Set("flair_text", v)
 	}
+	guard, err := publish.BeginAttemptGuard(ctx, c.now,
+		"Der vorherige Sendeversuch an Reddit hat möglicherweise bereits funktioniert. Prüfe das Subreddit vor einem erneuten Senden.")
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
 	var resp submitResponse
-	if _, err := c.do(ctx, s, http.MethodPost, "/api/submit", form, &resp); err != nil {
+	_, err = c.do(guard.TraceContext(ctx), s, http.MethodPost, "/api/submit", form, &resp)
+	guard.Finish(ctx, err)
+	if err != nil {
 		return publish.PublishResult{}, err
 	}
 	now := c.now()

@@ -646,6 +646,8 @@ function hashtagEngagementsValue(row: HashtagBreakdown): number | undefined {
         [error]="breakdown.error()"
         (retry)="breakdown.reload()"
       />
+    } @else if (breakdown.isLoading() && !breakdown.hasValue()) {
+      <app-loading label="Aufschlüsselungen werden geladen" />
     } @else if (breakdownData(); as bd) {
       @if (hasBreakdownContent(bd)) {
         <section
@@ -1230,6 +1232,8 @@ function hashtagEngagementsValue(row: HashtagBreakdown): number | undefined {
         [error]="recommendations.error()"
         (retry)="recommendations.reload()"
       />
+    } @else if (recommendations.isLoading() && !recommendations.hasValue()) {
+      <app-loading label="Empfehlungen und Rankings werden geladen" />
     } @else if (recommendationsData(); as rec) {
       <section
         class="app-content"
@@ -1425,7 +1429,15 @@ function hashtagEngagementsValue(row: HashtagBreakdown): number | undefined {
       </section>
     }
 
-    @if (communityOverview(); as c) {
+    @if (community.error()) {
+      <app-load-error
+        title="Die Community-Kennzahlen konnten nicht geladen werden"
+        [error]="community.error()"
+        (retry)="community.reload()"
+      />
+    } @else if (community.isLoading() && !community.hasValue()) {
+      <app-loading label="Community-Kennzahlen werden geladen" />
+    } @else if (communityOverview(); as c) {
       <section class="app-content" aria-label="Community-Engagement">
         <z-panel title="Community-Engagement (Discord)" headingLevel="2" flush>
           <div class="insights-panel-bar">
@@ -1776,7 +1788,16 @@ export class InsightsPage {
   });
 
   protected readonly community = resource<CommunityOverview | null, undefined>({
-    loader: ({ abortSignal }) => this.api.communityOverview(abortSignal).catch(() => null),
+    loader: async ({ abortSignal }) => {
+      try {
+        return await this.api.communityOverview(abortSignal);
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+          return null;
+        }
+        throw err;
+      }
+    },
   });
 
   protected readonly platformOptions = computed(() => resourceValue(this.platforms) ?? []);

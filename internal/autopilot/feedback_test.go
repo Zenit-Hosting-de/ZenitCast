@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
@@ -234,10 +236,10 @@ func TestComputeFeedbackSignals_FormatMixCap70Percent(t *testing.T) {
 	// 7 video + 3 image = exactly 70% -> allowed (not capped).
 	runs70 := make([]domain.AutopilotRun, 0, 10)
 	for i := 0; i < 7; i++ {
-		runs70 = append(runs70, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video"})
+		runs70 = append(runs70, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	for i := 0; i < 3; i++ {
-		runs70 = append(runs70, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image"})
+		runs70 = append(runs70, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	dec70 := ComputeFeedbackSignals(report, pillars, runs70)
 	if dec70.FormatMixCapped {
@@ -252,17 +254,18 @@ func TestComputeFeedbackSignals_FormatMixCap70Percent(t *testing.T) {
 
 	// 8 video + 2 image = 80% > 70% -> capped, rotates to "image".
 	runs80Video := make([]domain.AutopilotRun, 0, 12)
-	// Include failed/skipped runs to ensure only completed runs count.
-	runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunFailed, SelectedMediaKind: "image"})
+	// Include failed/skipped runs and failed-media runs to ensure only completed runs with attached media count.
+	runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunFailed, SelectedMediaKind: "image", MediaAssetIDs: []uuid.UUID{uuid.New()}})
+	runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image"})
 	for i := 0; i < 8; i++ {
-		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video"})
+		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	for i := 0; i < 2; i++ {
-		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image"})
+		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	// Older runs beyond the 10-run window must be ignored.
 	for i := 0; i < 10; i++ {
-		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image"})
+		runs80Video = append(runs80Video, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 
 	dec80V := ComputeFeedbackSignals(report, pillars, runs80Video)
@@ -279,10 +282,10 @@ func TestComputeFeedbackSignals_FormatMixCap70Percent(t *testing.T) {
 	// 8 image + 2 video = 80% image -> capped, rotates to "video".
 	runs80Image := make([]domain.AutopilotRun, 0, 10)
 	for i := 0; i < 8; i++ {
-		runs80Image = append(runs80Image, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image"})
+		runs80Image = append(runs80Image, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "image", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	for i := 0; i < 2; i++ {
-		runs80Image = append(runs80Image, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video"})
+		runs80Image = append(runs80Image, domain.AutopilotRun{Status: domain.AutopilotRunCompleted, SelectedMediaKind: "video", MediaAssetIDs: []uuid.UUID{uuid.New()}})
 	}
 	dec80I := ComputeFeedbackSignals(report, pillars, runs80Image)
 	if !dec80I.FormatMixCapped || dec80I.PreferredFormatOverride != "video" {
@@ -521,6 +524,7 @@ func TestEvaluateFormatMix_IgnoresNonVisualAndSortsByStartedAtDesc(t *testing.T)
 		mixed = append(mixed, domain.AutopilotRun{
 			Status:            domain.AutopilotRunCompleted,
 			SelectedMediaKind: "browser_reel",
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			StartedAt:         base.Add(time.Duration(11-i) * time.Hour),
 		})
 	}
@@ -528,6 +532,7 @@ func TestEvaluateFormatMix_IgnoresNonVisualAndSortsByStartedAtDesc(t *testing.T)
 		mixed = append(mixed, domain.AutopilotRun{
 			Status:            domain.AutopilotRunCompleted,
 			SelectedMediaKind: "feed_post",
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			StartedAt:         base.Add(time.Duration(3-i) * time.Hour),
 		})
 	}
@@ -546,6 +551,7 @@ func TestEvaluateFormatMix_IgnoresNonVisualAndSortsByStartedAtDesc(t *testing.T)
 		ascRuns = append(ascRuns, domain.AutopilotRun{
 			Status:            domain.AutopilotRunCompleted,
 			SelectedMediaKind: "image",
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			StartedAt:         base.Add(time.Duration(i) * time.Hour),
 		})
 	}
@@ -554,12 +560,14 @@ func TestEvaluateFormatMix_IgnoresNonVisualAndSortsByStartedAtDesc(t *testing.T)
 		ascRuns = append(ascRuns, domain.AutopilotRun{
 			Status:            domain.AutopilotRunCompleted,
 			SelectedMediaKind: "video",
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			StartedAt:         base.Add(time.Duration(10+i) * time.Hour),
 		})
 	}
 	ascRuns = append(ascRuns, domain.AutopilotRun{
 		Status:            domain.AutopilotRunCompleted,
 		SelectedMediaKind: "image",
+		MediaAssetIDs:     []uuid.UUID{uuid.New()},
 		StartedAt:         base.Add(19 * time.Hour),
 	})
 	origFirst := ascRuns[0]
@@ -629,5 +637,52 @@ func TestComputeFeedbackSignalsWithLive_ExcludesInactiveLiveContextPillars(t *te
 	decWithLive6 := ComputeFeedbackSignalsWithLive(report, pillars, runs6, func(tag string) bool { return tag == "promo" })
 	if !slices.Equal(decWithLive6.StarvedPillars, []string{"regular", "promo"}) {
 		t.Fatalf("expected StarvedPillars=[regular promo] at 6 runs with live promo, got %v", decWithLive6.StarvedPillars)
+	}
+}
+
+func TestComputeFeedbackSignalsWithPillars_WeightedFallbackAndDirectByPillar(t *testing.T) {
+	pillars := []brand.ContentPillar{
+		{
+			ID:                     "weighted",
+			Name:                   "Weighted Fallback",
+			CadenceWeight:          2,
+			PreferredMediaKind:     "video",
+			PreferredMediaProvider: brand.PillarMediaSocialCard,
+			Enabled:                boolPtr(true),
+		},
+		{
+			ID:                     "direct",
+			Name:                   "Direct Pillar",
+			CadenceWeight:          2,
+			PreferredMediaKind:     "image",
+			PreferredMediaProvider: brand.PillarMediaSocialCard,
+			Enabled:                boolPtr(true),
+		},
+	}
+	report := domain.PostInsightsReport{
+		TotalPosts: 33,
+		AvgScore:   100,
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "video", Posts: 3, AvgScore: 100}, // ratio 1.0, weight 3
+			{MediaKind: "image", Posts: 3, AvgScore: 50},  // ratio 0.5
+		},
+		ByProvider: []domain.ProviderPerformance{
+			{Provider: "social-card", Posts: 30, AvgScore: 120}, // ratio 1.2, weight 30
+		},
+	}
+	// Weighted ratio for "weighted": (1.0*3 + 1.2*30) / 33 = 39/33 = 1.1818 (vs unweighted 1.1000).
+	// Direct ByPillar for "direct": avgScore 80 / baseline 100 = 0.8000 (overrides coarse media/provider).
+	byPillar := []domain.PillarPerformance{
+		{PillarID: "direct", Posts: 4, AvgScore: 80},
+	}
+	dec := ComputeFeedbackSignalsWithPillars(report, byPillar, pillars, nil, nil)
+	if !dec.Active {
+		t.Fatalf("expected Active=true, got false (%q)", dec.Reason)
+	}
+	if math.Abs(dec.PillarMultipliers["weighted"]-1.1818) > 0.001 {
+		t.Fatalf("expected posts-weighted fallback multiplier ~1.1818, got %v", dec.PillarMultipliers["weighted"])
+	}
+	if dec.PillarMultipliers["direct"] != 0.8 {
+		t.Fatalf("expected direct ByPillar multiplier 0.8, got %v", dec.PillarMultipliers["direct"])
 	}
 }

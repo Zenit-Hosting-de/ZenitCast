@@ -89,9 +89,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
       {{- end }}
 {{- end }}
 
-{{/* Derive GOMEMLIMIT (~70% of limits.memory) for Go pods that spawn ffmpeg side-processes. */}}
+{{/* Derive GOMEMLIMIT (~70% of limits.memory) for Go pods that spawn ffmpeg side-processes. Args: resources map. */}}
 {{- define "zenitcast.goMemLimit" -}}
-{{- $lim := toString (dig "limits" "memory" "" .Values.app.resources) | trim -}}
+{{- $lim := toString (dig "limits" "memory" "" .) | trim -}}
 {{- if regexMatch "^[0-9]+Gi$" $lim -}}
 {{- $mib := mul (atoi (trimSuffix "Gi" $lim)) 1024 -}}
 {{- $soft := int (div (mul $mib 7) 10) -}}
@@ -284,6 +284,8 @@ seccompProfile:
         cidr: 0.0.0.0/0
         except:
           - 169.254.0.0/16
+          - 100.100.100.200/32
+          - 168.63.129.16/32
           {{- if .Values.sourcesBlockPrivate }}
           - 10.0.0.0/8
           - 172.16.0.0/12
@@ -294,6 +296,7 @@ seccompProfile:
         cidr: ::/0
         except:
           - fe80::/10
+          - fd00:ec2::254/128
           {{- if .Values.sourcesBlockPrivate }}
           - fc00::/7
           {{- end }}
@@ -312,6 +315,8 @@ seccompProfile:
         cidr: 0.0.0.0/0
         except:
           - 169.254.0.0/16
+          - 100.100.100.200/32
+          - 168.63.129.16/32
           - 10.0.0.0/8
           - 172.16.0.0/12
           - 192.168.0.0/16
@@ -320,6 +325,7 @@ seccompProfile:
         cidr: ::/0
         except:
           - fe80::/10
+          - fd00:ec2::254/128
           - fc00::/7
   ports:
     - protocol: TCP

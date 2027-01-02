@@ -145,7 +145,7 @@ worker:
   # -- Allow custom CLI commands besides the presets (app and worker).
   allowCustomCommands: false
 
-# -- Time zone of the worker (IANA name, e.g. Europe/Berlin). Empty: UTC.
+# -- Time zone of app and worker pods (IANA name, e.g. Europe/Berlin). Empty: UTC.
 timezone: ""
 # -- Log level: debug, info, warn or error.
 logLevel: info

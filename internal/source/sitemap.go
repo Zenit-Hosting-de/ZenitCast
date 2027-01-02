@@ -2,6 +2,7 @@ package source
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -77,10 +78,11 @@ const (
 	DefaultSitemapInitialItems = 3
 	DefaultSitemapMaxItems     = 20
 	MaxSitemapItemsPerFetch    = 50
-	MaxSitemapChildren         = 5
+	MaxSitemapChildren         = 20
 	MaxSitemapMetaFetches      = 10
 	MaxSitemapXMLBytes         = 5 << 20
 	MaxSitemapMetaBytes        = 512 << 10
+	MaxSitemapSeen             = 10000
 	SitemapMetaTimeout         = 5 * time.Second
 )
 
@@ -96,12 +98,11 @@ type SitemapConfig struct {
 
 // SitemapCursor is the poll state of a sitemap source.
 type SitemapCursor struct {
-	ETag         string            `json:"etag,omitempty"`
-	LastModified string            `json:"lastModified,omitempty"`
-	URL          string            `json:"url,omitempty"`
-	Seen         []string          `json:"seen,omitempty"`
-	LastMods     map[string]string `json:"lastMods,omitempty"`
-	Initialized  bool              `json:"initialized"`
+	ETag         string   `json:"etag,omitempty"`
+	LastModified string   `json:"lastModified,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	Seen         []string `json:"seen,omitempty"`
+	Initialized  bool     `json:"initialized"`
 }
 
 // Sitemap fetches XML sitemaps (<urlset> and bounded <sitemapindex>).
@@ -181,18 +182,13 @@ func (s *Sitemap) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw C
 	sortSitemapEntries(filtered)
 
 	allDrafts := make([]ItemDraft, 0, len(filtered))
-	newLastMods := make(map[string]string, len(filtered))
 	for _, e := range filtered {
-		id := sitemapExternalID(e.loc, e.rawMod)
-		if e.rawMod != "" {
-			newLastMods[e.loc] = e.rawMod
-		}
 		var raw json.RawMessage
 		if e.rawMod != "" {
 			raw = rawJSON(map[string]any{"lastmod": e.rawMod})
 		}
 		allDrafts = append(allDrafts, ItemDraft{
-			ExternalID:  Truncate(id, 1000),
+			ExternalID:  Truncate(e.loc, 1000),
 			Title:       titleFromURL(e.loc),
 			URL:         e.loc,
 			PublishedAt: e.lastMod,
@@ -220,46 +216,20 @@ func (s *Sitemap) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw C
 		Seen:         cur.Seen,
 		Initialized:  cur.Initialized,
 	}
-	fresh, nextRaw, err := selectNew(allDrafts, seenCur, limits{
+	fresh, nextRaw, err := selectNewWithLimit(allDrafts, seenCur, limits{
 		InitialItems: initialItems,
 		MaxItems:     maxItems,
-	}, resp, nil)
+	}, resp, nil, MaxSitemapSeen)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// Merge tracked lastMods (bounded to seenLimit).
 	nextCur := parseSeenCursor(nextRaw)
-	mergedMods := make(map[string]string, min(len(cur.LastMods)+len(newLastMods), seenLimit))
-	for k, v := range cur.LastMods {
-		mergedMods[k] = v
-	}
-	for k, v := range newLastMods {
-		mergedMods[k] = v
-	}
-	if len(mergedMods) > seenLimit {
-		trimmed := make(map[string]string, seenLimit)
-		for _, id := range nextCur.Seen {
-			if len(trimmed) >= seenLimit {
-				break
-			}
-			loc := id
-			if i := strings.IndexByte(id, '@'); i > 0 {
-				loc = id[:i]
-			}
-			if lm, ok := mergedMods[loc]; ok {
-				trimmed[loc] = lm
-			}
-		}
-		mergedMods = trimmed
-	}
-
 	outCursor, err := json.Marshal(SitemapCursor{
 		ETag:         nextCur.ETag,
 		LastModified: nextCur.LastModified,
 		URL:          cfg.URL,
 		Seen:         nextCur.Seen,
-		LastMods:     mergedMods,
 		Initialized:  nextCur.Initialized,
 	})
 	if err != nil {
@@ -275,6 +245,10 @@ func (s *Sitemap) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw C
 }
 
 func (s *Sitemap) loadEntries(ctx context.Context, baseURL string, body []byte) ([]sitemapEntry, error) {
+	body, err := maybeGunzip(body, s.opts.MaxBytes)
+	if err != nil {
+		return nil, err
+	}
 	root, err := detectXMLRoot(body)
 	if err != nil {
 		return nil, &FetchError{Message: "Die Sitemap ist kein gültiges XML-Dokument.", Err: err}
@@ -308,7 +282,12 @@ func (s *Sitemap) loadEntries(ctx context.Context, baseURL string, body []byte) 
 				lastErr = gerr
 				continue
 			}
-			sub, perr := parseURLSet(childURL, resp.Body)
+			childBody, zerr := maybeGunzip(resp.Body, s.opts.MaxBytes)
+			if zerr != nil {
+				lastErr = zerr
+				continue
+			}
+			sub, perr := parseURLSet(childURL, childBody)
 			if perr != nil {
 				lastErr = perr
 				continue
@@ -326,6 +305,28 @@ func (s *Sitemap) loadEntries(ctx context.Context, baseURL string, body []byte) 
 	default:
 		return nil, &FetchError{Message: "Die Sitemap enthält weder <urlset> noch <sitemapindex>."}
 	}
+}
+
+func maybeGunzip(body []byte, maxBytes int64) ([]byte, error) {
+	if len(body) < 2 || body[0] != 0x1f || body[1] != 0x8b {
+		return body, nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = MaxSitemapXMLBytes
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, &FetchError{Message: "Die komprimierte Sitemap konnte nicht entpackt werden.", Err: err}
+	}
+	defer gz.Close()
+	out, err := io.ReadAll(io.LimitReader(gz, maxBytes+1))
+	if err != nil {
+		return nil, &FetchError{Message: "Die komprimierte Sitemap konnte nicht entpackt werden.", Err: err}
+	}
+	if int64(len(out)) > maxBytes {
+		return nil, &FetchError{Message: "Die entpackte Sitemap ist zu groß."}
+	}
+	return out, nil
 }
 
 func detectXMLRoot(body []byte) (string, error) {
@@ -463,13 +464,6 @@ func sortSitemapEntries(entries []sitemapEntry) {
 	})
 }
 
-func sitemapExternalID(loc, rawMod string) string {
-	if rawMod != "" {
-		return loc + "@" + rawMod
-	}
-	return loc
-}
-
 func parseSitemapCursor(raw Cursor) SitemapCursor {
 	var c SitemapCursor
 	if len(raw) > 0 && string(raw) != "null" {
@@ -488,7 +482,8 @@ func (s *Sitemap) enrichMeta(ctx context.Context, items []ItemDraft) {
 		Now:        s.opts.Now,
 	}
 	fetched := 0
-	for i := range items {
+	// items is ordered oldest-first; iterate backwards so newest items are enriched first.
+	for i := len(items) - 1; i >= 0; i-- {
 		if fetched >= MaxSitemapMetaFetches || ctx.Err() != nil {
 			break
 		}

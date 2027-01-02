@@ -102,6 +102,19 @@ func ComputeFeedbackSignalsWithLive(
 	recentRuns []domain.AutopilotRun,
 	isLive func(tag string) bool,
 ) FeedbackDecision {
+	return ComputeFeedbackSignalsWithPillars(report, nil, pillars, recentRuns, isLive)
+}
+
+// ComputeFeedbackSignalsWithPillars evaluates insights performance signals and
+// recent run history like ComputeFeedbackSignalsWithLive, preferring direct
+// per-pillar metrics from byPillar when a pillar reaches the minimum group size.
+func ComputeFeedbackSignalsWithPillars(
+	report domain.PostInsightsReport,
+	byPillar []domain.PillarPerformance,
+	pillars []brand.ContentPillar,
+	recentRuns []domain.AutopilotRun,
+	isLive func(tag string) bool,
+) FeedbackDecision {
 	sampleSize := report.TotalPosts
 	if sampleSize < 0 {
 		sampleSize = 0
@@ -150,12 +163,13 @@ func ComputeFeedbackSignalsWithLive(
 		return dec
 	}
 
+	pillarBuckets := buildPillarBuckets(byPillar)
 	mediaBuckets := buildMediaKindBuckets(report.ByMediaKind)
 	providerBuckets, aiAggregate := buildProviderBuckets(report.ByProvider)
 	platformBuckets := buildPlatformBuckets(report.ByPlatform)
 	hashtagBuckets := buildHashtagBuckets(report.TopHashtags)
 
-	if !hasEligibleGroup(mediaBuckets, providerBuckets, platformBuckets, hashtagBuckets) {
+	if !hasEligibleGroup(pillarBuckets, mediaBuckets, providerBuckets, platformBuckets, hashtagBuckets) {
 		dec.Reason = fmt.Sprintf("Keine Gruppe erreicht die Mindest-Stichprobe (mindestens %d Beiträge je Gruppe)", feedbackMinGroupPosts)
 		return dec
 	}
@@ -171,16 +185,43 @@ func ComputeFeedbackSignalsWithLive(
 	adjustedCount := 0
 	for _, p := range enabledPillars {
 		id := strings.TrimSpace(p.ID)
+		if b, ok := pillarBuckets[strings.ToLower(id)]; ok && b.posts >= feedbackMinGroupPosts {
+			if avg, ok := b.avg(); ok {
+				mult := clampFeedbackMultiplier(avg / baseline)
+				dec.PillarMultipliers[id] = roundFeedbackFloat(mult)
+				if dec.PillarMultipliers[id] != 1.0 {
+					adjustedCount++
+				}
+				continue
+			}
+		}
 		ratios := collectPillarRatios(p, baseline, mediaBuckets, providerBuckets, aiAggregate, platformBuckets, hashtagBuckets)
 		if len(ratios) == 0 {
 			dec.PillarMultipliers[id] = 1.0
 			continue
 		}
-		sum := 0.0
-		for _, r := range ratios {
-			sum += r
+		weightedSum := 0.0
+		weightTotal := 0
+		for _, wr := range ratios {
+			if wr.posts <= 0 || math.IsNaN(wr.ratio) {
+				continue
+			}
+			if math.IsInf(wr.ratio, 1) {
+				weightedSum = math.Inf(1)
+				weightTotal = 1
+				break
+			}
+			if math.IsInf(wr.ratio, -1) {
+				continue
+			}
+			weightedSum += wr.ratio * float64(wr.posts)
+			weightTotal += wr.posts
 		}
-		avgRatio := sum / float64(len(ratios))
+		if weightTotal <= 0 {
+			dec.PillarMultipliers[id] = 1.0
+			continue
+		}
+		avgRatio := weightedSum / float64(weightTotal)
 		mult := clampFeedbackMultiplier(avgRatio)
 		dec.PillarMultipliers[id] = roundFeedbackFloat(mult)
 		if dec.PillarMultipliers[id] != 1.0 {
@@ -227,6 +268,9 @@ func evaluateFormatMix(recentRuns []domain.AutopilotRun) (map[string]float64, bo
 	counts := make(map[string]int)
 	total := 0
 	for _, run := range ordered {
+		if len(run.MediaAssetIDs) == 0 {
+			continue
+		}
 		kind := normalizeFeedbackMediaKind(run.SelectedMediaKind)
 		if kind != "video" && kind != "image" {
 			continue
@@ -298,6 +342,23 @@ func normalizeFeedbackMediaKind(raw string) string {
 	default:
 		return ""
 	}
+}
+
+func buildPillarBuckets(items []domain.PillarPerformance) map[string]*scoreBucket {
+	buckets := make(map[string]*scoreBucket, len(items))
+	for _, it := range items {
+		id := strings.ToLower(strings.TrimSpace(it.PillarID))
+		if id == "" {
+			continue
+		}
+		b, ok := buckets[id]
+		if !ok {
+			b = &scoreBucket{}
+			buckets[id] = b
+		}
+		b.add(it.Posts, it.AvgScore)
+	}
+	return buckets
 }
 
 func buildMediaKindBuckets(items []domain.MediaKindPerformance) map[string]*scoreBucket {
@@ -423,22 +484,27 @@ func resolveFeedbackBaseline(
 	return 0
 }
 
+type weightedRatio struct {
+	ratio float64
+	posts int
+}
+
 func collectPillarRatios(
 	p brand.ContentPillar,
 	baseline float64,
 	mediaBuckets, providerBuckets map[string]*scoreBucket,
 	aiAggregate scoreBucket,
 	platformBuckets, hashtagBuckets map[string]*scoreBucket,
-) []float64 {
+) []weightedRatio {
 	if baseline <= 0 {
 		return nil
 	}
-	var ratios []float64
+	var ratios []weightedRatio
 
 	if kind := normalizeFeedbackMediaKind(p.PreferredMediaKind); kind != "" && kind != "text-only" {
 		if b, ok := mediaBuckets[kind]; ok && b.posts >= feedbackMinGroupPosts {
 			if avg, ok := b.avg(); ok {
-				ratios = append(ratios, avg/baseline)
+				ratios = append(ratios, weightedRatio{ratio: avg / baseline, posts: b.posts})
 			}
 		}
 	}
@@ -446,11 +512,11 @@ func collectPillarRatios(
 	if prov := normalizeFeedbackProvider(p.PreferredMediaProvider); prov != "" && prov != brand.PillarMediaAuto {
 		if b, ok := providerBuckets[prov]; ok && b.posts >= feedbackMinGroupPosts {
 			if avg, ok := b.avg(); ok {
-				ratios = append(ratios, avg/baseline)
+				ratios = append(ratios, weightedRatio{ratio: avg / baseline, posts: b.posts})
 			}
 		} else if prov == brand.PillarMediaAI && aiAggregate.posts >= feedbackMinGroupPosts {
 			if avg, ok := aiAggregate.avg(); ok {
-				ratios = append(ratios, avg/baseline)
+				ratios = append(ratios, weightedRatio{ratio: avg / baseline, posts: aiAggregate.posts})
 			}
 		}
 	}
@@ -475,7 +541,7 @@ func collectPillarRatios(
 		}
 		if platAgg.posts >= feedbackMinGroupPosts {
 			if avg, ok := platAgg.avg(); ok {
-				ratios = append(ratios, avg/baseline)
+				ratios = append(ratios, weightedRatio{ratio: avg / baseline, posts: platAgg.posts})
 			}
 		}
 	}
@@ -483,7 +549,7 @@ func collectPillarRatios(
 	if idTag := strings.ToLower(strings.TrimLeft(strings.TrimSpace(p.ID), "#")); idTag != "" {
 		if b, ok := hashtagBuckets[idTag]; ok && b.posts >= feedbackMinGroupPosts {
 			if avg, ok := b.avg(); ok {
-				ratios = append(ratios, avg/baseline)
+				ratios = append(ratios, weightedRatio{ratio: avg / baseline, posts: b.posts})
 			}
 		}
 	}

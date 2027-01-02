@@ -327,4 +327,17 @@ func TestMuxVoiceoverWithSidechainDuckedBedAndProbe(t *testing.T) {
 	if maxDB > 0.0 {
 		t.Errorf("max_volume = %.1f dB, want <= 0.0 dB (zero clipping)", maxDB)
 	}
+
+	// Verify 2-pass loudnorm measurement helper on real audio.
+	lm, merr := muxer.MeasureLoudnorm(context.Background(), voPath, MuxVoiceoverOptions{
+		Loudnorm:     true,
+		StudioPolish: true,
+		TargetLUFS:   -14.0,
+	})
+	if merr != nil {
+		t.Fatalf("MeasureLoudnorm failed: %v", merr)
+	}
+	if !lm.valid() {
+		t.Fatalf("expected valid LoudnormMeasurement, got %+v", lm)
+	}
 }

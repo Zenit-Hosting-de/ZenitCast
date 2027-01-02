@@ -93,6 +93,12 @@ type InsightsReader interface {
 	Report(ctx context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error)
 }
 
+// BreakdownReader is optionally implemented by InsightsReader to provide
+// direct per-pillar performance metrics via InsightsBreakdown.ByPillar.
+type BreakdownReader interface {
+	Breakdown(ctx context.Context, windowDays int, platform string) (domain.InsightsBreakdown, error)
+}
+
 // PlanRequest provides context to ContentPlanner when creating a daily post.
 type PlanRequest struct {
 	TopicHint string
@@ -378,13 +384,15 @@ func (s *Service) executeLocked(
 ) (domain.AutopilotRun, error) {
 	if !req.Force && trigger == domain.AutopilotTriggerSchedule {
 		if qdc, ok := s.store.(QueueDepthChecker); ok {
-			upcoming, qerr := qdc.CountUpcomingScheduledEntries(ctx, cleanStrings(cfg.TargetPlatforms), now)
+			platforms := cleanStrings(cfg.TargetPlatforms)
+			maxBuffer := defaultMaxQueuedBuffer * max(1, len(platforms))
+			upcoming, qerr := qdc.CountUpcomingScheduledEntries(ctx, platforms, now)
 			if qerr != nil {
 				s.logger.Warn("autopilot: queue depth check failed", "err", qerr)
-			} else if upcoming >= defaultMaxQueuedBuffer {
-				summary := fmt.Sprintf("Warteschlange voll (%d/%d geplante Beiträge) – übersprungen", upcoming, defaultMaxQueuedBuffer)
+			} else if upcoming >= maxBuffer {
+				summary := fmt.Sprintf("Warteschlange voll (%d/%d geplante Beiträge) – übersprungen", upcoming, maxBuffer)
 				s.logger.Info("autopilot: rolling buffer full; skipping scheduled run",
-					"run_date", runDate, "upcoming", upcoming, "max_buffer", defaultMaxQueuedBuffer)
+					"run_date", runDate, "upcoming", upcoming, "max_buffer", maxBuffer)
 				return domain.AutopilotRun{
 					RunDate:       runDate,
 					Trigger:       trigger,
@@ -482,6 +490,7 @@ func (s *Service) executeLocked(
 	}
 
 	var report domain.PostInsightsReport
+	var byPillar []domain.PillarPerformance
 	if s.insights != nil {
 		var ierr error
 		report, ierr = s.insights.Report(ctx, cfg.LookbackDays, "", defaultInsightsTop)
@@ -492,6 +501,19 @@ func (s *Service) executeLocked(
 			}
 			s.logger.Warn("autopilot: insights report failed, falling back to default media selection",
 				"run_id", run.ID, "err", ierr)
+		}
+		if br, ok := s.insights.(BreakdownReader); ok {
+			bd, berr := br.Breakdown(ctx, cfg.LookbackDays, "")
+			if berr != nil {
+				if ctx.Err() != nil {
+					finish(domain.AutopilotRunFailed, "Lauf abgebrochen", ctx.Err().Error())
+					return run, ctx.Err()
+				}
+				s.logger.Warn("autopilot: insights breakdown failed, falling back to dimension ratios",
+					"run_id", run.ID, "err", berr)
+			} else {
+				byPillar = bd.ByPillar
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -524,7 +546,7 @@ func (s *Service) executeLocked(
 		return ok
 	}
 
-	feedback := ComputeFeedbackSignalsWithLive(report, cfg.Pillars, recentRuns, isLive)
+	feedback := ComputeFeedbackSignalsWithPillars(report, byPillar, cfg.Pillars, recentRuns, isLive)
 	s.logger.Info("autopilot: feedback evaluated",
 		"run_id", run.ID,
 		"active", feedback.Active,
@@ -551,7 +573,7 @@ func (s *Service) executeLocked(
 		recentLoaded {
 		todayVideo, todayImage := 0, 0
 		for _, r := range recentRuns {
-			if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted {
+			if r.RunDate != runDate || r.Status != domain.AutopilotRunCompleted || len(r.MediaAssetIDs) == 0 {
 				continue
 			}
 			switch normalizeFeedbackMediaKind(r.SelectedMediaKind) {
@@ -724,9 +746,6 @@ func (s *Service) executeLocked(
 			}
 		}
 	}
-	if run.SelectedMediaKind != "" && run.SelectedMediaKind != "none" && len(run.MediaAssetIDs) == 0 {
-		run.SelectedMediaKind = "none"
-	}
 
 	// Safe review-first default: do not invoke Scheduler unless AutoApprove or AutoSchedule is enabled.
 	scheduleAttempted, scheduleSucceeded := 0, 0
@@ -756,7 +775,11 @@ func (s *Service) executeLocked(
 
 	summary := formatPillarSummary(pillar, strings.TrimSpace(plan.Summary))
 	if strings.TrimSpace(plan.Summary) == "" {
-		summary = formatPillarSummary(pillar, fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), run.SelectedMediaKind))
+		attachedKind := run.SelectedMediaKind
+		if attachedKind != "" && attachedKind != "none" && len(run.MediaAssetIDs) == 0 {
+			attachedKind = "none"
+		}
+		summary = formatPillarSummary(pillar, fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), attachedKind))
 	}
 	if len(run.MediaAssetIDs) > 0 {
 		summary = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", summary, len(run.MediaAssetIDs))

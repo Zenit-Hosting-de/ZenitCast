@@ -207,6 +207,13 @@ type limits struct {
 // stay unseen for the next poll. extraSeen are ids that are
 // remembered as seen without being returned.
 func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, extraSeen []string) ([]ItemDraft, Cursor, error) {
+	return selectNewWithLimit(all, cur, l, resp, extraSeen, seenLimit)
+}
+
+func selectNewWithLimit(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, extraSeen []string, maxSeen int) ([]ItemDraft, Cursor, error) {
+	if maxSeen <= 0 {
+		maxSeen = seenLimit
+	}
 	seen := make(map[string]bool, len(cur.Seen))
 	for _, id := range cur.Seen {
 		seen[id] = true
@@ -267,8 +274,8 @@ func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, ex
 	for _, id := range cur.Seen {
 		add(id)
 	}
-	if len(ids) > seenLimit {
-		ids = ids[:seenLimit]
+	if len(ids) > maxSeen {
+		ids = ids[:maxSeen]
 	}
 	next.Seen = ids
 	out, err := json.Marshal(next)

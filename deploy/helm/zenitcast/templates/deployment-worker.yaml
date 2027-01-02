@@ -56,6 +56,10 @@ spec:
             - name: TZ
               value: {{ . | quote }}
             {{- end }}
+            {{- with (include "zenitcast.goMemLimit" .Values.worker.resources) }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:

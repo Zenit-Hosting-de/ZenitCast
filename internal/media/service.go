@@ -27,7 +27,7 @@ import (
 
 // Default service limits and values.
 const (
-	DefaultMaxConcurrency    = 2
+	DefaultMaxConcurrency    = 1
 	DefaultMaxAssetsPerDraft = 12
 	DefaultRetentionDays     = 60
 	DefaultAspectRatio       = "16:9"
@@ -1440,6 +1440,39 @@ func resolveGenerateSource(req GenerateInput) (source domain.MediaSource, explic
 	return domain.MediaSourceAI, req.Provider, "", ""
 }
 
+// stageContext derives a child context bounded by the parent's remaining
+// deadline minus reserve headroom (halving remaining time when already tight)
+// and optionally capped at maxDur. This keeps TTS + capture + encode + mux +
+// storage within the overall job budget.
+func stageContext(parent context.Context, maxDur, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := parent.Deadline()
+	if !ok {
+		if maxDur > 0 {
+			return context.WithTimeout(parent, maxDur)
+		}
+		return context.WithCancel(parent)
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return context.WithDeadline(parent, deadline)
+	}
+	budget := remaining
+	if reserve > 0 {
+		if remaining > reserve {
+			budget = remaining - reserve
+		} else {
+			budget = remaining / 2
+		}
+	}
+	if maxDur > 0 && budget > maxDur {
+		budget = maxDur
+	}
+	if budget <= 0 {
+		budget = remaining
+	}
+	return context.WithTimeout(parent, budget)
+}
+
 func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnly bool) {
 	select {
 	case s.sem <- struct{}{}:
@@ -1486,7 +1519,9 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	if muxOnly {
 		asset.ProgressPct = 10
 		s.logStepProgress(asset, "muxing", "info", "Video und Audio werden mit ffmpeg zusammengeführt …", time.Since(started), 10, 0)
-		out, err = s.runMuxOnly(ctx, asset.DraftID, req, cfg)
+		muxCtx, muxCancel := stageContext(ctx, DefaultMuxTimeout, 15*time.Second)
+		out, err = s.runMuxOnly(muxCtx, asset.DraftID, req, cfg)
+		muxCancel()
 	} else {
 		s.logStepProgress(asset, "auth", "info", "Anbieter und Zugangsdaten werden geladen …", time.Since(started), 5, 0)
 		var reg *provider.Registry
@@ -1504,16 +1539,24 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 			// so Reel duration and lower-third captions match the speaker precisely.
 			var preAudio *provider.Output
 			effectiveMode := effectiveReelAudioMode(req, cfg)
+			wantAttachMux := req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo)
 			wantInlineVO := req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID == nil &&
 				strings.TrimSpace(req.VoiceoverScript) != "" && shouldSynthesizeInlineVoiceover(effectiveMode) && s.FFmpegAvailable()
 			if wantInlineVO && isSocialCardVideoRequest(req, cfg) {
 				s.logStepProgress(asset, "voiceover", "info", "Voiceover wird vor dem Rendering erzeugt (Timing & Untertitel-Sync) …", time.Since(started), 12, 0, secretsUsed...)
-				audioOut, script, aerr := s.synthesizeVoiceoverTrack(ctx, reg, req, cfg)
+				ttsCtx, ttsCancel := stageContext(ctx, 45*time.Second, 210*time.Second)
+				audioOut, script, aerr := s.synthesizeVoiceoverTrack(ttsCtx, reg, req, cfg)
+				ttsCancel()
 				if aerr != nil {
 					s.logStepProgress(asset, "voiceover", "warn", fmt.Sprintf("Vorab-Voiceover übersprungen: %s", redactSecrets(aerr.Error(), secretsUsed...)), time.Since(started), 15, 0, secretsUsed...)
 				} else if audioOut != nil {
 					preAudio = audioOut
-					audioDur := s.muxer.ProbeAudioDurationSecs(ctx, audioOut.Data, audioOut.MIMEType)
+					probeCtx, probeCancel := stageContext(ctx, DefaultProbeTimeout, 180*time.Second)
+					audioDur := s.muxer.ProbeAudioDurationSecs(probeCtx, audioOut.Data, audioOut.MIMEType)
+					probeCancel()
+					params := cloneParamsMap(req.Params)
+					// Inline voiceover mux immediately follows; skip encoding a throwaway silent AAC track.
+					params["skipSilentAudio"] = true
 					if audioDur > 0.5 {
 						targetDur := audioDur + 0.35 + 1.60
 						if targetDur < 10.0 {
@@ -1521,25 +1564,33 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 						} else if targetDur > 25.0 {
 							targetDur = 25.0
 						}
-						params := cloneParamsMap(req.Params)
 						params["targetDurationSecs"] = targetDur
 						params["voiceoverCaptions"] = script
 						params["voiceoverLeadInSecs"] = 0.35
 						params["voiceoverDurationSecs"] = audioDur
-						req.Params = params
 					}
+					req.Params = params
 				}
 			}
 			s.logStepProgress(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), 15, 0, secretsUsed...)
 			var assetMu sync.Mutex
-			genCtx := s.withAssetProgress(ctx, &asset, &assetMu, started, secretsUsed)
+			genReserve := 15 * time.Second
+			if wantAttachMux || wantInlineVO {
+				genReserve = 75 * time.Second
+			}
+			genParent, genCancel := stageContext(ctx, 0, genReserve)
+			genCtx := s.withAssetProgress(genParent, &asset, &assetMu, started, secretsUsed)
 			out, err = s.invokeRegistry(genCtx, reg, req, cfg)
-			if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo) {
+			genCancel()
+			if err == nil && wantAttachMux {
 				if asset.ProgressPct < 95 {
 					asset.ProgressPct = 95
 				}
 				s.logStepProgress(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
-				if muxed, muxErr := s.tryMuxGeneratedVideo(ctx, out, *req.AttachAudioAssetID, cfg); muxErr != nil {
+				muxCtx, muxCancel := stageContext(ctx, DefaultMuxTimeout, 15*time.Second)
+				muxed, muxErr := s.tryMuxGeneratedVideo(muxCtx, out, *req.AttachAudioAssetID, cfg)
+				muxCancel()
+				if muxErr != nil {
 					s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
 				} else if muxed != nil {
 					out = *muxed
@@ -1554,13 +1605,15 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 				} else {
 					s.logStepProgress(asset, "muxing", "info", "Voiceover wird mit ffmpeg Studio-Polish (-14 LUFS) gemuxt …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
 				}
+				muxCtx, muxCancel := stageContext(ctx, DefaultMuxTimeout, 15*time.Second)
 				var muxed *provider.Output
 				var muxErr error
 				if preAudio != nil {
-					muxed, muxErr = s.muxSynthesizedVoiceover(ctx, out, *preAudio, useBed, cfg)
+					muxed, muxErr = s.muxSynthesizedVoiceover(muxCtx, out, *preAudio, useBed, cfg)
 				} else {
-					muxed, muxErr = s.trySynthesizeAndMuxVoiceover(ctx, reg, out, req, cfg)
+					muxed, muxErr = s.trySynthesizeAndMuxVoiceover(muxCtx, reg, out, req, cfg)
 				}
+				muxCancel()
 				if muxErr != nil {
 					s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Voiceover übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
 				} else if muxed != nil {
@@ -1761,9 +1814,11 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 		}
 		if isSocialCardVideoRequest(req, cfg) {
 			params := cloneParamsMap(vr.Params)
+			skipSilent, _ := params["skipSilentAudio"].(bool)
 			// Never allow untrusted params to inject a local filesystem path into ffmpeg.
 			delete(params, "voiceoverPath")
 			delete(params, "bedPath")
+			delete(params, "skipSilentAudio")
 			rawMode := strings.TrimSpace(req.ReelAudioMode)
 			if rawMode == "" {
 				if existing, ok := params["reelAudioMode"].(string); ok {
@@ -1773,7 +1828,11 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			if rawMode == "" {
 				rawMode = strings.TrimSpace(cfg.Defaults.ReelAudioMode)
 			}
-			params["reelAudioMode"] = normalizeSocialCardReelAudioMode(rawMode, false)
+			resolvedMode := normalizeSocialCardReelAudioMode(rawMode, false)
+			if skipSilent && resolvedMode == "silent" {
+				resolvedMode = string(card.ReelAudioNone)
+			}
+			params["reelAudioMode"] = resolvedMode
 			vr.Params = params
 		}
 		if req.SourceAssetID != nil {

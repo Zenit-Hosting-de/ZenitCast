@@ -403,6 +403,9 @@ export class CampaignDialog {
 /** Posts per page of the campaign report. */
 export const REPORT_PAGE = 50;
 
+/** Page size used when paginating the full campaign CSV export (matches store.MaxReportPosts). */
+export const REPORT_EXPORT_PAGE = 200;
+
 /** Campaigns: list, create, report per platform (metric + table until zenit-ui has charts). */
 @Component({
   selector: 'app-campaigns-page',
@@ -529,9 +532,18 @@ export const REPORT_PAGE = 50;
         border-block-start: thin solid var(--border);
       }
 
+      @media (width >= 40rem) {
+        .campaigns-status-filter {
+          display: none;
+        }
+      }
+
       @media (width < 40rem) {
+        .campaigns-phase-filter {
+          display: none;
+        }
+
         .campaigns-search,
-        .campaigns-phase-filter,
         .campaigns-status-filter {
           flex-basis: 100%;
           inline-size: 100%;
@@ -700,6 +712,7 @@ export const REPORT_PAGE = 50;
               zBtn="secondary"
               size="sm"
               type="button"
+              [loading]="exportingCsv()"
               [disabled]="!canExportReport()"
               (click)="exportCsv()"
             >
@@ -710,6 +723,13 @@ export const REPORT_PAGE = 50;
           <span class="z-visually-hidden" role="status" aria-live="polite">{{
             exportStatus()
           }}</span>
+          @if (exportWarning()) {
+            <div class="app-panel-inset">
+              <z-alert role="alert" status="warning" icon="warning" title="CSV-Export unvollständig">
+                {{ exportWarning() }}
+              </z-alert>
+            </div>
+          }
           @if (report.error()) {
             <app-load-error
               [error]="report.error()"
@@ -946,6 +966,8 @@ export class CampaignsPage {
   protected readonly query = signal('');
   protected readonly phaseFilter = signal<CampaignPhaseFilter>('all');
   protected readonly exportStatus = signal('');
+  protected readonly exportWarning = signal('');
+  protected readonly exportingCsv = signal(false);
   protected readonly quickPhaseOptions: readonly ZSegmentOption[] = [
     { value: 'all', label: 'Alle' },
     { value: 'running', label: 'Läuft' },
@@ -1028,7 +1050,8 @@ export class CampaignsPage {
       Boolean(this.selected()) &&
       Boolean(this.reportValue()) &&
       !this.report.isLoading() &&
-      !this.report.error(),
+      !this.report.error() &&
+      !this.exportingCsv(),
   );
 
   protected readonly safeUrl = safeExternalUrl;
@@ -1068,21 +1091,89 @@ export class CampaignsPage {
   protected select(c: Campaign): void {
     this.offset.set(0);
     this.exportStatus.set('');
+    this.exportWarning.set('');
     this.selected.set(c);
   }
 
   protected closeReport(): void {
     this.exportStatus.set('');
+    this.exportWarning.set('');
     this.selected.set(null);
   }
 
-  protected exportCsv(): void {
+  protected async exportCsv(): Promise<void> {
     const c = this.selected();
     const r = this.reportValue();
-    if (!c || !r || this.report.isLoading() || this.report.error()) {
+    if (!c || !r || this.report.isLoading() || this.report.error() || this.exportingCsv()) {
       return;
     }
-    const csv = buildCampaignReportCsv(c, r);
+    this.exportWarning.set('');
+    this.exportStatus.set('');
+
+    const expectedTotal = finiteOrZero(r.totalPosts);
+    const loadedOffset = finiteOrZero(r.offset);
+    let exportReport: CampaignReport = r;
+    let truncated = false;
+    let warning = '';
+
+    if (loadedOffset > 0 || r.posts.length < expectedTotal) {
+      this.exportingCsv.set(true);
+      const collected: CampaignReport['posts'] = [];
+      let nextOffset = 0;
+      let total = expectedTotal;
+      try {
+        while (collected.length < total || nextOffset === 0) {
+          const pageReport = await this.api.campaignReport(c.id, {
+            offset: nextOffset,
+            limit: REPORT_EXPORT_PAGE,
+          });
+          total = Math.max(total, finiteOrZero(pageReport.totalPosts));
+          const pagePosts = pageReport.posts ?? [];
+          if (pagePosts.length === 0) {
+            if (collected.length < total) {
+              truncated = true;
+              warning = `Es konnten nur ${safeNumber(collected.length)} von ${safeNumber(total)} Posts geladen werden.`;
+            }
+            break;
+          }
+          collected.push(...pagePosts);
+          nextOffset += pagePosts.length;
+          if (collected.length >= total) {
+            break;
+          }
+        }
+        exportReport = {
+          ...r,
+          posts: collected,
+          totalPosts: total,
+          offset: 0,
+          limit: collected.length,
+        };
+      } catch (e) {
+        truncated = true;
+        const msg = errorMessage(e);
+        if (collected.length > 0) {
+          warning = `Nach ${safeNumber(collected.length)} von ${safeNumber(total)} Posts abgebrochen (${msg}). Der Export enthält nur die bereits geladenen Posts.`;
+          exportReport = {
+            ...r,
+            posts: collected,
+            totalPosts: total,
+            offset: 0,
+            limit: collected.length,
+          };
+        } else {
+          warning = `Der vollständige Export ist fehlgeschlagen (${msg}). Es wurden nur die ${safeNumber(r.posts.length)} von ${safeNumber(expectedTotal)} Posts aus der aktuellen Ansicht exportiert.`;
+          exportReport = r;
+        }
+      } finally {
+        this.exportingCsv.set(false);
+      }
+      if (this.selected()?.id !== c.id) {
+        return;
+      }
+    }
+
+    const csv = buildCampaignReportCsv(c, exportReport);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1095,12 +1186,14 @@ export class CampaignsPage {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    const partial = r.totalPosts > r.posts.length;
-    this.exportStatus.set(
-      partial
-        ? `Bericht für ${c.name} als CSV exportiert (${r.posts.length} von ${r.totalPosts} Posts in dieser Ansicht).`
-        : `Bericht für ${c.name} als CSV exportiert.`,
-    );
+    if (truncated) {
+      this.exportWarning.set(warning);
+      this.exportStatus.set(
+        `Bericht für ${c.name} unvollständig als CSV exportiert (${exportReport.posts.length} von ${Math.max(expectedTotal, exportReport.totalPosts)} Posts).`,
+      );
+    } else {
+      this.exportStatus.set(`Bericht für ${c.name} als CSV exportiert.`);
+    }
   }
 
   protected resetReportOffset(): void {

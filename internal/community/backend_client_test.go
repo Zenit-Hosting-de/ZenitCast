@@ -212,3 +212,60 @@ func TestSyncBackendCampaignsAndLiveVoucherIssue(t *testing.T) {
 	}
 	assertNoSecrets(t, "", st.logs, issuedCode, secretKey, "bot-token-xyz")
 }
+
+func TestBackendClientStripsAuthOnCrossOriginRedirect(t *testing.T) {
+	const secretKey = "redirect-secret-key"
+	var gotAuth, gotProxyAuth, gotCookie, gotCustomHeader string
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotProxyAuth = r.Header.Get("Proxy-Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotCustomHeader = r.Header.Get("X-ZenitCast-Key")
+		if r.URL.Path == "/vouchers/issue" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": "OK"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"campaigns": []any{}})
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	callerClient := origin.Client()
+	if callerClient.CheckRedirect != nil {
+		t.Fatal("expected caller client without CheckRedirect initially")
+	}
+
+	if _, err := FetchBackendCampaigns(context.Background(), callerClient, origin.URL, secretKey); err != nil {
+		t.Fatalf("FetchBackendCampaigns across redirect failed: %v", err)
+	}
+	if callerClient.CheckRedirect != nil {
+		t.Fatal("expected caller client CheckRedirect not to be mutated")
+	}
+	if gotAuth != "" || gotProxyAuth != "" || gotCookie != "" || gotCustomHeader != "" {
+		t.Fatalf("expected auth headers stripped on cross-origin redirect (GET), got auth=%q proxy=%q cookie=%q custom=%q",
+			gotAuth, gotProxyAuth, gotCookie, gotCustomHeader)
+	}
+
+	if _, err := IssueBackendVoucher(context.Background(), callerClient, origin.URL, secretKey, ExternalIssueRequest{
+		CampaignSlug: "winter-2026", Platform: "discord", ExternalUserID: "123",
+	}); err != nil {
+		t.Fatalf("IssueBackendVoucher across redirect failed: %v", err)
+	}
+	if gotAuth != "" || gotProxyAuth != "" || gotCookie != "" || gotCustomHeader != "" {
+		t.Fatalf("expected auth headers stripped on cross-origin redirect (POST), got auth=%q proxy=%q cookie=%q custom=%q",
+			gotAuth, gotProxyAuth, gotCookie, gotCustomHeader)
+	}
+
+	// Verify redirect cap enforcement.
+	guard := stripBackendAuthOnCrossOriginRedirect(nil)
+	via := make([]*http.Request, maxBackendRedirects)
+	req, _ := http.NewRequest(http.MethodGet, origin.URL+"/loop", nil)
+	if err := guard(req, via); err == nil {
+		t.Fatal("expected redirect guard to stop after 10 redirects")
+	}
+}

@@ -1542,6 +1542,7 @@ func TestAutopilotFeedbackLoopFormatMixCapAndSummary(t *testing.T) {
 			RunDate:           "2026-12-20",
 			Trigger:           domain.AutopilotTriggerSchedule,
 			Status:            domain.AutopilotRunCompleted,
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			SelectedMediaKind: "video",
 			Summary:           "Säule: Video Reels. Reel erstellt",
 			StartedAt:         now.Add(-time.Duration(20-i) * time.Hour),
@@ -1553,6 +1554,7 @@ func TestAutopilotFeedbackLoopFormatMixCapAndSummary(t *testing.T) {
 			RunDate:           "2026-12-21",
 			Trigger:           domain.AutopilotTriggerSchedule,
 			Status:            domain.AutopilotRunCompleted,
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			SelectedMediaKind: "image",
 			Summary:           "Säule: Bild Updates. Post erstellt",
 			StartedAt:         now.Add(-time.Duration(10-i) * time.Hour),
@@ -1703,6 +1705,7 @@ func TestAutopilotFormatMixCappedRespectedWithMaxPostsPerDay2(t *testing.T) {
 			RunDate:           "2026-12-25",
 			Trigger:           domain.AutopilotTriggerSchedule,
 			Status:            domain.AutopilotRunCompleted,
+			MediaAssetIDs:     []uuid.UUID{uuid.New()},
 			SelectedMediaKind: "video",
 			Summary:           "Säule: Reels. Reel [pillar:reels]",
 			StartedAt:         now.Add(-time.Duration(20-i) * time.Hour),
@@ -1713,6 +1716,7 @@ func TestAutopilotFormatMixCappedRespectedWithMaxPostsPerDay2(t *testing.T) {
 		RunDate:           "2026-12-26",
 		Trigger:           domain.AutopilotTriggerSchedule,
 		Status:            domain.AutopilotRunCompleted,
+		MediaAssetIDs:     []uuid.UUID{uuid.New()},
 		SelectedMediaKind: "image",
 		Summary:           "Säule: Cards. Card [pillar:cards]",
 		StartedAt:         now.Add(-5 * time.Hour),
@@ -1798,11 +1802,14 @@ func TestAutopilotZeroMediaAssetsNotCountedAsVisualRun(t *testing.T) {
 	if len(run.MediaAssetIDs) != 0 {
 		t.Fatalf("expected 0 media assets, got %v", run.MediaAssetIDs)
 	}
-	if run.SelectedMediaKind == "image" || run.SelectedMediaKind == "video" {
-		t.Fatalf("run with 0 media assets must not keep visual SelectedMediaKind, got %q", run.SelectedMediaKind)
+	if run.SelectedMediaKind != "image" {
+		t.Fatalf("expected SelectedMediaKind to preserve intended kind %q on media failure, got %q", "image", run.SelectedMediaKind)
 	}
-	if run.SelectedMediaKind != "none" {
-		t.Fatalf("expected SelectedMediaKind=none on 0 media assets, got %q", run.SelectedMediaKind)
+	if !strings.Contains(run.Summary, "Medientyp: none") {
+		t.Fatalf("expected summary to report attached media kind none, got %q", run.Summary)
+	}
+	if shares, capped, _ := evaluateFormatMix([]domain.AutopilotRun{run}); len(shares) != 0 || capped {
+		t.Fatalf("run with 0 media assets must not be counted as visual run, got shares=%v capped=%v", shares, capped)
 	}
 }
 
@@ -1839,5 +1846,52 @@ func TestAutopilotExplicitPreferredMediaKindRespectedWithMaxPostsPerDay2(t *test
 				t.Fatalf("expected SelectedMediaKind=%q when MaxPostsPerDay=2, got %q", pref, run.SelectedMediaKind)
 			}
 		})
+	}
+}
+
+type queueDepthRunStore struct {
+	memRunStore
+	upcoming int
+}
+
+func (q *queueDepthRunStore) CountUpcomingScheduledEntries(context.Context, []string, time.Time) (int, error) {
+	return q.upcoming, nil
+}
+
+func TestScheduledTickScalesBufferCapByTargetPlatforms(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 30, 10, 0)
+	// 2 platforms -> maxBuffer = 28 * 2 = 56. At 40 upcoming, must NOT skip.
+	st := &queueDepthRunStore{upcoming: 40}
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:         true,
+				DailyTime:       "09:00",
+				Timezone:        "Europe/Berlin",
+				MaxPostsPerDay:  1,
+				TargetPlatforms: []string{"mastodon", "bluesky"},
+			}
+		},
+		Store:   st,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce at 40/56 failed: %v", err)
+	}
+	if got := planner.callCount(); got != 1 {
+		t.Fatalf("expected run to proceed at 40/56 upcoming, got %d planner calls", got)
+	}
+
+	// Next day at 56 upcoming (>= 56) -> MUST skip.
+	st.upcoming = 56
+	now = now.Add(24 * time.Hour)
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce at 56/56 failed: %v", err)
+	}
+	if got := planner.callCount(); got != 1 {
+		t.Fatalf("expected run to skip at 56/56 upcoming, got %d planner calls", got)
 	}
 }

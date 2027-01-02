@@ -400,7 +400,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("discord-notify", func() error { draftNotifier.run(ctx); return nil })
 	g.go_("community-backend-sync", func() error { return ignoreCanceled(communitySvc.RunBackendSync(ctx)) })
 	g.go_("oauth-refresh", func() error {
-		return ignoreCanceled(runOAuthRefreshLoop(ctx, st, vault, registry, log))
+		return ignoreCanceled(runOAuthRefreshLoop(ctx, st, vault, registry, rdb, cfg.RedisPrefix, log))
 	})
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {

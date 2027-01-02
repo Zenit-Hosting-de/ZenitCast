@@ -615,3 +615,53 @@ func assertMP4Faststart(t *testing.T, path string) {
 		t.Fatalf("expected moov (%d) before mdat (%d) for +faststart", moovOff, mdatOff)
 	}
 }
+
+func TestParseAndBuildTwoPassLoudnorm(t *testing.T) {
+	stderr := `
+[Parsed_loudnorm_1 @ 0xabc]
+{
+	"input_i" : "-21.34",
+	"input_tp" : "-3.10",
+	"input_lra" : "6.80",
+	"input_thresh" : "-31.50",
+	"output_i" : "-14.02",
+	"output_tp" : "-1.50",
+	"output_lra" : "5.90",
+	"output_thresh" : "-24.10",
+	"normalization_type" : "linear",
+	"target_offset" : "0.02"
+}
+`
+	lm, ok := parseLoudnormMeasurement(stderr)
+	if !ok {
+		t.Fatal("expected valid loudnorm measurement")
+	}
+	af := buildVoiceoverAudioFilterWithMeasurement(MuxVoiceoverOptions{
+		Loudnorm:          true,
+		TwoPassLoudnorm:   true,
+		StudioPolish:      true,
+		TargetLUFS:        -14.0,
+		KeepVideoDuration: true,
+	}, 6*time.Second, 3*time.Second, lm)
+	want := "loudnorm=I=-14.0:TP=-1.5:LRA=9:measured_I=-21.34:measured_TP=-3.10:measured_LRA=6.80:measured_thresh=-31.50:offset=0.02:linear=true"
+	if !strings.Contains(af, want) {
+		t.Fatalf("2-pass filter %q missing %q", af, want)
+	}
+
+	// Silence (-inf) must be rejected and fall back cleanly to 1-pass loudnorm.
+	silenceStderr := `{"input_i":"-inf","input_tp":"-inf","input_lra":"0.00","input_thresh":"-70.00","target_offset":"inf"}`
+	if got, ok := parseLoudnormMeasurement(silenceStderr); ok || got != nil {
+		t.Fatalf("expected silence measurement rejection, got %+v ok=%v", got, ok)
+	}
+	if _, ok := parseLoudnormMeasurement("no json here"); ok {
+		t.Fatal("expected malformed stderr to fail parse")
+	}
+	fallbackAF := buildVoiceoverAudioFilterWithMeasurement(MuxVoiceoverOptions{
+		Loudnorm:     true,
+		StudioPolish: true,
+		TargetLUFS:   -14.0,
+	}, 0, 0, nil)
+	if strings.Contains(fallbackAF, "measured_I=") || !strings.Contains(fallbackAF, "loudnorm=I=-14.0:TP=-1.5:LRA=9") {
+		t.Fatalf("expected 1-pass fallback filter, got %q", fallbackAF)
+	}
+}

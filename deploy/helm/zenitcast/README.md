@@ -461,7 +461,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.persistence.size` | `"5Gi"` | Size of the worker volume (installed CLIs and their logins). |
 | `worker.allowCustomCommands` | `false` | Allow custom CLI commands besides the presets (app and worker). |
-| `timezone` | `""` | Time zone of the worker (IANA name, e.g. Europe/Berlin). Empty: UTC. |
+| `timezone` | `""` | Time zone of app and worker pods (IANA name, e.g. Europe/Berlin). Empty: UTC. |
 | `logLevel` | `"info"` | Log level: debug, info, warn or error. |
 | `sourcesBlockPrivate` | `false` | Also refuse source fetches to private ranges (RFC 1918 and similar). Breaks intranet and in-cluster feeds. |
 | `presets` | `{}` | Extra LLM CLI presets (file name -> JSON), mounted read-only at /data/presets in app and worker. |

@@ -113,7 +113,11 @@ spec:
             - name: ZENITCAST_CHROME_CDP_URL
               value: {{ printf "http://%s:9222" (include "zenitcast.chromeFullname" .) | quote }}
             {{- end }}
-            {{- with (include "zenitcast.goMemLimit" .) }}
+            {{- with .Values.timezone }}
+            - name: TZ
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with (include "zenitcast.goMemLimit" .Values.app.resources) }}
             - name: GOMEMLIMIT
               value: {{ . | quote }}
             {{- end }}

@@ -315,7 +315,17 @@ func reelOptionsFromParams(params map[string]any) card.ReelOptions {
 	switch rawMode {
 	case string(card.ReelAudioAmbient):
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioAmbient}
-	case string(card.ReelAudioVoiceover), string(card.ReelAudioVoiceoverBed), "", string(card.ReelAudioSilent), "silence":
+	case string(card.ReelAudioNone):
+		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioNone}
+	case string(card.ReelAudioVoiceover), string(card.ReelAudioVoiceoverBed):
+		if paramBool(params, "skipSilentAudio") {
+			audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioNone}
+		} else {
+			// Inline voiceover (+ optional ducked bed) muxing runs via Service's MuxVoiceover after video render;
+			// untrusted params["voiceoverPath"] / params["bedPath"] are intentionally ignored to prevent local file inclusion.
+			audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}
+		}
+	case "", string(card.ReelAudioSilent), "silence":
 		// Inline voiceover (+ optional ducked bed) muxing runs via Service's MuxVoiceover after video render;
 		// untrusted params["voiceoverPath"] / params["bedPath"] are intentionally ignored to prevent local file inclusion.
 		audioOpts = card.ReelAudioOptions{Mode: card.ReelAudioSilent}

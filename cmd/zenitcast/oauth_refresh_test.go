@@ -13,6 +13,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
 )
 
@@ -34,24 +35,41 @@ func (f *fakeOAuthStore) SetPlatformAccountStatus(_ context.Context, id uuid.UUI
 }
 
 type fakeOAuthVault struct {
+	creds   map[uuid.UUID]json.RawMessage
 	updated map[uuid.UUID]*time.Time
+	oldEnc  map[uuid.UUID][]byte
+	err     error
 }
 
 func (f *fakeOAuthVault) Account(acc *domain.PlatformAccount) (publish.Account, error) {
-	return publish.Account{ID: acc.ID, Platform: acc.Platform, DisplayName: acc.DisplayName, Credentials: json.RawMessage(`{"refresh_token":"old"}`)}, nil
+	c := json.RawMessage(`{"refreshToken":"old"}`)
+	if f.creds != nil {
+		if override, ok := f.creds[acc.ID]; ok {
+			c = override
+		}
+	}
+	return publish.Account{ID: acc.ID, Platform: acc.Platform, DisplayName: acc.DisplayName, Credentials: c}, nil
 }
 
-func (f *fakeOAuthVault) UpdateCredentials(_ context.Context, id uuid.UUID, _ json.RawMessage, expiresAt *time.Time) error {
+func (f *fakeOAuthVault) UpdateCredentialsIfUnchanged(_ context.Context, id uuid.UUID, _ json.RawMessage, expiresAt *time.Time, oldEnc []byte) error {
+	if f.err != nil {
+		return f.err
+	}
 	if f.updated == nil {
 		f.updated = map[uuid.UUID]*time.Time{}
 	}
+	if f.oldEnc == nil {
+		f.oldEnc = map[uuid.UUID][]byte{}
+	}
 	f.updated[id] = expiresAt
+	f.oldEnc[id] = append([]byte(nil), oldEnc...)
 	return nil
 }
 
 type fakeRefresherConnector struct {
-	err error
-	exp *time.Time
+	calls int
+	err   error
+	exp   *time.Time
 }
 
 func (f *fakeRefresherConnector) Platform() string                             { return domain.PlatformX }
@@ -64,6 +82,7 @@ func (f *fakeRefresherConnector) FetchMetrics(context.Context, publish.Account, 
 	return nil, nil
 }
 func (f *fakeRefresherConnector) RefreshCredentials(context.Context, publish.Account) (publish.OAuthResult, error) {
+	f.calls++
 	if f.err != nil {
 		return publish.OAuthResult{}, f.err
 	}
@@ -101,12 +120,15 @@ func TestRefreshExpiringOAuthAccounts(t *testing.T) {
 	reg := &fakeOAuthRegistry{conn: &fakeRefresherConnector{exp: &newExp}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, now, log)
+	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, nil, "zc:", now, log)
 	if n != 1 {
 		t.Fatalf("refreshed = %d, want 1", n)
 	}
 	if _, ok := vault.updated[idSoon]; !ok {
 		t.Fatal("expected soon-expiring account to be refreshed")
+	}
+	if string(vault.oldEnc[idSoon]) != "enc" {
+		t.Fatalf("oldEnc = %q, want %q", vault.oldEnc[idSoon], "enc")
 	}
 	if _, ok := vault.updated[idLater]; ok {
 		t.Fatal("did not expect non-expiring account to be refreshed")
@@ -129,11 +151,67 @@ func TestRefreshExpiringOAuthAccounts_MarksExpiredOnPermanentAuthError(t *testin
 	reg := &fakeOAuthRegistry{conn: &fakeRefresherConnector{err: authErr}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, now, log)
+	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, nil, "zc:", now, log)
 	if n != 0 {
 		t.Fatalf("refreshed = %d, want 0", n)
 	}
 	if st.status[id] != web.AccountExpired {
 		t.Fatalf("status = %q, want %q", st.status[id], web.AccountExpired)
+	}
+}
+
+func TestRefreshExpiringOAuthAccounts_NoRefreshTokenRespectsExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 31, 15, 0, 0, 0, time.UTC)
+	plus30m := now.Add(30 * time.Minute)
+	minus1m := now.Add(-1 * time.Minute)
+	idValid := uuid.New()
+	idExpired := uuid.New()
+
+	st := &fakeOAuthStore{accounts: []domain.PlatformAccount{
+		{ID: idValid, Platform: domain.PlatformX, Status: web.AccountConnected, TokenExpiresAt: &plus30m, CredentialsEnc: []byte("enc-valid")},
+		{ID: idExpired, Platform: domain.PlatformX, Status: web.AccountConnected, TokenExpiresAt: &minus1m, CredentialsEnc: []byte("enc-expired")},
+	}}
+	vault := &fakeOAuthVault{creds: map[uuid.UUID]json.RawMessage{
+		idValid:   json.RawMessage(`{"accessToken":"still-good"}`),
+		idExpired: json.RawMessage(`{"accessToken":"expired-no-refresh"}`),
+	}}
+	conn := &fakeRefresherConnector{}
+	reg := &fakeOAuthRegistry{conn: conn}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, nil, "zc:", now, log)
+	if n != 0 {
+		t.Fatalf("refreshed = %d, want 0", n)
+	}
+	if conn.calls != 0 {
+		t.Fatalf("RefreshCredentials calls = %d, want 0", conn.calls)
+	}
+	if _, flipped := st.status[idValid]; flipped {
+		t.Fatalf("expected +30m account without refreshToken to stay connected, got status %q", st.status[idValid])
+	}
+	if st.status[idExpired] != web.AccountExpired {
+		t.Fatalf("expected -1m account without refreshToken to become expired, got %q", st.status[idExpired])
+	}
+}
+
+func TestRefreshExpiringOAuthAccounts_CASConflict(t *testing.T) {
+	now := time.Date(2026, 12, 31, 15, 0, 0, 0, time.UTC)
+	soon := now.Add(20 * time.Minute)
+	newExp := now.Add(2 * time.Hour)
+	id := uuid.New()
+
+	st := &fakeOAuthStore{accounts: []domain.PlatformAccount{
+		{ID: id, Platform: domain.PlatformX, Status: web.AccountConnected, TokenExpiresAt: &soon, CredentialsEnc: []byte("old-enc")},
+	}}
+	vault := &fakeOAuthVault{err: store.ErrNotFound}
+	reg := &fakeOAuthRegistry{conn: &fakeRefresherConnector{exp: &newExp}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	n := refreshExpiringOAuthAccounts(context.Background(), st, vault, reg, nil, "zc:", now, log)
+	if n != 0 {
+		t.Fatalf("refreshed = %d, want 0 on CAS conflict", n)
+	}
+	if _, changed := st.status[id]; changed {
+		t.Fatalf("expected account status unchanged on CAS conflict, got %q", st.status[id])
 	}
 }

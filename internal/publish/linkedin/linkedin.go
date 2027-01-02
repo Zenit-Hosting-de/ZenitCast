@@ -532,7 +532,13 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		}
 		body.Content = &postContent{Media: &mediaEntry{ID: imgURN, AltText: strings.TrimSpace(pc.Media[0].AltText)}}
 	}
-	resp, err := c.do(ctx, s, http.MethodPost, "/rest/posts", body, nil, nil)
+	guard, err := publish.BeginAttemptGuard(ctx, c.now,
+		"Der vorherige Sendeversuch an LinkedIn hat möglicherweise bereits funktioniert. Prüfe die Seite vor einem erneuten Senden.")
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	resp, err := c.do(guard.TraceContext(ctx), s, http.MethodPost, "/rest/posts", body, nil, nil)
+	guard.Finish(ctx, err)
 	if err != nil {
 		var pe *publish.Error
 		if asError(err, &pe) && pe.Status == http.StatusUnprocessableEntity &&
