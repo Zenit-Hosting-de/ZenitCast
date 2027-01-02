@@ -209,13 +209,7 @@ func (s *Sitemap) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw C
 		initialItems = &d
 	}
 
-	seenCur := seenCursor{
-		ETag:         cur.ETag,
-		LastModified: cur.LastModified,
-		URL:          cur.URL,
-		Seen:         cur.Seen,
-		Initialized:  cur.Initialized,
-	}
+	seenCur := seenCursor(cur)
 	fresh, nextRaw, err := selectNewWithLimit(allDrafts, seenCur, limits{
 		InitialItems: initialItems,
 		MaxItems:     maxItems,
